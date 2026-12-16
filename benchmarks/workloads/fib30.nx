@@ -1,0 +1,23 @@
+// Phase 05 compute benchmark workload: recursive Fibonacci(30) + arithmetic loop.
+use std::console::{print, IoError};
+
+fn fib(n: I32) -> I32 {
+    if n <= 1 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+fn step(acc: I64, i: I64) -> I64 = acc + (i * 3) + 0
+
+fn main() -> Result<(), IoError> {
+    let f = fib(30)
+    let mut acc: I64 = 0
+    for i in 0i64..100000i64 {
+        acc = step(acc, i)
+    }
+    print(f)?
+    print(acc)?
+    Ok(())
+}

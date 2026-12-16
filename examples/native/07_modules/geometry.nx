@@ -1,0 +1,8 @@
+// Geometry helper module imported by `main.nx`.
+
+pub struct Vec2 {
+    pub x: I32,
+    pub y: I32,
+}
+
+pub fn dot(a: Vec2, b: Vec2) -> I32 = a.x * b.x + a.y * b.y

@@ -1,0 +1,356 @@
+//! Frozen codegen backend interface, target descriptions, toolchain discovery,
+//! linking driver, and deterministic artifact metadata for Nexa (`ADR-0003`).
+//!
+//! Backends accept **only** [`nexa_mir::VerifiedMir`], enforcing at the Rust
+//! type level that invalid MIR cannot enter code generation silently.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+pub mod linker;
+pub mod sha256;
+pub mod target;
+
+use std::fmt;
+use std::path::PathBuf;
+
+use nexa_diag::Diagnostics;
+use nexa_mir::{OptLevel, OptStats, VerifiedMir};
+use nexa_source::SourceMap;
+
+pub use linker::{CompilerKind, LinkResult, Toolchain, compile_c_artifact, discover_toolchain};
+pub use target::{
+    Endianness, SupportTier, TargetArch, TargetEnv, TargetOs, TargetSpec, TargetTriple,
+    known_targets,
+};
+
+/// Frozen backend trait ABI version (`ADR-0003`).
+pub const CODEGEN_ABI_VERSION: u32 = 1;
+
+/// Codegen error code: lowering/emission failure.
+pub const E_CODEGEN: &str = "E0920";
+/// Codegen/link error code: toolchain discovery or linker invocation failure.
+pub const E_LINK: &str = "E0921";
+/// Diagnostic code: feature requires a runtime profile not active in this build (`ADR-0006`).
+pub const E_UNSUPPORTED_PROFILE: &str = "E0801";
+
+/// Build profile controlling default optimization, debug info, and stripping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildProfile {
+    /// Fast compilation, `-O0`, debug info on, unstripped.
+    #[default]
+    Debug,
+    /// Optimized compilation, `-O2`, debug info off, optional strip.
+    Release,
+}
+
+impl BuildProfile {
+    /// Lowercase name for metadata and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+        }
+    }
+}
+
+/// Kind of native artifact to emit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArtifactKind {
+    /// Standalone executable binary.
+    #[default]
+    Executable,
+    /// Relocatable object file (`.o` / `.obj`).
+    Object,
+    /// Static archive (`.a` / `.lib`).
+    StaticLib,
+    /// Dynamic / shared library (`.so` / `.dylib` / `.dll`).
+    SharedLib,
+}
+
+impl ArtifactKind {
+    /// Lowercase name for CLI flags and metadata JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Executable => "bin",
+            Self::Object => "obj",
+            Self::StaticLib => "staticlib",
+            Self::SharedLib => "dylib",
+        }
+    }
+}
+
+/// Integer overflow semantics (`LANGUAGE_SPEC §5`: `Checked` is the default in
+/// **all** profiles including release; `Wrap` is explicit opt-in).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverflowMode {
+    /// Panic/abort on signed or unsigned integer overflow (default).
+    #[default]
+    Checked,
+    /// Two's-complement wrapping arithmetic (explicit opt-in).
+    Wrap,
+}
+
+impl OverflowMode {
+    /// Lowercase name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checked => "checked",
+            Self::Wrap => "wrap",
+        }
+    }
+}
+
+/// Runtime sanitizer enabled during native C compilation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sanitizer {
+    /// AddressSanitizer (`-fsanitize=address`).
+    Address,
+    /// UndefinedBehaviorSanitizer (`-fsanitize=undefined`).
+    Undefined,
+}
+
+impl Sanitizer {
+    /// Lowercase name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Undefined => "undefined",
+        }
+    }
+}
+
+/// Complete configuration passed to a [`CodegenBackend`].
+#[derive(Clone, Debug)]
+pub struct CodegenOptions {
+    /// Target specification.
+    pub target: TargetSpec,
+    /// Build profile.
+    pub profile: BuildProfile,
+    /// Output artifact kind.
+    pub artifact_kind: ArtifactKind,
+    /// Optimization level applied to MIR and the backend compiler.
+    pub opt_level: OptLevel,
+    /// Integer overflow mode (`Checked` by default in all profiles).
+    pub overflow: OverflowMode,
+    /// Emit debug symbols (`-g`).
+    pub debug_info: bool,
+    /// Emit `#line` directives mapping back to `.nx` files.
+    pub line_directives: bool,
+    /// Strip symbols from executables / shared libraries after linking.
+    pub strip: bool,
+    /// Sanitizers to enable.
+    pub sanitizers: Vec<Sanitizer>,
+    /// Final output artifact path.
+    pub output_path: PathBuf,
+    /// Optional explicit C compiler path (`--cc`).
+    pub cc: Option<PathBuf>,
+    /// Extra linker arguments forwarded to the linker.
+    pub link_args: Vec<String>,
+    /// If set, also write the generated C11 source to this path.
+    pub emit_c_path: Option<PathBuf>,
+    /// Keep temporary intermediate files for inspection.
+    pub keep_temps: bool,
+    /// MIR optimization statistics to embed in artifact metadata.
+    pub opt_stats: OptStats,
+}
+
+impl CodegenOptions {
+    /// Constructs default options for `output_path` targeting the host with the
+    /// requested `profile`.
+    #[must_use]
+    pub fn for_host(output_path: PathBuf, profile: BuildProfile) -> Self {
+        let (opt_level, debug_info, strip) = match profile {
+            BuildProfile::Debug => (OptLevel::O0, true, false),
+            BuildProfile::Release => (OptLevel::O2, false, false),
+        };
+        Self {
+            target: TargetSpec::host(),
+            profile,
+            artifact_kind: ArtifactKind::Executable,
+            opt_level,
+            overflow: OverflowMode::Checked,
+            debug_info,
+            line_directives: true,
+            strip,
+            sanitizers: Vec::new(),
+            output_path,
+            cc: None,
+            link_args: Vec::new(),
+            emit_c_path: None,
+            keep_temps: false,
+            opt_stats: OptStats::default(),
+        }
+    }
+}
+
+/// Deterministic artifact metadata (`schema_version = 1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactMetadata {
+    /// Schema version (currently `1`).
+    pub schema_version: u32,
+    /// Compiler crate version.
+    pub compiler_version: String,
+    /// Backend identifier (e.g. `"c11"`).
+    pub backend: String,
+    /// Backend toolchain version string.
+    pub toolchain_version: String,
+    /// Target triple.
+    pub target: String,
+    /// Target verification tier.
+    pub target_tier: String,
+    /// Build profile (`debug` / `release`).
+    pub profile: String,
+    /// Optimization level (`O0` / `O1` / `O2`).
+    pub opt_level: String,
+    /// Overflow mode (`checked` / `wrap`).
+    pub overflow: String,
+    /// Artifact kind (`bin` / `obj` / `staticlib` / `dylib`).
+    pub artifact_kind: String,
+    /// Output filename (basename only — never leaks local absolute paths).
+    pub file_name: String,
+    /// Size of the emitted artifact in bytes.
+    pub size_bytes: u64,
+    /// Lowercase hex SHA-256 of the emitted artifact.
+    pub sha256: String,
+    /// Exported symbol names.
+    pub exported_symbols: Vec<String>,
+    /// Number of monomorphized MIR functions compiled.
+    pub mir_functions: usize,
+    /// Runtime profile active during compilation (`nxr-core`).
+    pub runtime_profile: String,
+    /// MIR optimization statistics.
+    pub opt_stats: OptStats,
+}
+
+impl ArtifactMetadata {
+    /// Serializes this metadata record to deterministic, pretty-printed JSON.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let mut s = String::new();
+        s.push_str("{\n");
+        let _ = fmt::Write::write_fmt(
+            &mut s,
+            format_args!(
+                "  \"schema_version\": {},\n  \"compiler_version\": \"{}\",\n  \"backend\": \"{}\",\n  \"toolchain_version\": \"{}\",\n  \"target\": \"{}\",\n  \"target_tier\": \"{}\",\n  \"profile\": \"{}\",\n  \"opt_level\": \"{}\",\n  \"overflow\": \"{}\",\n  \"artifact_kind\": \"{}\",\n  \"file_name\": \"{}\",\n  \"size_bytes\": {},\n  \"sha256\": \"{}\",\n  \"runtime_profile\": \"{}\",\n  \"mir_functions\": {},\n",
+                self.schema_version,
+                json_escape(&self.compiler_version),
+                json_escape(&self.backend),
+                json_escape(&self.toolchain_version),
+                json_escape(&self.target),
+                json_escape(&self.target_tier),
+                json_escape(&self.profile),
+                json_escape(&self.opt_level),
+                json_escape(&self.overflow),
+                json_escape(&self.artifact_kind),
+                json_escape(&self.file_name),
+                self.size_bytes,
+                json_escape(&self.sha256),
+                json_escape(&self.runtime_profile),
+                self.mir_functions,
+            ),
+        );
+        s.push_str("  \"exported_symbols\": [");
+        for (i, sym) in self.exported_symbols.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push('"');
+            s.push_str(&json_escape(sym));
+            s.push('"');
+        }
+        s.push_str("],\n");
+        let _ = fmt::Write::write_fmt(
+            &mut s,
+            format_args!(
+                "  \"opt_stats\": {{\n    \"constants_folded\": {},\n    \"ops_simplified\": {},\n    \"copies_propagated\": {},\n    \"cse_eliminated\": {},\n    \"branches_folded\": {},\n    \"blocks_merged\": {},\n    \"blocks_removed\": {},\n    \"dead_stmts_removed\": {},\n    \"calls_inlined\": {}\n  }}\n",
+                self.opt_stats.constants_folded,
+                self.opt_stats.ops_simplified,
+                self.opt_stats.copies_propagated,
+                self.opt_stats.cse_eliminated,
+                self.opt_stats.branches_folded,
+                self.opt_stats.blocks_merged,
+                self.opt_stats.blocks_removed,
+                self.opt_stats.dead_stmts_removed,
+                self.opt_stats.calls_inlined,
+            ),
+        );
+        s.push_str("}\n");
+        s
+    }
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = fmt::Write::write_fmt(&mut out, format_args!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Output returned by [`CodegenBackend::emit_and_link`].
+#[derive(Clone, Debug)]
+pub struct CodegenOutput {
+    /// Path to the produced artifact.
+    pub artifact_path: PathBuf,
+    /// Artifact kind.
+    pub artifact_kind: ArtifactKind,
+    /// Backend name.
+    pub backend_name: &'static str,
+    /// Target triple.
+    pub target: TargetTriple,
+    /// SHA-256 hex digest of the artifact.
+    pub sha256: String,
+    /// Size in bytes.
+    pub size_bytes: u64,
+    /// Generated C source (populated by the C11 backend).
+    pub emitted_c: Option<String>,
+    /// Deterministic artifact metadata.
+    pub metadata: ArtifactMetadata,
+    /// Any warnings produced during compilation/linking.
+    pub warnings: Vec<String>,
+}
+
+/// Stable internal contract implemented by every Nexa native backend (`ADR-0003`).
+///
+/// Phase 05 ships Backend 0 (`nexa-codegen-c`, strict C11). Future backends
+/// (Tier 1 Cranelift, Tier 2 LLVM) plug into this exact trait without altering
+/// `nexa-hir`, `nexa-mir`, or the CLI.
+pub trait CodegenBackend: fmt::Debug {
+    /// Short backend name (e.g. `"c11"`).
+    fn name(&self) -> &'static str;
+
+    /// ABI version of the [`CodegenBackend`] contract.
+    fn abi_version(&self) -> u32 {
+        CODEGEN_ABI_VERSION
+    }
+
+    /// Returns `true` if this backend can attempt code generation for `target`.
+    fn supports_target(&self, target: &TargetSpec) -> bool;
+
+    /// Emits and links a native artifact from a verified MIR program.
+    ///
+    /// # Errors
+    /// Returns [`Diagnostics`] when emission, feature gating, toolchain
+    /// discovery, or linking fails.
+    fn emit_and_link(
+        &self,
+        mir: &VerifiedMir,
+        sources: &SourceMap,
+        options: &CodegenOptions,
+    ) -> Result<CodegenOutput, Diagnostics>;
+}

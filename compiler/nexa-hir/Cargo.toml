@@ -1,0 +1,18 @@
+[package]
+name = "nexa-hir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nexa-source.workspace = true
+nexa-diag.workspace = true
+nexa-ast.workspace = true
+nexa-sema.workspace = true
+
+[dev-dependencies]
+nexa-parser.workspace = true
+
+[lints]
+workspace = true

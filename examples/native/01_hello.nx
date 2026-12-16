@@ -1,0 +1,7 @@
+// Minimal native Nexa executable.
+use std::console::{print, IoError};
+
+fn main() -> Result<(), IoError> {
+    print("Hello from native Nexa!")?
+    Ok(())
+}

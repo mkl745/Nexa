@@ -52,6 +52,7 @@ pub(crate) fn is_copy(analyzer: &Analyzer<'_>, ty: TyId) -> bool {
         Ty::Reference(_, _) | Ty::Pointer(_, _) | Ty::Function(_, _) => true,
         Ty::Tuple(elems) => elems.iter().all(|e| is_copy(analyzer, *e)),
         Ty::Array(elem, _) => is_copy(analyzer, elem),
+        Ty::Infer(_) if types.is_int_infer(ty) || types.is_float_infer(ty) => true,
         Ty::Closure(_, _, _)
         | Ty::Slice(_)
         | Ty::Infer(_)

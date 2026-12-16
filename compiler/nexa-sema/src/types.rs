@@ -788,21 +788,54 @@ pub fn int_fits(ty: &Ty, value: Result<i128, u128>) -> bool {
     }
 }
 
-/// Parses an integer literal spelling (with optional `_` separators) into a
-/// value plus its suffix. Returns `None` when the spelling is malformed.
+/// Parses an integer literal spelling (decimal, `0x`, `0o`, `0b`, with
+/// optional `_` separators) into a value plus its suffix. Returns `None`
+/// when the spelling is malformed.
 pub fn parse_int_literal(raw: &str) -> Option<(Result<i128, u128>, Option<&'static str>)> {
     let (digits, suffix) = split_suffix(raw);
     let cleaned: String = digits.chars().filter(|c| *c != '_').collect();
     if cleaned.is_empty() {
         return None;
     }
-    let value = if let Ok(v) = cleaned.parse::<i128>() {
+    let (radix, body) = if let Some(rest) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        (16, rest)
+    } else if let Some(rest) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        (8, rest)
+    } else if let Some(rest) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        (2, rest)
+    } else {
+        (10, cleaned.as_str())
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let value = if let Ok(v) = i128::from_str_radix(body, radix) {
         Ok(v)
-    } else if let Ok(v) = cleaned.parse::<u128>() {
+    } else if let Ok(v) = u128::from_str_radix(body, radix) {
         Err(v)
     } else {
         return None;
     };
+    Some((value, suffix))
+}
+
+/// Parses a float literal spelling into its `f64` value and optional suffix (`f32`/`f64`).
+pub fn parse_float_literal(raw: &str) -> Option<(f64, Option<&'static str>)> {
+    let (digits, suffix) = split_suffix(raw);
+    let cleaned: String = digits.chars().filter(|c| *c != '_').collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let value = cleaned.parse::<f64>().ok()?;
     Some((value, suffix))
 }
 
@@ -812,13 +845,32 @@ fn split_suffix(raw: &str) -> (&str, Option<&'static str>) {
         "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
         "f32", "f64",
     ];
+    let is_hex = raw.starts_with("0x") || raw.starts_with("0X");
     for suffix in SUFFIXES {
+        // In hex literals `f32`/`f64` are valid hex digits, not float suffixes.
+        if is_hex && matches!(suffix, "f32" | "f64") {
+            continue;
+        }
         if raw.len() > suffix.len() && raw.ends_with(suffix) {
             let head = &raw[..raw.len() - suffix.len()];
-            if head
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '_' || c == '.' || c == 'e' || c == 'E')
-            {
+            let valid_head = if is_hex {
+                head.len() > 2 && head[2..].chars().all(|c| c.is_ascii_hexdigit() || c == '_')
+            } else if raw.starts_with("0b") || raw.starts_with("0B") {
+                head.len() > 2 && head[2..].chars().all(|c| matches!(c, '0' | '1' | '_'))
+            } else if raw.starts_with("0o") || raw.starts_with("0O") {
+                head.len() > 2 && head[2..].chars().all(|c| matches!(c, '0'..='7' | '_'))
+            } else {
+                head.chars().all(|c| {
+                    c.is_ascii_digit()
+                        || c == '_'
+                        || c == '.'
+                        || c == 'e'
+                        || c == 'E'
+                        || c == '+'
+                        || c == '-'
+                })
+            };
+            if valid_head {
                 return (
                     head,
                     Some(match suffix {

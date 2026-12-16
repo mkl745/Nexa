@@ -18,6 +18,10 @@ nexa-lexer.workspace = true
 nexa-parser.workspace = true
 nexa-format.workspace = true
 nexa-sema.workspace = true
+nexa-hir.workspace = true
+nexa-mir.workspace = true
+nexa-codegen.workspace = true
+nexa-codegen-c.workspace = true
 
 [lints]
 workspace = true

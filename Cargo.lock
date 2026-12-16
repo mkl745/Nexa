@@ -7,9 +7,13 @@ name = "nexa"
 version = "0.1.0"
 dependencies = [
  "nexa-ast",
+ "nexa-codegen",
+ "nexa-codegen-c",
  "nexa-diag",
  "nexa-format",
+ "nexa-hir",
  "nexa-lexer",
+ "nexa-mir",
  "nexa-parser",
  "nexa-sema",
  "nexa-source",
@@ -20,6 +24,29 @@ dependencies = [
 name = "nexa-ast"
 version = "0.1.0"
 dependencies = [
+ "nexa-source",
+]
+
+[[package]]
+name = "nexa-codegen"
+version = "0.1.0"
+dependencies = [
+ "nexa-diag",
+ "nexa-mir",
+ "nexa-source",
+]
+
+[[package]]
+name = "nexa-codegen-c"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-codegen",
+ "nexa-diag",
+ "nexa-hir",
+ "nexa-mir",
+ "nexa-parser",
+ "nexa-sema",
  "nexa-source",
 ]
 
@@ -40,6 +67,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-hir"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-diag",
+ "nexa-parser",
+ "nexa-sema",
+ "nexa-source",
+]
+
+[[package]]
 name = "nexa-lexer"
 version = "0.1.0"
 dependencies = [
@@ -48,6 +86,18 @@ dependencies = [
  "nexa-token",
  "unicode-ident",
  "unicode-normalization",
+]
+
+[[package]]
+name = "nexa-mir"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-diag",
+ "nexa-hir",
+ "nexa-parser",
+ "nexa-sema",
+ "nexa-source",
 ]
 
 [[package]]

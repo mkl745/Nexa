@@ -1,0 +1,602 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use nexa_ast::Surface;
+use nexa_codegen::{
+    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
+    E_UNSUPPORTED_PROFILE, OverflowMode, Sanitizer, TargetSpec, discover_toolchain, sha256,
+};
+use nexa_codegen_c::C11Backend;
+use nexa_hir::{lower_to_hir, verify_hir};
+use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
+use nexa_parser::parse;
+use nexa_sema::analyze_full;
+use nexa_sema::model::SourceUnit;
+use nexa_source::SourceMap;
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("nexa_cg_test_{tag}_{}_{}", std::process::id(), n));
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_file(
+    path: &Path,
+    out_path: &Path,
+    kind: ArtifactKind,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+    strip: bool,
+    link_args: Vec<String>,
+) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
+    let src = fs::read_to_string(path).unwrap();
+    let mut sources = SourceMap::new();
+    let file = sources.add_file(path.to_path_buf(), src.clone());
+    let parsed = parse(file, &src, Surface::Mixed);
+    assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+    let analysis = analyze_full(
+        vec![SourceUnit {
+            file,
+            module_path: Vec::new(),
+            program: parsed.program,
+        }],
+        &mut sources,
+        Surface::Mixed,
+    );
+    assert!(
+        !analysis.diagnostics.has_errors(),
+        "sema failed on {}:\n{}",
+        path.display(),
+        analysis
+            .diagnostics
+            .as_slice()
+            .iter()
+            .map(|d| d.render(&sources))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let (hir, hdiags) = lower_to_hir(&analysis);
+    assert!(!hdiags.has_errors(), "{:?}", hdiags);
+    let hv = verify_hir(&hir);
+    assert!(!hv.has_errors(), "{:?}", hv);
+    let (verified, stats) = compile_hir_to_verified_mir(&hir, opt).expect("MIR verify failed");
+    let mut opts = CodegenOptions::for_host(
+        out_path.to_path_buf(),
+        if opt == OptLevel::O0 {
+            BuildProfile::Debug
+        } else {
+            BuildProfile::Release
+        },
+    );
+    opts.artifact_kind = kind;
+    opts.opt_level = opt;
+    opts.overflow = overflow;
+    opts.sanitizers = sanitizers;
+    opts.strip = strip;
+    opts.link_args = link_args;
+    opts.opt_stats = stats;
+    C11Backend.emit_and_link(&verified, &sources, &opts)
+}
+
+fn build_and_run_src(
+    tag: &str,
+    src: &str,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+) -> Output {
+    let dir = tmp_dir(tag);
+    let nx = dir.join("main.nx");
+    let bin = dir.join("app");
+    fs::write(&nx, src).unwrap();
+    build_file(
+        &nx,
+        &bin,
+        ArtifactKind::Executable,
+        opt,
+        overflow,
+        sanitizers,
+        false,
+        Vec::new(),
+    )
+    .expect("build failed");
+    let out = Command::new(&bin).output().expect("exec failed");
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn native_examples_exact_output_and_differential_o0_o1_o2() {
+    let root = repo_root();
+    let cases = [
+        ("examples/native/01_hello.nx", "Hello from native Nexa!\n"),
+        (
+            "examples/native/02_arithmetic_and_control.nx",
+            "3628800\n610\n55\n42\n0\nzero\nneg\nsmall\nlarge\n",
+        ),
+        (
+            "examples/native/03_structs_enums_generics.nx",
+            "12\n48\n0\n25\n42\nok\n10\n14\n",
+        ),
+        (
+            "examples/native/04_errors_and_try.nx",
+            "42\ntrue\ntrue\n8\ntrue\ntrue\n",
+        ),
+        (
+            "examples/native/05_ownership_and_cleanup.nx",
+            "body\ndefer:2\ndefer:1\ndrop:second\ndrop:first\nmoved\ndrop:cond\nafter_if\nafter_if\ndrop:cond\n11\nnexa-native\n3\n20\n30\n2\n15\n42\n",
+        ),
+        (
+            "examples/native/06_closures_and_fnptr.nx",
+            "42\n7\n42\n123\n",
+        ),
+        ("examples/native/07_modules/main.nx", "39\n"),
+    ];
+    for (rel, expected) in cases {
+        let path = root.join(rel);
+        for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let dir = tmp_dir("ex");
+            let bin = dir.join("app");
+            let sans = if opt == OptLevel::O1
+                && (rel.contains("01_") || rel.contains("02_") || rel.contains("05_"))
+            {
+                vec![Sanitizer::Address, Sanitizer::Undefined]
+            } else {
+                Vec::new()
+            };
+            build_file(
+                &path,
+                &bin,
+                ArtifactKind::Executable,
+                opt,
+                OverflowMode::Checked,
+                sans,
+                false,
+                Vec::new(),
+            )
+            .unwrap_or_else(|e| panic!("failed {rel} at {opt:?}: {e:?}"));
+            let out = Command::new(&bin).output().unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            assert!(
+                out.status.success(),
+                "{rel} at {opt:?} exited {:?}, stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                expected,
+                "stdout mismatch for {rel} at {opt:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn language_examples_compile_and_run() {
+    let root = repo_root();
+    for (rel, expected) in [
+        ("examples/language/hello_compact.nx", "Nexa\n"),
+        ("examples/language/hello_pro.nx", "Nexa\n"),
+        ("examples/language/errors.nx", ""),
+        ("examples/language/modules/src/main.nx", "5\n"),
+    ] {
+        let dir = tmp_dir("lang");
+        let bin = dir.join("app");
+        build_file(
+            &root.join(rel),
+            &bin,
+            ArtifactKind::Executable,
+            OptLevel::O0,
+            OverflowMode::Checked,
+            vec![Sanitizer::Address, Sanitizer::Undefined],
+            false,
+            Vec::new(),
+        )
+        .unwrap();
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{rel}: {:?}", out.status);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    }
+
+    for rel in [
+        "examples/language/ownership.nx",
+        "examples/language/equivalence.nx",
+        "examples/language/ffi_examples.nx",
+    ] {
+        let dir = tmp_dir("lang_obj");
+        let obj = dir.join("mod.o");
+        build_file(
+            &root.join(rel),
+            &obj,
+            ArtifactKind::Object,
+            OptLevel::O2,
+            OverflowMode::Checked,
+            Vec::new(),
+            false,
+            Vec::new(),
+        )
+        .unwrap_or_else(|e| panic!("failed {rel}: {e:?}"));
+        let bytes = fs::read(&obj).unwrap();
+        assert_eq!(&bytes[..4], b"\x7fELF");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn checked_overflow_default_in_release_and_wrap_opt_in() {
+    let src = "\
+use std::console::{print, IoError};
+fn main() -> Result<(), IoError> {
+    let x: I32 = 2147483647
+    let y: I32 = 1
+    let z = x + y
+    print(z)?
+    Ok(())
+}";
+    // Even at -O2 (release), default overflow is Checked and must abort.
+    let checked = build_and_run_src("ovf_chk", src, OptLevel::O2, OverflowMode::Checked, vec![]);
+    assert!(!checked.status.success(), "expected overflow abort");
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("overflow"));
+
+    // With explicit `--overflow wrap`, returns I32::MIN with zero UB under UBSan.
+    let wrapped = build_and_run_src(
+        "ovf_wrap",
+        src,
+        OptLevel::O2,
+        OverflowMode::Wrap,
+        vec![Sanitizer::Undefined],
+    );
+    assert!(wrapped.status.success(), "{:?}", wrapped.status);
+    assert_eq!(String::from_utf8_lossy(&wrapped.stdout), "-2147483648\n");
+}
+
+#[test]
+fn runtime_safety_traps_and_main_err_exit() {
+    let cases = [
+        (
+            "div0",
+            "fn main() -> () { let a: I32 = 10; let b: I32 = 0; let _ = a / b; }",
+            "divide by zero",
+        ),
+        (
+            "divmin",
+            "fn main() -> () { let a: I32 = -2147483647 - 1; let b: I32 = -1; let _ = a / b; }",
+            "overflow",
+        ),
+        (
+            "shl_oob",
+            "fn main() -> () { let a: I32 = 1; let b: I32 = 32; let _ = a << b; }",
+            "shift",
+        ),
+        (
+            "idx_oob",
+            "fn main() -> () { let a: [I32; 2] = [1, 2]; let i: Usize = 5; let _ = a[i]; }",
+            "bounds",
+        ),
+        (
+            "panic_msg",
+            "fn main() -> () { std::panic(\"boom-42\"); }",
+            "boom-42",
+        ),
+        (
+            "assert_fail",
+            "fn main() -> () { std::assert(false); }",
+            "assertion failed",
+        ),
+    ];
+    for (tag, src, needle) in cases {
+        let out = build_and_run_src(tag, src, OptLevel::O0, OverflowMode::Checked, vec![]);
+        assert!(!out.status.success(), "{tag} must fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(needle), "{tag} stderr={stderr}");
+    }
+
+    let err_main = "\
+enum Boom { Failed }
+fn main() -> Result<(), Boom> = Err(Boom::Failed)";
+    let out = build_and_run_src(
+        "err_main",
+        err_main,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Boom::Failed"), "stderr={stderr}");
+}
+
+#[test]
+fn primitives_try_from_radix_write_and_inclusive_u8_range() {
+    let src = "\
+use std::console::{print, write, IoError};
+use std::string::String;
+fn main() -> Result<(), IoError> {
+    write(\"A\")?
+    write(\"B\")?
+    print(\"\")?
+    let hex: I32 = 0x10
+    let oct: I32 = 0o10
+    let bin: I32 = 0b1010
+    print(hex + oct + bin)?
+    print(3.5f64)?
+    print(true)?
+    print('λ')?
+    print(String::from(\"hello world\").as_str().contains(\"world\"))?
+    print(String::from(\"hello\").as_str().starts_with(\"he\"))?
+    print(I8::try_from(127i32).ok().is_some())?
+    print(I8::try_from(128i32).err().is_some())?
+    let mut sum: U32 = 0
+    for i in 0u8..=255u8 {
+        sum += i as U32
+    }
+    print(sum)?
+    let big: I128 = 1000000000000000000i128 * 1000i128
+    print(big)?
+    Ok(())
+}";
+    let out = build_and_run_src(
+        "prims",
+        src,
+        OptLevel::O1,
+        OverflowMode::Checked,
+        vec![Sanitizer::Address, Sanitizer::Undefined],
+    );
+    assert!(
+        out.status.success(),
+        "{:?} {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "AB\n34\n3.5\ntrue\nλ\ntrue\ntrue\ntrue\ntrue\n32640\n1000000000000000000000\n"
+    );
+}
+
+#[test]
+fn artifacts_visibility_strip_and_metadata() {
+    let dir = tmp_dir("art");
+    let lib_nx = dir.join("lib.nx");
+    fs::write(
+        &lib_nx,
+        "\
+fn secret(x: I32) -> I32 = x * 2
+pub fn public_fn(x: I32) -> I32 = secret(x) + 1
+",
+    )
+    .unwrap();
+
+    // .o
+    let obj = dir.join("lib.o");
+    build_file(
+        &lib_nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O1,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .unwrap();
+    let re = Command::new("readelf")
+        .args(["-h"])
+        .arg(&obj)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&re.stdout).contains("REL"));
+
+    // .a
+    let archive = dir.join("libdemo.a");
+    let a_out = build_file(
+        &lib_nx,
+        &archive,
+        ArtifactKind::StaticLib,
+        OptLevel::O1,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(&fs::read(&archive).unwrap()[..8], b"!<arch>\n");
+    assert_eq!(a_out.metadata.exported_symbols, vec!["nx_u_public_fn"]);
+    let nm = Command::new("nm").arg(&archive).output().unwrap();
+    let nm_txt = String::from_utf8_lossy(&nm.stdout);
+    assert!(nm_txt.contains(" T nx_u_public_fn"), "nm:\n{nm_txt}");
+    assert!(
+        !nm_txt.contains(" T nx_u_secret"),
+        "secret leaked:\n{nm_txt}"
+    );
+
+    // .so
+    let so = dir.join("libdemo.so");
+    let so_out = build_file(
+        &lib_nx,
+        &so,
+        ArtifactKind::SharedLib,
+        OptLevel::O1,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .unwrap();
+    let nmd = Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(&so)
+        .output()
+        .unwrap();
+    let nmd_txt = String::from_utf8_lossy(&nmd.stdout);
+    assert!(nmd_txt.contains("nx_u_public_fn"), "nm -D:\n{nmd_txt}");
+    assert!(
+        !nmd_txt.contains("nx_u_secret"),
+        "secret leaked in dylib:\n{nmd_txt}"
+    );
+    let json = so_out.metadata.to_json();
+    assert!(json.contains("\"schema_version\": 1"));
+    assert!(json.contains(&format!(
+        "\"sha256\": \"{}\"",
+        sha256::hex(&fs::read(&so).unwrap())
+    )));
+    assert!(json.contains("\"target_tier\": \"verified\""));
+    assert!(json.contains("\"overflow\": \"checked\""));
+
+    // Link a C driver against the Nexa static library (ABI round-trip).
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let driver_c = dir.join("driver.c");
+    let driver_bin = dir.join("driver");
+    fs::write(
+        &driver_c,
+        "#include <stdint.h>\n#include <stdio.h>\nextern int32_t nx_u_public_fn(const int32_t *x);\nint main(void){ int32_t v = 20; printf(\"%d\\n\", (int)nx_u_public_fn(&v)); return 0; }\n",
+    )
+    .unwrap();
+    let st = Command::new(&tc.cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg(&driver_c)
+        .arg(&archive)
+        .arg("-o")
+        .arg(&driver_bin)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let run = Command::new(&driver_bin).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "41\n");
+
+    // Strip shrinks executable and preserves execution.
+    let hello = repo_root().join("examples/native/01_hello.nx");
+    let unstripped = dir.join("hello_u");
+    let stripped = dir.join("hello_s");
+    build_file(
+        &hello,
+        &unstripped,
+        ArtifactKind::Executable,
+        OptLevel::O2,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .unwrap();
+    let s_out = build_file(
+        &hello,
+        &stripped,
+        ArtifactKind::Executable,
+        OptLevel::O2,
+        OverflowMode::Checked,
+        vec![],
+        true,
+        vec![],
+    )
+    .unwrap();
+    assert!(s_out.size_bytes < fs::metadata(&unstripped).unwrap().len());
+    let run_s = Command::new(&stripped).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run_s.stdout),
+        "Hello from native Nexa!\n"
+    );
+
+    // `#line` directives present.
+    assert!(s_out.emitted_c.as_deref().unwrap().contains("#line "));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extern_c_helper_linkage_round_trip() {
+    let dir = tmp_dir("ffi");
+    let helper_c = dir.join("helper.c");
+    let helper_o = dir.join("helper.o");
+    fs::write(
+        &helper_c,
+        "#include <stdint.h>\nint32_t c_triple_add(int32_t a, int32_t b) { return 3 * (a + b); }\n",
+    )
+    .unwrap();
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    assert!(
+        Command::new(&tc.cc)
+            .args(["-std=c11", "-c"])
+            .arg(&helper_c)
+            .arg("-o")
+            .arg(&helper_o)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "\
+use std::console::{print, IoError};
+extern \"C\" {
+    fn c_triple_add(a: I32, b: I32) -> I32;
+}
+fn main() -> Result<(), IoError> {
+    let r = unsafe { c_triple_add(5, 9) }
+    print(r)?
+    Ok(())
+}",
+    )
+    .unwrap();
+    let bin = dir.join("app");
+    build_file(
+        &nx,
+        &bin,
+        ArtifactKind::Executable,
+        OptLevel::O1,
+        OverflowMode::Checked,
+        vec![Sanitizer::Address, Sanitizer::Undefined],
+        false,
+        vec![helper_o.display().to_string()],
+    )
+    .unwrap();
+    let out = Command::new(&bin).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn async_example_rejected_with_e0801() {
+    let dir = tmp_dir("async");
+    let obj = dir.join("async.o");
+    let err = build_file(
+        &repo_root().join("examples/language/async_examples.nx"),
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .expect_err("async must fail with E0801 under nxr-core");
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_PROFILE),
+        "expected {E_UNSUPPORTED_PROFILE}, got {:?}",
+        err
+    );
+    assert!(!obj.exists());
+    let _ = fs::remove_dir_all(&dir);
+}

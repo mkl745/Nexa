@@ -1,0 +1,20 @@
+// Closures (capturing and non-capturing) and function pointer coercion.
+use std::console::{print, IoError};
+
+fn apply(take f: fn(borrow I32) -> I32, x: I32) -> I32 = f(x)
+
+fn inc(x: I32) -> I32 = x + 1
+fn dec(x: I32) -> I32 = x - 3
+
+fn main() -> Result<(), IoError> {
+    print(apply(inc, 41))?
+    print(apply(dec, 10))?
+
+    let double = |x: I32| x * 2
+    print(double(21))?
+
+    let offset = 100
+    let add_offset = |x: I32| x + offset
+    print(add_offset(23))?
+    Ok(())
+}

@@ -1999,13 +1999,14 @@ impl crate::Analyzer<'_> {
         }
 
         // Coherence: reject duplicate (trait, self type) impls (E0211).
-        if let Some((trait_def, _)) = &trait_ref {
+        if let Some((trait_def, trait_args)) = &trait_ref {
             for existing in &self.model.impls {
                 if existing.builtin {
                     continue;
                 }
-                if let Some((existing_trait, _)) = &existing.trait_ref {
+                if let Some((existing_trait, existing_args)) = &existing.trait_ref {
                     if existing_trait == trait_def
+                        && existing_args == trait_args
                         && existing.self_ty == self_ty
                         && existing.generics == generics
                     {

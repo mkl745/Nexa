@@ -23,8 +23,8 @@ use crate::Analyzer;
 use crate::builtins::{AssocFnDef, BuiltinTypeRef, owner_key};
 use crate::diag_codes as codes;
 use crate::model::{
-    AccessKind, AccessRecord, AwaitRecord, BorrowRecord, FnAnalysis, MoveRecord, Place, Res,
-    RetOrigin, VariantInfo,
+    AccessKind, AccessRecord, AwaitRecord, BorrowRecord, CallTarget, FnAnalysis, MoveRecord, Place,
+    Res, RetOrigin, VariantInfo,
 };
 use crate::resolve::FnEntry;
 use crate::symbols::{ModuleId, ScopeId, ScopeKind, SymbolId, SymbolKind};
@@ -72,6 +72,8 @@ pub(crate) struct FnChecker<'a, 'b> {
     pub(crate) closure_frames: Vec<BTreeSet<SymbolId>>,
     /// Integer literal observations for range checks: (type, span, value).
     pub(crate) int_literals: Vec<(TyId, Span, Result<i128, u128>)>,
+    /// Unsuffixed float literal inference variables to default to `F64`.
+    pub(crate) float_literals: Vec<TyId>,
     /// Local declaration spans for E0202 attribution.
     pub(crate) declared_at: BTreeMap<SymbolId, Span>,
     /// Whether this function's return type was inferred (Compact).
@@ -202,6 +204,7 @@ fn check_function(analyzer: &mut Analyzer<'_>, symbol: SymbolId) {
         if let Some(sig) = checker.analyzer.model.signatures.get_mut(&symbol) {
             sig.ret = Some(defaulted);
         }
+        checker.analysis.sig.ret = Some(defaulted);
         checker.analyzer.model.inferred_returns.push(symbol);
     }
 
@@ -243,6 +246,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             unreachable_emitted: false,
             closure_frames: Vec::new(),
             int_literals: Vec::new(),
+            float_literals: Vec::new(),
             declared_at: BTreeMap::new(),
             inferred_return: false,
             moved: Vec::new(),
@@ -302,6 +306,37 @@ impl<'a, 'b> FnChecker<'a, 'b> {
     fn record_res(&mut self, expr: &Expr, res: Res) {
         let key = (expr.span.file, expr.id);
         self.analyzer.model.resolutions.insert(key, res);
+    }
+
+    fn record_call(&mut self, expr: &Expr, target: CallTarget) {
+        let key = (expr.span.file, expr.id);
+        self.analyzer.model.call_resolutions.insert(key, target);
+    }
+
+    fn record_pattern_binding(&mut self, pattern: &Pattern, symbol: SymbolId) {
+        let key = (pattern.span.file, pattern.span.start.0, pattern.span.end.0);
+        self.analyzer.model.pattern_bindings.insert(key, symbol);
+    }
+
+    fn record_pattern_field_binding(&mut self, pattern: &Pattern, field: &str, symbol: SymbolId) {
+        let key = (
+            pattern.span.file,
+            pattern.span.start.0,
+            pattern.span.end.0,
+            field.to_string(),
+        );
+        self.analyzer
+            .model
+            .pattern_field_bindings
+            .insert(key, symbol);
+    }
+
+    fn record_pattern_res(&mut self, pattern: &Pattern, def: DefId, variant: Option<usize>) {
+        let key = (pattern.span.file, pattern.span.start.0, pattern.span.end.0);
+        self.analyzer
+            .model
+            .pattern_resolutions
+            .insert(key, (def, variant));
     }
 
     pub(crate) fn record_access(&mut self, place: Place, kind: AccessKind, span: Span) {
@@ -425,6 +460,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     self.analysis.mutable.insert(symbol, *mutable);
                     self.mutable.insert(symbol, *mutable);
                     self.record_pattern_type(pattern, ty);
+                    self.record_pattern_binding(pattern, symbol);
                 }
             }
             PatternKind::Tuple(patterns) => {
@@ -467,6 +503,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 let resolved = self.resolve_pattern_path_type(path);
                 match resolved {
                     Some((def, args)) => {
+                        self.record_pattern_res(pattern, def, None);
                         let info = self.analyzer.model.defs.get(&def).cloned();
                         if let Some(info) = info {
                             let map = param_map(&self.analyzer.model, &info.generics, &args);
@@ -487,6 +524,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                                             {
                                                 self.analysis.local_types.insert(symbol, fty);
                                                 self.record_pattern_type(pattern, fty);
+                                                self.record_pattern_field_binding(
+                                                    pattern,
+                                                    &field.name,
+                                                    symbol,
+                                                );
                                             }
                                         }
                                     }
@@ -524,6 +566,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 // payload types against the enum payload.
                 let res = self.resolve_path_res(path, false);
                 if let Some((def, index)) = variant_of_res(&res) {
+                    self.record_pattern_res(pattern, def, Some(index));
                     let variant = self.variant_of(def, index, path.span).map(|(_, v)| v);
                     if let Some(variant) = variant {
                         if variant.tuple.len() != payload.len() {
@@ -695,20 +738,8 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     .as_ref()
                     .map(|v| v.span)
                     .unwrap_or(stmt.span);
-                self.analyzer
-                    .model
-                    .symbols
-                    .force_symbol(crate::symbols::Symbol {
-                        id: symbol,
-                        name: const_decl.name.clone(),
-                        kind: SymbolKind::Const,
-                        module: self.module,
-                        visibility: Visibility::Private,
-                        span,
-                        node: None,
-                    });
                 let scope = self.scope;
-                let mut decl = crate::symbols::Symbol {
+                let decl = crate::symbols::Symbol {
                     id: symbol,
                     name: const_decl.name.clone(),
                     kind: SymbolKind::Const,
@@ -717,25 +748,31 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     span,
                     node: None,
                 };
-                decl.id = symbol;
-                if self
-                    .analyzer
-                    .model
-                    .symbols
-                    .declare_binding(scope, decl)
-                    .is_none()
-                {
-                    self.emit(
-                        codes::E0102,
-                        nexa_diag::Stage::Resolve,
-                        span,
-                        format!("duplicate binding `{}`", const_decl.name),
-                        vec![],
-                        vec![],
-                    );
+                match self.analyzer.model.symbols.declare_binding(scope, decl) {
+                    Some(symbol) => {
+                        self.analysis.local_types.insert(symbol, value_ty);
+                        self.declared_at.insert(symbol, span);
+                        if let Some(value) = &const_decl.value {
+                            let module = self.module;
+                            if let Some(folded) = self.analyzer.fold_const(value, module, 0) {
+                                self.analyzer
+                                    .model
+                                    .local_const_values
+                                    .insert(symbol, folded);
+                            }
+                        }
+                    }
+                    None => {
+                        self.emit(
+                            codes::E0102,
+                            nexa_diag::Stage::Resolve,
+                            span,
+                            format!("duplicate binding `{}`", const_decl.name),
+                            vec![],
+                            vec![],
+                        );
+                    }
                 }
-                self.analysis.local_types.insert(symbol, value_ty);
-                self.declared_at.insert(symbol, span);
             }
             StmtKind::Defer(expr) => {
                 let ty = self.check_expr(expr, None);
@@ -814,6 +851,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                             frame.insert(symbol);
                         }
                         self.record_pattern_type(pattern, ty);
+                        self.record_pattern_binding(pattern, symbol);
                     }
                     None => {
                         self.emit(
@@ -871,6 +909,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 let Some((def, args)) = self.pattern_struct_target(path, ty) else {
                     return;
                 };
+                self.record_pattern_res(pattern, def, None);
                 let Some(info) = self.analyzer.model.defs.get(&def).cloned() else {
                     return;
                 };
@@ -911,6 +950,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                                 if let Some(frame) = self.closure_frames.last_mut() {
                                     frame.insert(symbol);
                                 }
+                                self.record_pattern_field_binding(pattern, &field.name, symbol);
                             } else {
                                 self.emit(
                                     codes::E0102,
@@ -939,6 +979,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     );
                     return;
                 };
+                self.record_pattern_res(pattern, def, Some(index));
                 // Unify scrutinee enum with this enum first.
                 let enum_args: Vec<TyId> = self
                     .analyzer
@@ -1021,7 +1062,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 }
             }
             PatternKind::Path { path, payload } => {
-                let _ = (path, payload);
+                let res = self.resolve_path_res(path, false);
+                if let Some((def, index)) = variant_of_res(&res) {
+                    self.record_pattern_res(pattern, def, Some(index));
+                }
+                let _ = payload;
                 // Variant payloads already constrained by unification above.
             }
             PatternKind::Or(alternatives) => {
@@ -1524,7 +1569,26 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     .types
                     .intern(Ty::Array(u8_ty, len as u64))
             }
-            Literal::Float(_) => self.analyzer.model.types.fresh_float_infer(),
+            Literal::Float(raw) => match crate::types::parse_float_literal(raw) {
+                Some((_, Some("f32"))) => self.analyzer.model.types.intern(Ty::F32),
+                Some((_, Some("f64"))) => self.analyzer.model.types.intern(Ty::F64),
+                Some((_, _)) => {
+                    let infer = self.analyzer.model.types.fresh_float_infer();
+                    self.float_literals.push(infer);
+                    infer
+                }
+                None => {
+                    self.emit(
+                        codes::E0001,
+                        nexa_diag::Stage::Lex,
+                        span,
+                        "invalid float literal",
+                        vec![],
+                        vec![],
+                    );
+                    self.analyzer.model.types.fresh_float_infer()
+                }
+            },
             Literal::Int(raw) => {
                 let parsed = crate::types::parse_int_literal(raw);
                 match &parsed {
@@ -2047,7 +2111,9 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             Res::Function(symbol) => {
                 let sig = self.analyzer.model.signatures.get(&symbol).cloned();
                 if let Some(sig) = sig {
-                    let out = self.check_fn_call(sig, args, expr.span, "function");
+                    let (out, substs) =
+                        self.check_fn_call_with_substs(sig, args, expr.span, "function");
+                    self.record_call(expr, CallTarget::Function { symbol, substs });
                     if expected.is_some() {
                         return self.finish(expr, out, expected);
                     }
@@ -2069,6 +2135,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 let sig = self.analyzer.model.signatures.get(&symbol).cloned();
                 if let Some(sig) = sig {
                     let out = self.check_fn_call(sig, args, expr.span, "foreign function");
+                    self.record_call(expr, CallTarget::ExternFunction { symbol });
                     if expected.is_some() {
                         return self.finish(expr, out, expected);
                     }
@@ -2086,6 +2153,18 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
             Res::Variant(def, index) => {
                 let out = self.check_variant_call(def, index, args, expr.span);
+                let vargs = match self.analyzer.model.types.deep_resolved(out) {
+                    Ty::Enum(_, a) => a,
+                    _ => Vec::new(),
+                };
+                self.record_call(
+                    expr,
+                    CallTarget::Variant {
+                        def,
+                        index,
+                        args: vargs,
+                    },
+                );
                 if expected.is_some() {
                     return self.finish(expr, out, expected);
                 }
@@ -2093,6 +2172,18 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
             Res::BuiltinVariant(def, index) => {
                 let out = self.check_builtin_variant_call(def, index, args, expr.span);
+                let vargs = match self.analyzer.model.types.deep_resolved(out) {
+                    Ty::Enum(_, a) => a,
+                    _ => Vec::new(),
+                };
+                self.record_call(
+                    expr,
+                    CallTarget::Variant {
+                        def,
+                        index,
+                        args: vargs,
+                    },
+                );
                 if expected.is_some() {
                     return self.finish(expr, out, expected);
                 }
@@ -2104,10 +2195,12 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 match self.analyzer.model.types.deep_resolved(callee_ty) {
                     Ty::Closure(_, params, ret) => {
                         self.check_typed_call(params, ret, args, expr.span, None);
+                        self.record_call(expr, CallTarget::Indirect);
                         ret
                     }
                     Ty::Function(params, ret) => {
                         self.check_typed_call(params, ret, args, expr.span, None);
+                        self.record_call(expr, CallTarget::Indirect);
                         ret
                     }
                     Ty::Infer(_) => {
@@ -2153,6 +2246,18 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         span: Span,
         what: &str,
     ) -> TyId {
+        self.check_fn_call_with_substs(sig, args, span, what).0
+    }
+
+    /// Checks arguments against a resolved signature and returns both the
+    /// result type and the fresh generic instantiation map.
+    fn check_fn_call_with_substs(
+        &mut self,
+        sig: crate::model::FnSig,
+        args: &[Expr],
+        span: Span,
+        what: &str,
+    ) -> (TyId, BTreeMap<ParamId, TyId>) {
         let arity = sig.params.len();
         if args.len() != arity {
             self.emit(
@@ -2216,9 +2321,9 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         };
         // Async functions return `Future<T>` to their callers.
         if sig.is_async {
-            return self.analyzer.model.types.intern(Ty::Future(out));
+            return (self.analyzer.model.types.intern(Ty::Future(out)), map);
         }
-        out
+        (out, map)
     }
 
     fn check_typed_call(
@@ -2493,6 +2598,14 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 for arg in args.iter().skip(assoc.params.len()) {
                     self.check_expr(arg, None);
                 }
+                self.record_call(
+                    expr,
+                    CallTarget::BuiltinAssoc {
+                        owner: assoc.owner.as_str().to_string(),
+                        name: assoc.name.clone(),
+                        substs: map.clone(),
+                    },
+                );
                 return self.analyzer.model.types.subst(assoc.ret, &map);
             }
             // Fall through to user-impl-less error.
@@ -2507,14 +2620,21 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             return self.fresh_after_args(args);
         }
         // User impl method called as an associated function.
-        let sig = self
+        let found = self
             .analyzer
             .model
             .impls
             .get(impl_id as usize)
-            .and_then(|imp| imp.methods.get(name).map(|(_, sig, _)| sig.clone()));
-        if let Some(sig) = sig {
-            return self.check_fn_call(sig, args, expr.span, "associated function");
+            .and_then(|imp| {
+                imp.methods
+                    .get(name)
+                    .map(|(sym, sig, _)| (*sym, sig.clone()))
+            });
+        if let Some((symbol, sig)) = found {
+            let (out, substs) =
+                self.check_fn_call_with_substs(sig, args, expr.span, "associated function");
+            self.record_call(expr, CallTarget::Function { symbol, substs });
+            return out;
         }
         self.fresh_after_args(args)
     }
@@ -2607,7 +2727,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             let sym = self.analyzer.model.symbols.lookup_module_item(m, field);
             if let Some(sym) = sym {
                 if let Some(sig) = self.analyzer.model.signatures.get(&sym).cloned() {
-                    let out = self.check_fn_call(sig, args, expr.span, "module function");
+                    let (out, substs) =
+                        self.check_fn_call_with_substs(sig, args, expr.span, "module function");
+                    self.record_call(
+                        expr,
+                        CallTarget::Function {
+                            symbol: sym,
+                            substs,
+                        },
+                    );
                     if let Some(exp) = expected {
                         self.unify(exp, out, expr.span, "call result");
                     }
@@ -2650,17 +2778,33 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 if let Ty::Struct(def, _) | Ty::Enum(def, _) =
                     self.analyzer.model.types.deep_resolved(owner)
                 {
-                    if let Some(sig) =
-                        self.analyzer
-                            .find_user_assoc(def, field, false)
-                            .and_then(|res| match res {
-                                Res::Function(sym) => {
-                                    self.analyzer.model.signatures.get(&sym).cloned()
-                                }
-                                _ => None,
-                            })
+                    if let Some((sym, sig)) = self
+                        .analyzer
+                        .find_user_assoc(def, field, false)
+                        .and_then(|res| match res {
+                            Res::Function(sym) => self
+                                .analyzer
+                                .model
+                                .signatures
+                                .get(&sym)
+                                .cloned()
+                                .map(|sig| (sym, sig)),
+                            _ => None,
+                        })
                     {
-                        let out = self.check_fn_call(sig, args, expr.span, "associated function");
+                        let (out, substs) = self.check_fn_call_with_substs(
+                            sig,
+                            args,
+                            expr.span,
+                            "associated function",
+                        );
+                        self.record_call(
+                            expr,
+                            CallTarget::Function {
+                                symbol: sym,
+                                substs,
+                            },
+                        );
                         if expected.is_some() {
                             return self.finish(expr, out, expected);
                         }
@@ -2717,9 +2861,10 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             if !matched {
                 continue;
             }
-            if let Some(sig) = imp.methods.get(name).map(|(_, sig, _)| sig.clone()) {
-                return self
-                    .check_user_method(expr, target, recv_ty, recv_place, sig, args, expected);
+            if let Some((sym, sig)) = imp.methods.get(name).map(|(s, sig, _)| (*s, sig.clone())) {
+                return self.check_user_method(
+                    expr, target, recv_ty, recv_place, sym, sig, args, expected,
+                );
             }
         }
 
@@ -2748,6 +2893,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                                 expr,
                                 recv_ty,
                                 recv_place,
+                                name,
                                 sig,
                                 bound.trait_def,
                                 subject,
@@ -2769,9 +2915,10 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             if !matched {
                 continue;
             }
-            if let Some(sig) = imp.methods.get(name).map(|(_, sig, _)| sig.clone()) {
-                return self
-                    .check_user_method(expr, target, recv_ty, recv_place, sig, args, expected);
+            if let Some((sym, sig)) = imp.methods.get(name).map(|(s, sig, _)| (*s, sig.clone())) {
+                return self.check_user_method(
+                    expr, target, recv_ty, recv_place, sym, sig, args, expected,
+                );
             }
         }
 
@@ -2888,6 +3035,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         for arg in args.iter().skip(method.params.len()) {
             self.check_expr(arg, None);
         }
+        self.record_call(
+            expr,
+            CallTarget::BuiltinMethod {
+                owner: method.owner.as_str().to_string(),
+                name: method.name.clone(),
+                receiver_mode: method.receiver_mode,
+                substs: map.clone(),
+            },
+        );
         let mut out = self.analyzer.model.types.subst(method.ret, &map);
         if method.is_async {
             out = self.analyzer.model.types.intern(Ty::Future(out));
@@ -2899,12 +3055,14 @@ impl<'a, 'b> FnChecker<'a, 'b> {
     }
 
     /// Calls a user (inherent or trait-impl) method.
+    #[allow(clippy::too_many_arguments)]
     fn check_user_method(
         &mut self,
         expr: &Expr,
         target: &Expr,
         recv_ty: TyId,
         recv_place: Option<Place>,
+        method_symbol: SymbolId,
         sig: crate::model::FnSig,
         args: &[Expr],
         expected: Option<TyId>,
@@ -2954,7 +3112,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         if sig.params.first().map(|p| p.receiver).unwrap_or(false) {
             sig.params.remove(0);
         }
-        let out = self.check_fn_call(sig.clone(), args, expr.span, "method");
+        let (out, substs) = self.check_fn_call_with_substs(sig.clone(), args, expr.span, "method");
+        self.record_call(
+            expr,
+            CallTarget::UserMethod {
+                symbol: method_symbol,
+                receiver_mode: recv_decl.mode,
+                substs,
+            },
+        );
         if expected.is_some() {
             return self.finish(expr, out, expected);
         }
@@ -2962,11 +3128,13 @@ impl<'a, 'b> FnChecker<'a, 'b> {
     }
 
     /// Calls a trait-declared method through a generic receiver bound.
+    #[allow(clippy::too_many_arguments)]
     fn check_trait_method(
         &mut self,
         expr: &Expr,
         recv_ty: TyId,
         recv_place: Option<Place>,
+        method_name: &str,
         sig: crate::model::FnSig,
         trait_def: DefId,
         subject: TyId,
@@ -2981,6 +3149,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
         }
         let mut sig = sig;
+        sig.generics.retain(|g| !self_map.contains_key(g));
         for param in &mut sig.params {
             param.ty = self.analyzer.model.types.subst(param.ty, &self_map);
         }
@@ -3027,7 +3196,18 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         if sig.params.first().map(|p| p.receiver).unwrap_or(false) {
             sig.params.remove(0);
         }
-        let out = self.check_fn_call(sig.clone(), args, expr.span, "trait method");
+        let (out, substs) =
+            self.check_fn_call_with_substs(sig.clone(), args, expr.span, "trait method");
+        self.record_call(
+            expr,
+            CallTarget::TraitMethod {
+                trait_def,
+                method: method_name.to_string(),
+                subject,
+                receiver_mode: recv_decl.mode,
+                substs,
+            },
+        );
         if expected.is_some() {
             return self.finish(expr, out, expected);
         }
@@ -3191,6 +3371,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                                 && self.unify_quiet(re, ed)
                             {
                                 // copied through the borrow
+                            } else if let Some(from_sym) = self.find_unique_from_impl(e, re) {
+                                self.analyzer
+                                    .model
+                                    .try_from_conversions
+                                    .insert((expr.span.file, expr.id), from_sym);
                             } else {
                                 self.emit(
                                 codes::E0210,
@@ -3243,6 +3428,39 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 self.finish(expr, ty, expected)
             }
         }
+    }
+
+    /// Looks up a unique `impl From<src> for dst` returning its `from` method symbol.
+    fn find_unique_from_impl(&mut self, src: TyId, dst: TyId) -> Option<SymbolId> {
+        let impls = self.analyzer.model.impls.clone();
+        let src_form = self.analyzer.model.types.deep_resolved(src);
+        let dst_form = self.analyzer.model.types.deep_resolved(dst);
+        let mut found = None;
+        for imp in &impls {
+            let Some((trait_def, trait_args)) = &imp.trait_ref else {
+                continue;
+            };
+            if *trait_def != crate::builtins::TRAIT_FROM {
+                continue;
+            }
+            if self.analyzer.model.types.deep_resolved(imp.self_ty) != dst_form {
+                continue;
+            }
+            let Some(&arg) = trait_args.first() else {
+                continue;
+            };
+            if self.analyzer.model.types.deep_resolved(arg) != src_form {
+                continue;
+            }
+            let Some((sym, _, _)) = imp.methods.get("from") else {
+                continue;
+            };
+            if found.is_some() {
+                return None; // ambiguous
+            }
+            found = Some(*sym);
+        }
+        found
     }
 
     // -- control flow --------------------------------------------------------
@@ -3994,13 +4212,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         fields: &[StructExprField],
         expected: Option<TyId>,
     ) -> TyId {
-        let ty = self.analyzer.resolve_type(
+        let module = self.module;
+        let scope = self.scope;
+        let ty = self.resolve_type_in(
             &nexa_ast::Type {
                 span: path.span,
                 kind: TypeKind::Path(path.clone()),
             },
-            self.module,
-            &crate::resolve::GenericScope::default(),
+            module,
+            scope,
             0,
         );
         // Generic args from expected type.
@@ -4219,6 +4439,18 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                         vec![],
                         vec![],
                     );
+                }
+            }
+        }
+
+        // Default any remaining unconstrained float literals to F64.
+        let floats = std::mem::take(&mut self.float_literals);
+        for ty in floats {
+            let resolved = self.analyzer.model.types.resolve(ty);
+            if self.analyzer.model.types.is_float_infer(resolved) {
+                if let Ty::Infer(infer) = *self.analyzer.model.types.ty(resolved) {
+                    let f64_ty = self.analyzer.model.types.intern(Ty::F64);
+                    self.analyzer.model.types.bind_infer(infer, f64_ty);
                 }
             }
         }

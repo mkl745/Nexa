@@ -1,0 +1,11 @@
+// Multi-module native executable example.
+pub mod geometry;
+use std::console::{print, IoError};
+use geometry::{Vec2, dot};
+
+fn main() -> Result<(), IoError> {
+    let a = Vec2 { x: 3, y: 4 }
+    let b = Vec2 { x: 5, y: 6 }
+    print(dot(a, b))?
+    Ok(())
+}
