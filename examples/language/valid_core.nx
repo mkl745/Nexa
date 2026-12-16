@@ -78,7 +78,7 @@ fn example_30() -> Result<I32, String> { Ok(4) }
 fn parse_count(text: borrow str) -> Result<I32, ParseError> { parse_i32(text) }
 fn example_31(text: borrow str) -> Result<I32, ParseError> { Ok(parse_count(text)?) }
 // 32 Option propagation
-fn maybe_head(values: [I32]) -> Option<I32> { values.first()? }
+fn maybe_head(values: [I32]) -> Option<I32> { let head = *values.first()?; Some(head) }
 // 33 immutable borrow
 fn length(text: borrow str) -> Usize { text.len_bytes() }
 // 34 exclusive borrow
@@ -89,6 +89,7 @@ fn example_35() -> String { let value = String::from("owned"); consume(value) }
 // 36 Copy value remains usable
 fn example_36() -> I32 { let x: I32 = 5; let y = identity(x); x + y }
 // 37 defer cleanup order
+fn log(text: borrow str) -> () { () }
 fn example_37() -> () { defer log("last"); defer log("first"); () }
 // 38 unique heap ownership
 fn example_38() -> Box<I32> { Box::new(5) }

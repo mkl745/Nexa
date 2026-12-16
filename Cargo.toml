@@ -8,6 +8,7 @@ members = [
     "compiler/nexa-ast",
     "compiler/nexa-parser",
     "compiler/nexa-format",
+    "compiler/nexa-sema",
     "compiler/nexa",
 ]
 
@@ -30,5 +31,6 @@ nexa-lexer = { path = "compiler/nexa-lexer" }
 nexa-ast = { path = "compiler/nexa-ast" }
 nexa-parser = { path = "compiler/nexa-parser" }
 nexa-format = { path = "compiler/nexa-format" }
+nexa-sema = { path = "compiler/nexa-sema" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }

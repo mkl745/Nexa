@@ -68,6 +68,27 @@ fn run(command: &str, path: &str, surface: Surface) {
                 std::process::exit(1);
             }
         }
+        "check" => {
+            let result = parse(file, &source, surface);
+            print_diagnostics(&result.diagnostics, &sources);
+            if result.diagnostics.has_errors() {
+                std::process::exit(1);
+            }
+            let unit = nexa_sema::model::SourceUnit {
+                file,
+                module_path: Vec::new(),
+                program: result.program,
+            };
+            let (model, diagnostics) = nexa_sema::analyze(vec![unit], &mut sources, surface);
+            print_diagnostics(&diagnostics, &sources);
+            if diagnostics.has_errors() {
+                std::process::exit(1);
+            }
+            println!(
+                "check passed: {} function(s) analyzed",
+                model.functions.len()
+            );
+        }
         "fmt" => {
             let result = parse(file, &source, surface);
             print_diagnostics(&result.diagnostics, &sources);
@@ -88,6 +109,6 @@ fn print_diagnostics(diagnostics: &Diagnostics, sources: &SourceMap) {
 
 fn print_help() {
     eprintln!(
-        "nexa frontend\n\nUSAGE:\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa fmt [--surface compact|pro|mixed] <file.nx>"
+        "nexa frontend\n\nUSAGE:\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa check [--surface compact|pro|mixed] <file.nx>\n  nexa fmt [--surface compact|pro|mixed] <file.nx>"
     );
 }
