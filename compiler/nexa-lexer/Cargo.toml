@@ -1,0 +1,16 @@
+[package]
+name = "nexa-lexer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nexa-source.workspace = true
+nexa-diag.workspace = true
+nexa-token.workspace = true
+unicode-ident.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

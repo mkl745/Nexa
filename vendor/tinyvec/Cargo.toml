@@ -1,0 +1,30 @@
+[package]
+name = "tinyvec"
+version = "1.13.3"
+edition = "2018"
+rust-version = "1.61"
+license = "Zlib OR Apache-2.0 OR MIT"
+description = "Small vec-like data structures"
+repository = "https://github.com/Lokathor/tinyvec"
+
+[features]
+default = []
+alloc = []
+std = ["alloc"]
+serde = []
+borsh = []
+arbitrary = []
+bin-proto = []
+defmt = []
+schemars = []
+generic-array = []
+grab_spare_slice = []
+rustc_1_40 = []
+rustc_1_55 = []
+rustc_1_57 = []
+rustc_1_61 = []
+latest_stable_rust = ["rustc_1_61"]
+tinyvec_macros = []
+nightly_slice_partition_dedup = []
+debugger_visualizer = []
+experimental_write_impl = []

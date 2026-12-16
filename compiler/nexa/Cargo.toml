@@ -1,0 +1,22 @@
+[package]
+name = "nexa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexa"
+path = "src/main.rs"
+
+[dependencies]
+nexa-source.workspace = true
+nexa-diag.workspace = true
+nexa-ast.workspace = true
+nexa-token.workspace = true
+nexa-lexer.workspace = true
+nexa-parser.workspace = true
+nexa-format.workspace = true
+
+[lints]
+workspace = true

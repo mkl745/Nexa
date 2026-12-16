@@ -1,0 +1,16 @@
+[package]
+name = "nexa-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nexa-source.workspace = true
+nexa-diag.workspace = true
+nexa-token.workspace = true
+nexa-lexer.workspace = true
+nexa-ast.workspace = true
+
+[lints]
+workspace = true

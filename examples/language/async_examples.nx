@@ -11,7 +11,7 @@ async fn worker(scope: borrow TaskScope) -> Result<I32, JoinError> {
 }
 
 async fn channel_example(scope: borrow TaskScope) -> Result<(), ChannelError> {
-    let (sender, receiver) = channel<I32>(4)
+    let (sender, receiver) = channel::<I32>(4)
     let producer = scope.spawn(async move { sender.send(7).await?; Ok(()) })
     let value = receiver.recv().await?
     producer.await?

@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "compiler/nexa-source",
+    "compiler/nexa-diag",
+    "compiler/nexa-token",
+    "compiler/nexa-lexer",
+    "compiler/nexa-ast",
+    "compiler/nexa-parser",
+    "compiler/nexa-format",
+    "compiler/nexa",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+rust-version = "1.97"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "allow"
+
+[workspace.dependencies]
+nexa-source = { path = "compiler/nexa-source" }
+nexa-diag = { path = "compiler/nexa-diag" }
+nexa-token = { path = "compiler/nexa-token" }
+nexa-lexer = { path = "compiler/nexa-lexer" }
+nexa-ast = { path = "compiler/nexa-ast" }
+nexa-parser = { path = "compiler/nexa-parser" }
+nexa-format = { path = "compiler/nexa-format" }
+unicode-ident = { path = "vendor/unicode-ident" }
+unicode-normalization = { path = "vendor/unicode-normalization" }

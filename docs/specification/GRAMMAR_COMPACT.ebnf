@@ -44,8 +44,11 @@ trait_decl      = "trait", NAME, [ generic_params ], [ where_clause ], "{",
                   { attribute*, visibility?, trait_item }, "}" ;
 trait_item      = function_signature, ( separator | ";" )
                 | const_signature, ( separator | ";" ) ;
+# Correction recorded by Phase 03: an impl body contains associated items,
+# not arbitrary top-level items; this matches the Pro production and AST.
 impl_decl       = "impl", [ generic_params ], type, [ "for", type ], [ where_clause ],
-                  "{", { item }, "}" ;
+                  "{", { attribute*, visibility?, impl_item }, "}" ;
+impl_item       = function | const_decl ;
 function_signature = "fn", NAME, [ generic_params ], "(", [ pro_params ], ")",
                      "->", type, [ where_clause ] ;
 const_signature = "const", NAME, ":", type ;
@@ -63,7 +66,10 @@ abi_param       = NAME, ":", type ;
 # Compact inference affects local let annotations and eligible private function
 # result types only; parameters, fields and generic declarations are explicit.
 generic_params  = "<", generic_param, { ",", generic_param }, [ "," ], ">" ;
-generic_param   = NAME, { "+", path } ;
+# Correction recorded by Phase 03: the Phase 02 examples/type-system use
+# `T: Bound`; the original production omitted the colon. Bounds remain
+# conjunctive and may continue with `+`.
+generic_param   = NAME, [ ":", path, { "+", path } ] ;
 where_clause    = "where", predicate, { ",", predicate } ;
 predicate       = type, ":", path, { "+", path } ;
 pro_params      = pro_param, { ",", pro_param }, [ "," ] ;
@@ -100,7 +106,7 @@ field_suffix    = ".", ( NAME | INT ) ;
 cast_suffix     = "as", type ;
 primary         = literal | path | tuple_or_group | array | struct_expr | closure
                 | block | if_expr | match_expr | while_expr | loop_expr | for_expr
-                | return_expr | break_expr | continue_expr | "async", block | "unsafe", block ;
+                | return_expr | break_expr | continue_expr | "async", [ "move" ], block | "unsafe", block ;
 if_expr         = "if", expr, block, [ "else", ( block | if_expr ) ] ;
 match_expr      = "match", expr, "{", [ match_arm, { ",", match_arm }, [ "," ] ], "}" ;
 match_arm       = pattern, [ "if", expr ], "=>", expr ;
