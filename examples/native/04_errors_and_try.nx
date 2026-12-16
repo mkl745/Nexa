@@ -1,0 +1,64 @@
+// Option, Result, postfix `?`, and From error conversion.
+use std::console::{print, IoError};
+
+enum ParseErr {
+    Empty,
+    Bad,
+}
+
+enum AppErr {
+    Parse,
+    Io,
+}
+
+impl From<ParseErr> for AppErr {
+    fn from(take e: ParseErr) -> AppErr {
+        let _ = e
+        AppErr::Parse
+    }
+}
+
+impl From<IoError> for AppErr {
+    fn from(take e: IoError) -> AppErr {
+        let _ = e
+        AppErr::Io
+    }
+}
+
+fn parse_pos(s: str) -> Result<I32, ParseErr> {
+    if s.is_empty() {
+        return Err(ParseErr::Empty)
+    }
+    if s == "bad" {
+        return Err(ParseErr::Bad)
+    }
+    Ok(21)
+}
+
+fn double_parsed(s: str) -> Result<I32, AppErr> {
+    let n = parse_pos(s)?
+    Ok(n * 2)
+}
+
+fn first_even(take a: Option<I32>) -> Option<I32> {
+    let v = a?
+    if v % 2 == 0 {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn main() -> Result<(), AppErr> {
+    let ok = double_parsed("21")?
+    print(ok)?
+    print(double_parsed("").err().is_some())?
+    print(double_parsed("bad").ok().is_none())?
+    match first_even(Some(8)) {
+        Some(v) => print(v)?,
+        None => print("none")?,
+    }
+    print(first_even(Some(5)).is_none())?
+    print(first_even(None).is_none())?
+    Ok(())
+}

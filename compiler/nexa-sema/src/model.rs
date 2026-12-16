@@ -424,6 +424,65 @@ pub struct SemanticModel {
     pub const_values: BTreeMap<(FileId, u32), ConstValue>,
     /// Ids of functions whose return type was inferred (Compact omission).
     pub inferred_returns: Vec<SymbolId>,
+    /// Resolved target of every call expression (keyed by `(FileId, NodeId)`).
+    pub call_resolutions: BTreeMap<(FileId, NodeId), CallTarget>,
+    /// Resolved `From::from` symbol for `Result` `?` error conversions (keyed by `(FileId, NodeId)`).
+    pub try_from_conversions: BTreeMap<(FileId, NodeId), SymbolId>,
+    /// Binding symbol created/assigned for a pattern (`(FileId, start, end)`).
+    pub pattern_bindings: BTreeMap<(FileId, u32, u32), SymbolId>,
+    /// Binding symbol created for shorthand struct pattern fields (`(FileId, start, end, field)`).
+    pub pattern_field_bindings: BTreeMap<(FileId, u32, u32, String), SymbolId>,
+    /// Nominal definition (and optional variant index) resolved for a pattern (`(FileId, start, end)`).
+    pub pattern_resolutions: BTreeMap<(FileId, u32, u32), (DefId, Option<usize>)>,
+    /// Folded values of local constants keyed by `SymbolId`.
+    pub local_const_values: BTreeMap<SymbolId, ConstValue>,
+}
+
+/// The resolved callee of an `ExprKind::Call` expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallTarget {
+    /// Direct user or builtin function symbol with instantiated generic arguments.
+    Function {
+        symbol: SymbolId,
+        substs: BTreeMap<ParamId, TyId>,
+    },
+    /// Foreign `extern` function call.
+    ExternFunction { symbol: SymbolId },
+    /// Builtin associated function (`String::from`, `Vec::new`, `I32::try_from`).
+    BuiltinAssoc {
+        owner: String,
+        name: String,
+        substs: BTreeMap<ParamId, TyId>,
+    },
+    /// Builtin method on a receiver (`String::push_str`, `Vec::push`, `Option::is_some`).
+    BuiltinMethod {
+        owner: String,
+        name: String,
+        receiver_mode: ParamMode,
+        substs: BTreeMap<ParamId, TyId>,
+    },
+    /// User inherent or concrete trait-impl method.
+    UserMethod {
+        symbol: SymbolId,
+        receiver_mode: ParamMode,
+        substs: BTreeMap<ParamId, TyId>,
+    },
+    /// Trait method invoked on a generic type parameter (`T: Show`).
+    TraitMethod {
+        trait_def: DefId,
+        method: String,
+        subject: TyId,
+        receiver_mode: ParamMode,
+        substs: BTreeMap<ParamId, TyId>,
+    },
+    /// Enum tuple variant constructor (`Some(x)`, `Color::Rgb(r, g, b)`).
+    Variant {
+        def: DefId,
+        index: usize,
+        args: Vec<TyId>,
+    },
+    /// Indirect call through a closure or function pointer value.
+    Indirect,
 }
 
 /// A folded compile-time constant.

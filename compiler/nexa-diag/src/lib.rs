@@ -39,6 +39,14 @@ pub enum Stage {
     Type,
     /// Ownership checking.
     Borrow,
+    /// HIR lowering and verification.
+    Hir,
+    /// MIR lowering, verification, and optimization.
+    Mir,
+    /// Native/backend code generation.
+    Codegen,
+    /// Object compilation and linking.
+    Link,
     /// Other frontend/tooling stage.
     Other,
 }
@@ -52,6 +60,10 @@ impl Stage {
             Self::Resolve => "resolve",
             Self::Type => "type",
             Self::Borrow => "borrow",
+            Self::Hir => "hir",
+            Self::Mir => "mir",
+            Self::Codegen => "codegen",
+            Self::Link => "link",
             Self::Other => "other",
         }
     }
@@ -143,6 +155,25 @@ impl Diagnostic {
             severity: Severity::Error,
             stage,
             primary_span: Some(span),
+            message: message.into(),
+            secondary_labels: Vec::new(),
+            notes: Vec::new(),
+            fixes: Vec::new(),
+        }
+    }
+
+    /// Constructs an error without a source span (e.g. build/linker diagnostics).
+    pub fn error_without_span(
+        code: impl Into<String>,
+        stage: Stage,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            schema_version: 1,
+            code: code.into(),
+            severity: Severity::Error,
+            stage,
+            primary_span: None,
             message: message.into(),
             secondary_labels: Vec::new(),
             notes: Vec::new(),

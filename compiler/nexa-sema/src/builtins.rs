@@ -189,6 +189,17 @@ pub enum OwnerKey {
     Array,
 }
 
+impl OwnerKey {
+    /// Returns a canonical string key used in call resolutions.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Named(name) => name.as_str(),
+            Self::Slice => "Slice",
+            Self::Array => "Array",
+        }
+    }
+}
+
 /// A builtin method definition.
 #[derive(Clone, Debug)]
 pub struct MethodDef {
@@ -250,6 +261,8 @@ pub struct Builtins {
     pub type_symbols: BTreeMap<SymbolId, BuiltinTypeRef>,
     /// Function symbols to their signatures.
     pub fn_sigs: BTreeMap<SymbolId, FnSig>,
+    /// Function symbols to their canonical builtin paths (`"std::console::print"`).
+    pub fn_paths: BTreeMap<SymbolId, &'static str>,
     /// Variant constructor symbols (`Some`, `None`, `Ok`, `Err`).
     pub variant_symbols: BTreeMap<SymbolId, (DefId, usize)>,
     /// Builtin methods.
@@ -407,6 +420,13 @@ impl Builtins {
             false,
             vec![("Ok", 1), ("Err", 1)],
         );
+        // `Result::Err` carries the second type parameter (`E`), not `T`.
+        if let Some(res_def) = defs.get_mut(&DEF_RESULT) {
+            if res_def.generics.len() >= 2 && res_def.variants.len() >= 2 {
+                let err_param = res_def.generics[1];
+                res_def.variants[1].tuple = vec![interner.intern(Ty::Param(err_param))];
+            }
+        }
         for (def, name) in [
             (DEF_TRY_FROM_ERROR, "TryFromError"),
             (DEF_IO_ERROR, "IoError"),
@@ -694,6 +714,36 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, print_sig);
+        builtins.fn_paths.insert(id, "std::console::print");
+
+        // write(borrow text: str) -> Result<(), IoError>
+        let write_sig = {
+            let unit_ty = unit(interner);
+            let io_error_ty = interner.intern(Ty::Enum(DEF_IO_ERROR, vec![]));
+            let ret = result_ty(interner, unit_ty, io_error_ty);
+            FnSig {
+                generics: Vec::new(),
+                bounds: Vec::new(),
+                params: vec![ParamDecl {
+                    name: "text".into(),
+                    mode: ParamMode::Borrow,
+                    ty: interner.intern(Ty::Str),
+                    symbol: SymbolId(u32::MAX),
+                    receiver: false,
+                }],
+                ret: Some(ret),
+                is_async: false,
+            }
+        };
+        let id = declare_symbol(
+            table,
+            console,
+            "write",
+            crate::symbols::SymbolKind::Function,
+            span,
+        );
+        builtins.fn_sigs.insert(id, write_sig);
+        builtins.fn_paths.insert(id, "std::console::write");
 
         // panic(message: str) -> !
         let panic_sig = FnSig {
@@ -717,6 +767,7 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, panic_sig);
+        builtins.fn_paths.insert(id, "std::panic");
 
         // assert(condition: Bool) -> ()
         let assert_sig = FnSig {
@@ -740,6 +791,7 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, assert_sig);
+        builtins.fn_paths.insert(id, "std::assert");
         builtins.prelude.insert("assert".to_string(), id);
 
         // split_at_mut<T>(mut values: [T], at: Usize) -> (mut [T], mut [T])
@@ -780,6 +832,7 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, split_sig);
+        builtins.fn_paths.insert(id, "std::memory::split_at_mut");
 
         // std::filesystem::read_to_string(take path: Path) -> Result<String, IoError>
         let read_sig = {
@@ -809,6 +862,9 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, read_sig);
+        builtins
+            .fn_paths
+            .insert(id, "std::filesystem::read_to_string");
 
         // std::concurrency::channel<T>(capacity: Usize) -> (Sender<T>, Receiver<T>)
         let channel_sig = {
@@ -839,6 +895,7 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, channel_sig);
+        builtins.fn_paths.insert(id, "std::concurrency::channel");
 
         // nxr_async::sleep(duration: Duration) -> Future<()> (async fn)
         let sleep_sig = FnSig {
@@ -862,6 +919,7 @@ impl Builtins {
             span,
         );
         builtins.fn_sigs.insert(id, sleep_sig);
+        builtins.fn_paths.insert(id, "nxr_async::sleep");
 
         // -- traits --------------------------------------------------------------
         let mut traits: BTreeMap<DefId, TraitInfo> = BTreeMap::new();
@@ -1628,7 +1686,7 @@ impl Builtins {
             "I8", "I16", "I32", "I64", "I128", "Isize", "U8", "U16", "U32", "U64", "U128", "Usize",
         ] {
             let owner_ty = interner.intern(special_int_ty(owner));
-            let try_from_error_ty = interner.intern(Ty::Struct(DEF_TRY_FROM_ERROR, vec![]));
+            let try_from_error_ty = interner.intern(Ty::Enum(DEF_TRY_FROM_ERROR, vec![]));
             let ret = interner.intern(Ty::Enum(DEF_RESULT, vec![owner_ty, try_from_error_ty]));
             let placeholder = interner.intern(Ty::I32);
             assoc_fns.push(AssocFnDef {

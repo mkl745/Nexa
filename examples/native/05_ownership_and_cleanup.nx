@@ -1,0 +1,77 @@
+// Heap types (String, Vec, Box, Shared, Mutex), LIFO defer, and reverse Drop order.
+use std::console::{print, IoError};
+use std::string::String;
+use std::collections::Vec;
+use std::memory::{Box, Shared};
+use std::sync::Mutex;
+
+struct Tag {
+    label: str,
+}
+
+impl Drop for Tag {
+    fn drop(mut self) -> () {
+        let _ = print(self.label)
+    }
+}
+
+fn bump(mut x: I32) -> () {
+    x += 10
+}
+
+fn log_msg(msg: str) -> () {
+    let _ = print(msg)
+}
+
+fn run_scope() -> () {
+    let first = Tag { label: "drop:first" }
+    let second = Tag { label: "drop:second" }
+    defer log_msg("defer:1")
+    defer log_msg("defer:2")
+    let _ = first.label
+    let _ = second.label
+    log_msg("body")
+}
+
+fn conditional_move(do_move: Bool) -> () {
+    let t = Tag { label: "drop:cond" }
+    if do_move {
+        let moved = t
+        let _ = print("moved")
+        let _ = moved
+    }
+    let _ = print("after_if")
+}
+
+fn main() -> Result<(), IoError> {
+    run_scope()
+    conditional_move(true)
+    conditional_move(false)
+
+    let mut s = String::from("nexa")
+    s.push_str("-native")
+    print(s.len_bytes())?
+    print(s.as_str())?
+
+    let mut v: Vec<I32> = Vec::new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    print(v.len())?
+    print(v[1])?
+    match v.pop() {
+        Some(x) => print(x)?,
+        None => print(0)?,
+    }
+    print(v.len())?
+
+    let mut n = 5
+    bump(n)
+    print(n)?
+
+    let shared = Shared::new(Mutex::new(Box::new(41)))
+    **shared.lock().get_mut() += 1
+    let g = shared.lock()
+    print(**g)?
+    Ok(())
+}

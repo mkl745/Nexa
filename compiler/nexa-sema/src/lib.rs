@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nexa_ast::{ItemKind, Surface};
 use nexa_diag::{Diagnostic, Diagnostics, Stage};
-use nexa_source::{SourceMap, Span};
+use nexa_source::{FileId, SourceMap, Span};
 
 use crate::builtins::Builtins;
 use crate::model::{Bound, SemanticModel, SourceUnit};
@@ -96,6 +96,89 @@ pub struct Analyzer<'a> {
     pub(crate) next_param_context: u32,
 }
 
+/// A collected function (free, inherent, or trait-impl) preserved for lowering.
+#[derive(Clone, Debug)]
+pub struct AnalyzedFn {
+    /// Symbol id in [`SemanticModel::symbols`].
+    pub symbol: SymbolId,
+    /// Declaring module id.
+    pub module: ModuleId,
+    /// Source file id containing the declaration.
+    pub file: FileId,
+    /// Visibility (`pub` or private).
+    pub visibility: nexa_ast::Visibility,
+    /// Source span.
+    pub span: Span,
+    /// Declared function name (unmangled).
+    pub name: String,
+    /// Generic parameters (including enclosing impl generics for methods).
+    pub generics: Vec<types::ParamId>,
+    /// Parameter AST patterns/modes.
+    pub params: Vec<nexa_ast::Param>,
+    /// Function body (`None` for bodiless trait method declarations).
+    pub body: Option<nexa_ast::FunctionBody>,
+    /// Whether declared `async fn`.
+    pub is_async: bool,
+    /// Enclosing `impl` index, if an associated item.
+    pub impl_id: Option<u32>,
+    /// Enclosing `trait` def id, if a trait declaration/impl method.
+    pub trait_id: Option<DefId>,
+}
+
+/// A top-level constant preserved for lowering.
+#[derive(Clone, Debug)]
+pub struct AnalyzedConst {
+    /// Symbol id.
+    pub symbol: SymbolId,
+    /// Declaring module id.
+    pub module: ModuleId,
+    /// Source span.
+    pub span: Span,
+    /// Constant name.
+    pub name: String,
+    /// Resolved constant type.
+    pub ty: Option<types::TyId>,
+    /// Folded value (when const evaluation succeeded).
+    pub value: Option<model::ConstValue>,
+}
+
+/// A foreign `extern` function declaration preserved for lowering.
+#[derive(Clone, Debug)]
+pub struct AnalyzedExternFn {
+    /// Symbol id.
+    pub symbol: SymbolId,
+    /// Declaring module id.
+    pub module: ModuleId,
+    /// Source span.
+    pub span: Span,
+    /// Foreign link name (unmangled).
+    pub name: String,
+    /// ABI string (e.g. `"C"`).
+    pub abi: String,
+}
+
+/// Complete output of semantic analysis including loaded source units and
+/// collected item tables required by HIR lowering.
+#[derive(Clone, Debug, Default)]
+pub struct AnalysisOutput {
+    /// Typed semantic model.
+    pub model: SemanticModel,
+    /// Semantic and external-module parse diagnostics.
+    pub diagnostics: Diagnostics,
+    /// All parsed source units (roots plus loaded external `mod` files).
+    pub units: Vec<SourceUnit>,
+    /// Module id corresponding to each unit in `units`.
+    pub unit_modules: Vec<ModuleId>,
+    /// Collected functions keyed by `SymbolId`.
+    pub functions: BTreeMap<SymbolId, AnalyzedFn>,
+    /// Top-level constants keyed by `SymbolId`.
+    pub consts: BTreeMap<SymbolId, AnalyzedConst>,
+    /// Foreign `extern` functions keyed by `SymbolId`.
+    pub extern_fns: BTreeMap<SymbolId, AnalyzedExternFn>,
+    /// Canonical builtin function paths (`"std::console::print"`) by symbol.
+    pub builtin_fn_paths: BTreeMap<SymbolId, &'static str>,
+}
+
 /// Runs semantic analysis over the given parsed units.
 ///
 /// External `mod` declarations are loaded from disk relative to their
@@ -106,11 +189,24 @@ pub fn analyze(
     sources: &mut SourceMap,
     surface: Surface,
 ) -> (SemanticModel, Diagnostics) {
+    let out = analyze_full(units, sources, surface);
+    (out.model, out.diagnostics)
+}
+
+/// Runs semantic analysis and retains loaded units and item tables for IR lowering.
+pub fn analyze_full(
+    units: Vec<SourceUnit>,
+    sources: &mut SourceMap,
+    surface: Surface,
+) -> AnalysisOutput {
     let mut diagnostics = Diagnostics::new();
     let mut units = units;
     load_external_modules(&mut units, sources, surface, &mut diagnostics);
     if units.is_empty() {
-        return (SemanticModel::default(), diagnostics);
+        return AnalysisOutput {
+            diagnostics,
+            ..AnalysisOutput::default()
+        };
     }
 
     let mut model = SemanticModel::default();
@@ -157,9 +253,94 @@ pub fn analyze(
     check::check_bodies(&mut analyzer);
 
     let Analyzer {
-        model, diagnostics, ..
+        model,
+        diagnostics,
+        units,
+        unit_modules,
+        fns,
+        consts,
+        extern_fns,
+        builtins,
+        ..
     } = analyzer;
-    (model, diagnostics)
+
+    let functions = fns
+        .into_iter()
+        .map(|(symbol, entry)| {
+            let file = units
+                .get(entry.unit)
+                .map(|u| u.file)
+                .unwrap_or_else(|| model.symbols.module(entry.module).file);
+            let name = model.symbols.symbol(symbol).name.clone();
+            (
+                symbol,
+                AnalyzedFn {
+                    symbol,
+                    module: entry.module,
+                    file,
+                    visibility: entry.visibility,
+                    span: entry.span,
+                    name,
+                    generics: entry.generics,
+                    params: entry.params,
+                    body: entry.body,
+                    is_async: entry.is_async,
+                    impl_id: entry.impl_id,
+                    trait_id: entry.trait_id,
+                },
+            )
+        })
+        .collect();
+
+    let analyzed_consts = consts
+        .into_iter()
+        .map(|(symbol, entry)| {
+            let file = model.symbols.module(entry.module).file;
+            let value = entry
+                .value_ast
+                .as_ref()
+                .and_then(|v| model.const_values.get(&(file, v.span.start.0)).cloned());
+            let name = model.symbols.symbol(symbol).name.clone();
+            (
+                symbol,
+                AnalyzedConst {
+                    symbol,
+                    module: entry.module,
+                    span: entry.span,
+                    name,
+                    ty: entry.resolved_ty,
+                    value,
+                },
+            )
+        })
+        .collect();
+
+    let analyzed_externs = extern_fns
+        .into_iter()
+        .map(|(symbol, entry)| {
+            (
+                symbol,
+                AnalyzedExternFn {
+                    symbol,
+                    module: entry.module,
+                    span: entry.block_span,
+                    name: entry.function.name,
+                    abi: entry.abi,
+                },
+            )
+        })
+        .collect();
+
+    AnalysisOutput {
+        model,
+        diagnostics,
+        units,
+        unit_modules,
+        functions,
+        consts: analyzed_consts,
+        extern_fns: analyzed_externs,
+        builtin_fn_paths: builtins.fn_paths,
+    }
 }
 
 /// Loads external `mod` files recursively.

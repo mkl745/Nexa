@@ -9,6 +9,10 @@ members = [
     "compiler/nexa-parser",
     "compiler/nexa-format",
     "compiler/nexa-sema",
+    "compiler/nexa-hir",
+    "compiler/nexa-mir",
+    "compiler/nexa-codegen",
+    "compiler/nexa-codegen-c",
     "compiler/nexa",
 ]
 
@@ -32,5 +36,9 @@ nexa-ast = { path = "compiler/nexa-ast" }
 nexa-parser = { path = "compiler/nexa-parser" }
 nexa-format = { path = "compiler/nexa-format" }
 nexa-sema = { path = "compiler/nexa-sema" }
+nexa-hir = { path = "compiler/nexa-hir" }
+nexa-mir = { path = "compiler/nexa-mir" }
+nexa-codegen = { path = "compiler/nexa-codegen" }
+nexa-codegen-c = { path = "compiler/nexa-codegen-c" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }

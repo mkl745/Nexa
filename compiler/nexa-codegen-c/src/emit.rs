@@ -1,0 +1,1891 @@
+//! Strict ISO C11 emitter (Backend 0) lowering a [`VerifiedMir`] program into a
+//! single self-contained, warning-free (`-std=c11 -Wall -Wextra -Werror`),
+//! zero-UB C11 translation unit embedding `runtime/nxr-core`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use nexa_codegen::{ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode};
+use nexa_diag::{Diagnostic, Diagnostics, Stage};
+use nexa_mir::{
+    AdtId, AdtKind, AdtRole, AggregateKind, AssertMessage, BlockId, Callee, CastKind, ClosureId,
+    ExternId, Linkage, LocalId, MirBinaryOp, MirConst, MirConstVal, MirFn, MirFnId, MirProgram,
+    MirTy, MirTyId, MirTypeArena, MirUnaryOp, Operand, Place, Projection, RuntimeOp, Rvalue,
+    StatementKind, TerminatorKind, VerifiedMir, operand_ty, place_ty,
+};
+use nexa_source::{SourceMap, Span};
+
+const NXR_CORE_H: &str = include_str!("../../../runtime/nxr-core/nxr_core.h");
+const NXR_CORE_C: &str = include_str!("../../../runtime/nxr-core/nxr_core.c");
+
+/// Emits C11 source for `mir` together with the list of exported symbol names.
+///
+/// # Errors
+/// Returns [`Diagnostics`] when the program contains an unsupported runtime
+/// profile feature (`E0801`, e.g. `async`/`await` or `nxr-sys` calls) or an
+/// unlowerable construct (`E0920`).
+pub fn emit_c11(
+    verified: &VerifiedMir,
+    sources: &SourceMap,
+    options: &CodegenOptions,
+) -> Result<(String, Vec<String>), Diagnostics> {
+    let program = verified.program();
+    let mut emitter = CEmitter {
+        program,
+        sources,
+        options,
+        out: String::with_capacity(32 * 1024),
+        helpers: String::new(),
+        emitted_helpers: BTreeSet::new(),
+        ty_names: BTreeMap::new(),
+        emitted_defs: BTreeSet::new(),
+        visiting_defs: BTreeSet::new(),
+        drop_helpers: BTreeSet::new(),
+        last_line: None,
+        diagnostics: Diagnostics::new(),
+        tmp_counter: 0,
+    };
+    emitter.check_supported();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
+    emitter.emit_program();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
+    let exported: Vec<String> = program
+        .functions
+        .iter()
+        .filter(|f| f.linkage == Linkage::Exported)
+        .map(|f| f.mangled_name.clone())
+        .collect();
+    Ok((emitter.out, exported))
+}
+
+struct CEmitter<'a> {
+    program: &'a MirProgram,
+    sources: &'a SourceMap,
+    options: &'a CodegenOptions,
+    out: String,
+    helpers: String,
+    emitted_helpers: BTreeSet<String>,
+    ty_names: BTreeMap<MirTyId, String>,
+    emitted_defs: BTreeSet<String>,
+    visiting_defs: BTreeSet<String>,
+    drop_helpers: BTreeSet<MirTyId>,
+    last_line: Option<(String, u32)>,
+    diagnostics: Diagnostics,
+    tmp_counter: u32,
+}
+
+impl<'a> CEmitter<'a> {
+    fn types(&self) -> &'a MirTypeArena {
+        &self.program.types
+    }
+
+    fn err(&mut self, code: &'static str, span: Span, msg: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error(code, Stage::Codegen, span, msg));
+    }
+
+    fn check_supported(&mut self) {
+        for f in &self.program.functions {
+            if f.is_async {
+                self.err(
+                    E_UNSUPPORTED_PROFILE,
+                    f.span,
+                    format!(
+                        "async function `{}` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                        f.source_name
+                    ),
+                );
+            }
+            for bb in &f.blocks {
+                let Some(term) = &bb.terminator else {
+                    continue;
+                };
+                match &term.kind {
+                    TerminatorKind::Suspend { .. } => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            "`await` / async suspension requires runtime profile `nxr-async` (not available in Phase 05 `nxr-core`)",
+                        );
+                    }
+                    TerminatorKind::Call {
+                        func: Callee::Runtime(RuntimeOp::UnsupportedProfile { feature, symbol }),
+                        ..
+                    } => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            format!(
+                                "`{symbol}` requires runtime profile `{feature}`, which is not available in Phase 05 (`nxr-core` only)"
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Validate `entry` exists when building an executable.
+        if self.options.artifact_kind == ArtifactKind::Executable && self.program.entry.is_none() {
+            self.err(
+                E_CODEGEN,
+                Span::default(),
+                "cannot build executable artifact: no `main` entry function found",
+            );
+        }
+    }
+
+    fn span_loc(&self, span: Span) -> (String, u32) {
+        if let Some(file) = self.sources.get(span.file) {
+            let lc = file.line_column(span.start.0);
+            (file.path().display().to_string(), lc.line)
+        } else {
+            ("<nexa>".into(), 1)
+        }
+    }
+
+    fn emit_line_directive(&mut self, span: Span) {
+        if !self.options.line_directives {
+            return;
+        }
+        let Some(file) = self.sources.get(span.file) else {
+            return;
+        };
+        let lc = file.line_column(span.start.0);
+        let name = file.path().display().to_string();
+        let key = (name.clone(), lc.line);
+        if self.last_line.as_ref() == Some(&key) {
+            return;
+        }
+        self.last_line = Some(key);
+        let _ = writeln!(self.out, "#line {} \"{}\"", lc.line, escape_c_path(&name));
+    }
+
+    fn reset_line_directive(&mut self) {
+        self.last_line = None;
+    }
+
+    fn emit_program(&mut self) {
+        self.out
+            .push_str("/* Generated by nexa-codegen-c (Backend 0, strict ISO C11). */\n");
+        self.out.push_str("#define NXR_CORE_EMBEDDED 1\n");
+        self.out.push_str("#define NXR_API static\n");
+        self.out.push_str(NXR_CORE_H);
+        self.out.push('\n');
+        self.out.push_str(NXR_CORE_C);
+        self.out
+            .push_str("\n/* === Forward declarations for aggregate types === */\n");
+        self.emit_all_type_decls();
+
+        self.out.push_str("\n/* === Extern declarations === */\n");
+        for ext in &self.program.externs {
+            self.emit_extern_decl(ext.id);
+        }
+
+        self.out
+            .push_str("\n/* === Function forward declarations === */\n");
+        for f in &self.program.functions {
+            self.emit_fn_sig(f, false);
+            self.out.push_str(";\n");
+        }
+
+        self.out
+            .push_str("\n/* === Drop helper forward declarations === */\n");
+        let drop_tys: Vec<MirTyId> = self.collect_drop_types();
+        for &tid in &drop_tys {
+            let ct = self.c_ty(tid);
+            let _ = writeln!(self.out, "static void nx_drop_{}({ct} *p);", tid.0);
+        }
+
+        // Pre-render all function bodies into a temporary buffer so any lazy
+        // runtime helper functions they require are emitted BEFORE them.
+        let mut bodies = String::new();
+        std::mem::swap(&mut self.out, &mut bodies);
+        for f in &self.program.functions {
+            self.emit_fn_def(f);
+        }
+        std::mem::swap(&mut self.out, &mut bodies);
+
+        self.out
+            .push_str("\n/* === Drop helper definitions === */\n");
+        for &tid in &drop_tys {
+            self.emit_drop_helper(tid);
+        }
+
+        if !self.helpers.is_empty() {
+            self.out
+                .push_str("\n/* === Specialized runtime helpers === */\n");
+            let h = std::mem::take(&mut self.helpers);
+            self.out.push_str(&h);
+        }
+
+        self.out.push_str("\n/* === Function definitions === */\n");
+        self.out.push_str(&bodies);
+
+        if self.options.artifact_kind == ArtifactKind::Executable
+            && let Some(entry_id) = self.program.entry
+        {
+            self.emit_c_main(entry_id);
+        }
+    }
+
+    fn collect_drop_types(&mut self) -> Vec<MirTyId> {
+        let mut set = BTreeSet::new();
+        for i in 0..self.types().len() {
+            let tid = MirTyId(i as u32);
+            if self.types().needs_drop(tid) {
+                set.insert(tid);
+            }
+        }
+        self.drop_helpers = set.clone();
+        set.into_iter().collect()
+    }
+
+    fn c_ty(&mut self, id: MirTyId) -> String {
+        if let Some(s) = self.ty_names.get(&id) {
+            return s.clone();
+        }
+        let s = match self.types().get(id).clone() {
+            MirTy::Unit | MirTy::Never | MirTy::Error => "nx_unit".into(),
+            MirTy::Bool => "bool".into(),
+            MirTy::I8 => "int8_t".into(),
+            MirTy::I16 => "int16_t".into(),
+            MirTy::I32 => "int32_t".into(),
+            MirTy::I64 => "int64_t".into(),
+            MirTy::I128 => "nx_i128".into(),
+            MirTy::Isize => "ptrdiff_t".into(),
+            MirTy::U8 => "uint8_t".into(),
+            MirTy::U16 => "uint16_t".into(),
+            MirTy::U32 => "uint32_t".into(),
+            MirTy::U64 => "uint64_t".into(),
+            MirTy::U128 => "nx_u128".into(),
+            MirTy::Usize => "size_t".into(),
+            MirTy::F32 => "float".into(),
+            MirTy::F64 => "double".into(),
+            MirTy::Char => "uint32_t".into(),
+            MirTy::Str => "nx_str".into(),
+            MirTy::String => "nx_string".into(),
+            MirTy::Ref(inner) => format!("const {} *", self.c_ty(inner)),
+            MirTy::MutRef(inner) => format!("{} *", self.c_ty(inner)),
+            MirTy::RawPtr { mutable, inner } => {
+                if self.types().is_unit(inner) {
+                    if mutable {
+                        "void *".into()
+                    } else {
+                        "const void *".into()
+                    }
+                } else if mutable {
+                    format!("{} *", self.c_ty(inner))
+                } else {
+                    format!("const {} *", self.c_ty(inner))
+                }
+            }
+            MirTy::Box(inner) => format!("{} *", self.c_ty(inner)),
+            MirTy::Shared(_) => format!("nx_sh_{}", id.0),
+            MirTy::Mutex(_) => format!("nx_mx_{}", id.0),
+            MirTy::LockGuard(_) => format!("nx_lg_{}", id.0),
+            MirTy::Array(_, _) => format!("nx_arr_{}", id.0),
+            MirTy::Slice(_) => format!("nx_sl_{}", id.0),
+            MirTy::MutSlice(_) => format!("nx_msl_{}", id.0),
+            MirTy::Vec(_) => format!("nx_vec_{}", id.0),
+            MirTy::Range(_) => format!("nx_rng_{}", id.0),
+            MirTy::Tuple(es) if es.is_empty() => "nx_unit".into(),
+            MirTy::Tuple(_) => format!("nx_tup_{}", id.0),
+            MirTy::UnsizedSlice(_) => format!("nx_sl_{}", id.0),
+            MirTy::FnPtr { .. } => format!("nx_fn_{}", id.0),
+            MirTy::Closure(cid) => format!("nx_cl_{}", cid.0),
+            MirTy::Adt(aid) => self.types().adt(aid).c_name.clone(),
+            MirTy::Future(_) => format!("nx_fut_{}", id.0),
+        };
+        self.ty_names.insert(id, s.clone());
+        s
+    }
+
+    fn emit_all_type_decls(&mut self) {
+        // 1. Forward-declare every named struct so pointers resolve regardless of order.
+        for adt in &self.types().adts {
+            let _ = writeln!(self.out, "typedef struct {} {};", adt.c_name, adt.c_name);
+        }
+        for cl in &self.types().closures {
+            let _ = writeln!(self.out, "typedef struct nx_cl_{0} nx_cl_{0};", cl.id.0);
+        }
+        let n = self.types().len();
+        for i in 0..n {
+            let id = MirTyId(i as u32);
+            match self.types().get(id) {
+                MirTy::Array(_, _) => {
+                    let _ = writeln!(self.out, "typedef struct nx_arr_{0} nx_arr_{0};", i);
+                }
+                MirTy::Slice(_) | MirTy::UnsizedSlice(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_sl_{0} nx_sl_{0};", i);
+                }
+                MirTy::MutSlice(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_msl_{0} nx_msl_{0};", i);
+                }
+                MirTy::Vec(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_vec_{0} nx_vec_{0};", i);
+                }
+                MirTy::Range(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_rng_{0} nx_rng_{0};", i);
+                }
+                MirTy::Tuple(es) if !es.is_empty() => {
+                    let _ = writeln!(self.out, "typedef struct nx_tup_{0} nx_tup_{0};", i);
+                }
+                MirTy::Shared(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_sh_{0} nx_sh_{0};", i);
+                }
+                MirTy::Mutex(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_mx_{0} nx_mx_{0};", i);
+                }
+                MirTy::LockGuard(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_lg_{0} nx_lg_{0};", i);
+                }
+                MirTy::Future(_) => {
+                    let _ = writeln!(self.out, "typedef struct nx_fut_{0} nx_fut_{0};", i);
+                }
+                _ => {}
+            }
+        }
+        // Emit function-pointer typedefs (only need forward-declared struct names?
+        // Actually in C11 parameters/returns can be incomplete in typedefs, and
+        // we emit full bodies right below).
+        self.out
+            .push_str("\n/* === Function pointer typedefs === */\n");
+        for i in 0..n {
+            let id = MirTyId(i as u32);
+            if let MirTy::FnPtr { params, ret } = self.types().get(id).clone() {
+                let r = self.c_ty(ret);
+                let ps = if params.is_empty() {
+                    "void".into()
+                } else {
+                    params
+                        .iter()
+                        .map(|&p| self.c_ty(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let _ = writeln!(self.out, "typedef {r} (*nx_fn_{i})({ps});");
+            }
+        }
+
+        // 2. Emit struct definitions in topological order of by-value fields.
+        self.out
+            .push_str("\n/* === Aggregate type definitions === */\n");
+        for i in 0..n {
+            self.define_ty(MirTyId(i as u32));
+        }
+        for i in 0..self.types().adts.len() {
+            self.define_adt(AdtId(i as u32));
+        }
+        for i in 0..self.types().closures.len() {
+            self.define_closure(ClosureId(i as u32));
+        }
+    }
+
+    fn define_ty(&mut self, id: MirTyId) {
+        match self.types().get(id).clone() {
+            MirTy::Adt(aid) => self.define_adt(aid),
+            MirTy::Closure(cid) => self.define_closure(cid),
+            MirTy::Array(elem, len) => {
+                let key = format!("nx_arr_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                self.define_ty(elem);
+                let et = self.c_ty(elem);
+                if len == 0 {
+                    let _ = writeln!(self.out, "struct {key} {{ uint8_t _zst; }};");
+                } else {
+                    let _ = writeln!(self.out, "struct {key} {{ {et} data[{len}]; }};");
+                }
+                self.leave_def(&key);
+            }
+            MirTy::Slice(elem) | MirTy::UnsizedSlice(elem) => {
+                let key = format!("nx_sl_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let et = self.c_ty(elem);
+                let _ = writeln!(self.out, "struct {key} {{ const {et} *ptr; size_t len; }};");
+                self.leave_def(&key);
+            }
+            MirTy::MutSlice(elem) => {
+                let key = format!("nx_msl_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let et = self.c_ty(elem);
+                let _ = writeln!(self.out, "struct {key} {{ {et} *ptr; size_t len; }};");
+                self.leave_def(&key);
+            }
+            MirTy::Vec(elem) => {
+                let key = format!("nx_vec_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let et = self.c_ty(elem);
+                let _ = writeln!(
+                    self.out,
+                    "struct {key} {{ {et} *ptr; size_t len; size_t cap; }};"
+                );
+                self.leave_def(&key);
+            }
+            MirTy::Range(elem) => {
+                let key = format!("nx_rng_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                self.define_ty(elem);
+                let et = self.c_ty(elem);
+                let _ = writeln!(
+                    self.out,
+                    "struct {key} {{ {et} start; {et} end; bool inclusive; }};"
+                );
+                self.leave_def(&key);
+            }
+            MirTy::Tuple(es) if !es.is_empty() => {
+                let key = format!("nx_tup_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                for &e in &es {
+                    self.define_ty(e);
+                }
+                let _ = write!(self.out, "struct {key} {{ ");
+                for (i, &e) in es.iter().enumerate() {
+                    let et = self.c_ty(e);
+                    let _ = write!(self.out, "{et} f{i}; ");
+                }
+                self.out.push_str("};\n");
+                self.leave_def(&key);
+            }
+            MirTy::Shared(_) => {
+                let key = format!("nx_sh_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let _ = writeln!(self.out, "struct {key} {{ nx_shared_hdr *hdr; }};");
+                self.leave_def(&key);
+            }
+            MirTy::Mutex(_) => {
+                let key = format!("nx_mx_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let _ = writeln!(self.out, "struct {key} {{ nx_mutex_hdr *hdr; }};");
+                self.leave_def(&key);
+            }
+            MirTy::LockGuard(_) => {
+                let key = format!("nx_lg_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let _ = writeln!(self.out, "struct {key} {{ nx_mutex_hdr *hdr; }};");
+                self.leave_def(&key);
+            }
+            MirTy::Future(_) => {
+                let key = format!("nx_fut_{}", id.0);
+                if !self.enter_def(&key) {
+                    return;
+                }
+                let _ = writeln!(self.out, "struct {key} {{ uint32_t state; }};");
+                self.leave_def(&key);
+            }
+            _ => {}
+        }
+    }
+
+    fn define_adt(&mut self, id: AdtId) {
+        let adt = self.types().adt(id).clone();
+        if !self.enter_def(&adt.c_name) {
+            return;
+        }
+        match adt.kind {
+            AdtKind::Struct => {
+                for f in &adt.fields {
+                    self.define_ty(f.ty);
+                }
+                let _ = writeln!(self.out, "struct {} {{", adt.c_name);
+                if adt.fields.is_empty() {
+                    self.out.push_str("    uint8_t _zst;\n");
+                } else {
+                    for (i, f) in adt.fields.iter().enumerate() {
+                        let ft = self.c_ty(f.ty);
+                        let _ = writeln!(self.out, "    {ft} f{i};");
+                    }
+                }
+                self.out.push_str("};\n");
+            }
+            AdtKind::Enum => {
+                for v in &adt.variants {
+                    for &t in &v.fields {
+                        self.define_ty(t);
+                    }
+                }
+                let has_payload = adt.variants.iter().any(|v| !v.fields.is_empty());
+                let _ = writeln!(self.out, "struct {} {{", adt.c_name);
+                self.out.push_str("    uint32_t tag;\n");
+                if has_payload {
+                    self.out.push_str("    union {\n");
+                    for (vi, v) in adt.variants.iter().enumerate() {
+                        if v.fields.is_empty() {
+                            let _ = writeln!(self.out, "        uint8_t v{vi}_zst;");
+                        } else {
+                            self.out.push_str("        struct { ");
+                            for (fi, &t) in v.fields.iter().enumerate() {
+                                let ft = self.c_ty(t);
+                                let _ = write!(self.out, "{ft} f{fi}; ");
+                            }
+                            let _ = writeln!(self.out, "}} v{vi};");
+                        }
+                    }
+                    self.out.push_str("    } data;\n");
+                }
+                self.out.push_str("};\n");
+            }
+        }
+        self.leave_def(&adt.c_name);
+    }
+
+    fn define_closure(&mut self, id: ClosureId) {
+        let cl = self.types().closure(id).clone();
+        let key = format!("nx_cl_{}", id.0);
+        if !self.enter_def(&key) {
+            return;
+        }
+        for f in &cl.env_fields {
+            self.define_ty(f.ty);
+        }
+        let _ = writeln!(self.out, "struct {key} {{");
+        if cl.env_fields.is_empty() {
+            self.out.push_str("    uint8_t _zst;\n");
+        } else {
+            for (i, f) in cl.env_fields.iter().enumerate() {
+                let ft = self.c_ty(f.ty);
+                let _ = writeln!(self.out, "    {ft} f{i};");
+            }
+        }
+        self.out.push_str("};\n");
+        self.leave_def(&key);
+    }
+
+    fn enter_def(&mut self, key: &str) -> bool {
+        if self.emitted_defs.contains(key) || self.visiting_defs.contains(key) {
+            return false;
+        }
+        self.visiting_defs.insert(key.to_string());
+        true
+    }
+
+    fn leave_def(&mut self, key: &str) {
+        self.visiting_defs.remove(key);
+        self.emitted_defs.insert(key.to_string());
+    }
+
+    fn emit_extern_decl(&mut self, id: ExternId) {
+        let ext = &self.program.externs[id.0 as usize];
+        // Note: avoid colliding with standard `<stdlib.h>` / `<stdio.h>` / `<math.h>`
+        // / `<string.h>` declarations only if signatures match; emitting the exact
+        // `extern` C prototype works when types match C11 headers.
+        let ret = if self.types().is_unit(ext.ret) || self.types().is_never(ext.ret) {
+            "void".into()
+        } else {
+            self.c_ty(ext.ret)
+        };
+        let params = if ext.params.is_empty() {
+            "void".into()
+        } else {
+            ext.params
+                .iter()
+                .map(|&p| self.c_ty(p))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(self.out, "extern {ret} {}({params});", ext.name);
+    }
+
+    fn emit_drop_helper(&mut self, tid: MirTyId) {
+        let ct = self.c_ty(tid);
+        let _ = writeln!(self.out, "static void nx_drop_{}({ct} *p) {{", tid.0);
+        self.out.push_str("    if (p == NULL) return;\n");
+        match self.types().get(tid).clone() {
+            MirTy::String => {
+                self.out.push_str("    nx_string_drop(p);\n");
+            }
+            MirTy::Box(elem) => {
+                self.out.push_str("    if (*p != NULL) {\n");
+                if self.types().needs_drop(elem) {
+                    let _ = writeln!(self.out, "        nx_drop_{}(*p);", elem.0);
+                }
+                self.out.push_str("        nx_free(*p);\n");
+                self.out.push_str("        *p = NULL;\n");
+                self.out.push_str("    }\n");
+            }
+            MirTy::Vec(elem) => {
+                if self.types().needs_drop(elem) {
+                    self.out
+                        .push_str("    for (size_t i = 0; i < p->len; i++) {\n");
+                    let _ = writeln!(self.out, "        nx_drop_{}(&p->ptr[i]);", elem.0);
+                    self.out.push_str("    }\n");
+                }
+                self.out.push_str("    nx_free(p->ptr);\n");
+                self.out
+                    .push_str("    p->ptr = NULL; p->len = 0; p->cap = 0;\n");
+            }
+            MirTy::Shared(elem) => {
+                let et = self.c_ty(elem);
+                self.out.push_str(
+                    "    if (p->hdr != NULL && atomic_fetch_sub(&p->hdr->count, 1) == 1) {\n",
+                );
+                if self.types().needs_drop(elem) {
+                    let _ = writeln!(
+                        self.out,
+                        "        {et} *val = ({et} *)((uint8_t *)p->hdr + sizeof(nx_shared_hdr));"
+                    );
+                    let _ = writeln!(self.out, "        nx_drop_{}(val);", elem.0);
+                }
+                self.out.push_str("        nx_free(p->hdr);\n");
+                self.out.push_str("    }\n");
+                self.out.push_str("    p->hdr = NULL;\n");
+            }
+            MirTy::Mutex(elem) => {
+                let et = self.c_ty(elem);
+                self.out.push_str("    if (p->hdr != NULL) {\n");
+                if self.types().needs_drop(elem) {
+                    let _ = writeln!(
+                        self.out,
+                        "        {et} *val = ({et} *)((uint8_t *)p->hdr + sizeof(nx_mutex_hdr));"
+                    );
+                    let _ = writeln!(self.out, "        nx_drop_{}(val);", elem.0);
+                }
+                self.out.push_str("        nx_free(p->hdr);\n");
+                self.out.push_str("        p->hdr = NULL;\n");
+                self.out.push_str("    }\n");
+            }
+            MirTy::LockGuard(_) => {
+                self.out.push_str("    if (p->hdr != NULL) {\n");
+                self.out
+                    .push_str("        atomic_store(&p->hdr->locked, false);\n");
+                self.out.push_str("        p->hdr = NULL;\n");
+                self.out.push_str("    }\n");
+            }
+            MirTy::Array(elem, len) => {
+                if self.types().needs_drop(elem) && len > 0 {
+                    let _ = writeln!(self.out, "    for (size_t i = 0; i < {len}; i++) {{");
+                    let _ = writeln!(self.out, "        nx_drop_{}(&p->data[i]);", elem.0);
+                    self.out.push_str("    }\n");
+                }
+            }
+            MirTy::Tuple(es) => {
+                for (i, &e) in es.iter().enumerate() {
+                    if self.types().needs_drop(e) {
+                        let _ = writeln!(self.out, "    nx_drop_{}(&p->f{i});", e.0);
+                    }
+                }
+            }
+            MirTy::Closure(cid) => {
+                let cl = self.types().closure(cid).clone();
+                for (i, f) in cl.env_fields.iter().enumerate() {
+                    if self.types().needs_drop(f.ty) {
+                        let _ = writeln!(self.out, "    nx_drop_{}(&p->f{i});", f.ty.0);
+                    }
+                }
+            }
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                if let Some(dfn) = adt.drop_fn {
+                    let mangled = &self.program.functions[dfn.0 as usize].mangled_name;
+                    let _ = writeln!(self.out, "    (void){mangled}(p);");
+                }
+                match adt.kind {
+                    AdtKind::Struct => {
+                        for (i, f) in adt.fields.iter().enumerate() {
+                            if self.types().needs_drop(f.ty) {
+                                let _ = writeln!(self.out, "    nx_drop_{}(&p->f{i});", f.ty.0);
+                            }
+                        }
+                    }
+                    AdtKind::Enum => {
+                        if adt.variants.iter().any(|v| !v.fields.is_empty()) {
+                            self.out.push_str("    switch (p->tag) {\n");
+                            for (vi, v) in adt.variants.iter().enumerate() {
+                                let has_drop = v.fields.iter().any(|&t| self.types().needs_drop(t));
+                                if has_drop {
+                                    let _ = writeln!(self.out, "        case {vi}u:");
+                                    for (fi, &t) in v.fields.iter().enumerate() {
+                                        if self.types().needs_drop(t) {
+                                            let _ = writeln!(
+                                                self.out,
+                                                "            nx_drop_{}(&p->data.v{vi}.f{fi});",
+                                                t.0
+                                            );
+                                        }
+                                    }
+                                    self.out.push_str("            break;\n");
+                                }
+                            }
+                            self.out.push_str("        default: break;\n    }\n");
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.out.push_str("}\n");
+    }
+
+    fn emit_fn_sig(&mut self, f: &MirFn, with_param_names: bool) {
+        let vis = match f.linkage {
+            Linkage::Exported => "NX_EXPORT ",
+            Linkage::Internal => "static ",
+        };
+        let ret = self.c_ty(f.locals[0].ty);
+        let _ = write!(self.out, "{vis}{ret} {}(", f.mangled_name);
+        if f.arg_count == 0 {
+            self.out.push_str("void");
+        } else {
+            for i in 0..f.arg_count {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                let pt = self.c_ty(f.locals[1 + i].ty);
+                if with_param_names {
+                    let _ = write!(self.out, "{pt} _l{}", 1 + i);
+                } else {
+                    self.out.push_str(&pt);
+                }
+            }
+        }
+        self.out.push(')');
+    }
+
+    fn emit_fn_def(&mut self, f: &MirFn) {
+        self.reset_line_directive();
+        self.emit_line_directive(f.span);
+        self.emit_fn_sig(f, true);
+        self.out.push_str(" {\n");
+        let r_ty = self.c_ty(f.locals[0].ty);
+        let _ = writeln!(self.out, "    {r_ty} _l0 = {{0}};");
+        for l in f.locals.iter().skip(1 + f.arg_count) {
+            let lt = self.c_ty(l.ty);
+            let _ = writeln!(self.out, "    {lt} _l{} = {{0}};", l.id.0);
+        }
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            let _ = writeln!(self.out, "bb{bi}:;");
+            for stmt in &bb.statements {
+                self.emit_stmt(f, stmt);
+            }
+            if let Some(term) = &bb.terminator {
+                self.emit_term(f, term);
+            }
+        }
+        self.out.push_str("}\n");
+    }
+
+    fn emit_stmt(&mut self, f: &MirFn, stmt: &nexa_mir::Statement) {
+        self.emit_line_directive(stmt.span);
+        match &stmt.kind {
+            StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
+            StatementKind::Drop(place) => {
+                if let Ok(pty) = place_ty(self.types(), f, place)
+                    && self.types().needs_drop(pty)
+                {
+                    let p = self.emit_place(f, place);
+                    let _ = writeln!(self.out, "    nx_drop_{}(&({p}));", pty.0);
+                }
+            }
+            StatementKind::Assign(place, rv) => {
+                let lhs = self.emit_place(f, place);
+                let rhs = self.emit_rvalue(f, rv, stmt.span);
+                let _ = writeln!(self.out, "    {lhs} = {rhs};");
+            }
+        }
+    }
+
+    fn emit_term(&mut self, f: &MirFn, term: &nexa_mir::Terminator) {
+        self.emit_line_directive(term.span);
+        match &term.kind {
+            TerminatorKind::Goto { target } => {
+                let _ = writeln!(self.out, "    goto bb{};", target.0);
+            }
+            TerminatorKind::Return => {
+                self.out.push_str("    return _l0;\n");
+            }
+            TerminatorKind::Unreachable => {
+                self.out.push_str("    NX_UNREACHABLE();\n");
+            }
+            TerminatorKind::Abort { msg } => {
+                let m = self.emit_operand(f, msg);
+                let (file, line) = self.span_loc(term.span);
+                let id = self.next_tmp();
+                let _ = writeln!(self.out, "    nx_str _pm{id} = {m};");
+                let _ = writeln!(
+                    self.out,
+                    "    nx_panic((const char *)_pm{id}.ptr, _pm{id}.len, \"{}\", {line}u);",
+                    escape_c_path(&file)
+                );
+            }
+            TerminatorKind::Assert {
+                cond,
+                expected,
+                msg,
+                target,
+            } => {
+                let c = self.emit_operand(f, cond);
+                let (file, line) = self.span_loc(term.span);
+                let text: String = match msg {
+                    AssertMessage::Overflow => "integer arithmetic overflow".to_string(),
+                    AssertMessage::DivisionByZero => "attempt to divide by zero".to_string(),
+                    AssertMessage::BoundsCheck => "index out of bounds".to_string(),
+                    AssertMessage::ShiftOverflow => "shift count out of range".to_string(),
+                    AssertMessage::UserAssert => "assertion failed".to_string(),
+                    AssertMessage::Custom(s) => escape_c_bytes(s.as_bytes()),
+                };
+                let cond_expr = if *expected {
+                    format!("!({c})")
+                } else {
+                    format!("({c})")
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    if ({cond_expr}) nx_panic_cstr(\"{text}\", \"{}\", {line}u);",
+                    escape_c_path(&file)
+                );
+                let _ = writeln!(self.out, "    goto bb{};", target.0);
+            }
+            TerminatorKind::SwitchInt {
+                discr,
+                targets,
+                otherwise,
+            } => {
+                let dty = operand_ty(self.types(), f, discr).unwrap_or(MirTyId(0));
+                let dt = self.c_ty(dty);
+                let dv = self.emit_operand(f, discr);
+                let id = self.next_tmp();
+                let _ = writeln!(self.out, "    {dt} _sw{id} = {dv};");
+                let use_if = targets.len() <= 2
+                    || matches!(
+                        self.types().get(dty),
+                        MirTy::Bool | MirTy::I128 | MirTy::U128
+                    );
+                if use_if {
+                    for (i, (val, bb)) in targets.iter().enumerate() {
+                        let kw = if i == 0 { "if" } else { "else if" };
+                        let lit = self.format_switch_val(dty, *val);
+                        let _ = writeln!(self.out, "    {kw} (_sw{id} == {lit}) goto bb{};", bb.0);
+                    }
+                    let _ = writeln!(self.out, "    else goto bb{};", otherwise.0);
+                } else {
+                    let _ = writeln!(self.out, "    switch (_sw{id}) {{");
+                    for (val, bb) in targets {
+                        let lit = self.format_switch_val(dty, *val);
+                        let _ = writeln!(self.out, "        case {lit}: goto bb{};", bb.0);
+                    }
+                    let _ = writeln!(self.out, "        default: goto bb{};", otherwise.0);
+                    self.out.push_str("    }\n");
+                }
+            }
+            TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                target,
+            } => {
+                self.emit_call(f, func, args, destination, *target, term.span);
+            }
+            TerminatorKind::Suspend { .. } => {
+                self.out.push_str("    NX_UNREACHABLE();\n");
+            }
+        }
+    }
+
+    fn format_switch_val(&self, ty: MirTyId, val: u128) -> String {
+        match self.types().get(ty) {
+            MirTy::Bool => {
+                if val != 0 {
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+            MirTy::I8 => format!("((int8_t)(uint8_t){:#x}u)", val as u8),
+            MirTy::I16 => format!("((int16_t)(uint16_t){:#x}u)", val as u16),
+            MirTy::I32 => format!("((int32_t)(uint32_t){:#x}u)", val as u32),
+            MirTy::I64 => format!("((int64_t)(uint64_t){:#x}ULL)", val as u64),
+            MirTy::Isize => format!("((ptrdiff_t)(size_t){:#x}ULL)", val as u64),
+            MirTy::U8 | MirTy::U16 | MirTy::U32 | MirTy::Char => format!("{:#x}u", val as u32),
+            MirTy::U64 | MirTy::Usize => format!("{:#x}ULL", val as u64),
+            MirTy::I128 => {
+                let hi = (val >> 64) as u64;
+                let lo = val as u64;
+                format!("((nx_i128)((((nx_u128){hi:#x}ULL) << 64) | (nx_u128){lo:#x}ULL))")
+            }
+            MirTy::U128 => {
+                let hi = (val >> 64) as u64;
+                let lo = val as u64;
+                format!("((((nx_u128){hi:#x}ULL) << 64) | (nx_u128){lo:#x}ULL)")
+            }
+            _ => format!("{val}ULL"),
+        }
+    }
+
+    fn emit_call(
+        &mut self,
+        f: &MirFn,
+        func: &Callee,
+        args: &[Operand],
+        dest: &Place,
+        target: Option<BlockId>,
+        span: Span,
+    ) {
+        let dest_ty = place_ty(self.types(), f, dest).unwrap_or(MirTyId(0));
+        let dst = self.emit_place(f, dest);
+        // Evaluate arguments left-to-right into temporaries (`LANGUAGE_SPEC §3`).
+        let mut arg_vars = Vec::with_capacity(args.len());
+        for a in args {
+            let aty = operand_ty(self.types(), f, a).unwrap_or(MirTyId(0));
+            let act = self.c_ty(aty);
+            let av = self.emit_operand(f, a);
+            let tid = self.next_tmp();
+            let _ = writeln!(self.out, "    {act} _a{tid} = {av};");
+            arg_vars.push((format!("_a{tid}"), aty));
+        }
+        let arg_list: Vec<String> = arg_vars.iter().map(|(n, _)| n.clone()).collect();
+        match func {
+            Callee::Direct(fid) => {
+                let callee_name = self.program.functions[fid.0 as usize].mangled_name.clone();
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = {callee_name}({});",
+                    arg_list.join(", ")
+                );
+            }
+            Callee::Extern(eid) => {
+                let ext = &self.program.externs[eid.0 as usize];
+                let name = ext.name.clone();
+                if self.types().is_unit(ext.ret) || self.types().is_never(ext.ret) {
+                    let _ = writeln!(self.out, "    {name}({});", arg_list.join(", "));
+                    let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+                } else {
+                    let _ = writeln!(self.out, "    {dst} = {name}({});", arg_list.join(", "));
+                }
+            }
+            Callee::Indirect(op) => {
+                let cv = self.emit_operand(f, op);
+                let _ = writeln!(self.out, "    {dst} = ({cv})({});", arg_list.join(", "));
+            }
+            Callee::Runtime(op) => {
+                self.emit_runtime_call(op, &arg_vars, &dst, dest_ty, span);
+            }
+        }
+        if let Some(bb) = target {
+            let _ = writeln!(self.out, "    goto bb{};", bb.0);
+        } else {
+            self.out.push_str("    NX_UNREACHABLE();\n");
+        }
+    }
+
+    fn emit_runtime_call(
+        &mut self,
+        op: &RuntimeOp,
+        args: &[(String, MirTyId)],
+        dst: &str,
+        dest_ty: MirTyId,
+        span: Span,
+    ) {
+        let (file, line) = self.span_loc(span);
+        match op {
+            RuntimeOp::Print(vty) => {
+                let v = &args[0].0;
+                let ok_expr = match self.types().get(*vty) {
+                    MirTy::Str => format!("nx_print_str({v})"),
+                    MirTy::String => format!("nx_print_str(nx_string_as_str(&{v}))"),
+                    MirTy::Bool => format!("nx_print_bool({v})"),
+                    MirTy::I8 | MirTy::I16 | MirTy::I32 | MirTy::I64 | MirTy::Isize => {
+                        format!("nx_print_i64((int64_t){v})")
+                    }
+                    MirTy::U8 | MirTy::U16 | MirTy::U32 | MirTy::U64 | MirTy::Usize => {
+                        format!("nx_print_u64((uint64_t){v})")
+                    }
+                    MirTy::I128 => format!("nx_print_i128({v})"),
+                    MirTy::U128 => format!("nx_print_u128({v})"),
+                    MirTy::F32 => format!("nx_print_f32({v})"),
+                    MirTy::F64 => format!("nx_print_f64({v})"),
+                    MirTy::Char => format!("nx_print_char({v})"),
+                    MirTy::Adt(aid) if self.types().adt(*aid).role == AdtRole::IoError => {
+                        "nx_print_str((nx_str){ (const uint8_t *)\"IoError\", 7 })".into()
+                    }
+                    MirTy::Adt(aid) if self.types().adt(*aid).role == AdtRole::TryFromError => {
+                        "nx_print_str((nx_str){ (const uint8_t *)\"TryFromError\", 12 })".into()
+                    }
+                    _ => "nx_print_str((nx_str){ (const uint8_t *)\"<value>\", 7 })".into(),
+                };
+                let rct = self.c_ty(dest_ty);
+                let _ = writeln!(
+                    self.out,
+                    "    if ({ok_expr}) {{ {dst} = (({rct}){{ .tag = 0u }}); }} else {{ {dst} = (({rct}){{ .tag = 1u }}); }}"
+                );
+            }
+            RuntimeOp::WriteStr => {
+                let rct = self.c_ty(dest_ty);
+                let _ = writeln!(
+                    self.out,
+                    "    if (nx_write_str({})) {{ {dst} = (({rct}){{ .tag = 0u }}); }} else {{ {dst} = (({rct}){{ .tag = 1u }}); }}",
+                    args[0].0
+                );
+            }
+            RuntimeOp::StringNew => {
+                let _ = writeln!(self.out, "    {dst} = nx_string_new();");
+            }
+            RuntimeOp::StringFromStr => {
+                let _ = writeln!(self.out, "    {dst} = nx_string_from_str({});", args[0].0);
+            }
+            RuntimeOp::StringLenBytes => {
+                let _ = writeln!(self.out, "    {dst} = ({})->len;", args[0].0);
+            }
+            RuntimeOp::StringIsEmpty => {
+                let _ = writeln!(self.out, "    {dst} = (({})->len == 0);", args[0].0);
+            }
+            RuntimeOp::StringAsStr => {
+                let _ = writeln!(self.out, "    {dst} = nx_string_as_str({});", args[0].0);
+            }
+            RuntimeOp::StringPushStr => {
+                let _ = writeln!(
+                    self.out,
+                    "    nx_string_push_str({}, {}); {dst} = ((nx_unit){{0}});",
+                    args[0].0, args[1].0
+                );
+            }
+            RuntimeOp::StrLenBytes => {
+                let _ = writeln!(self.out, "    {dst} = ({}).len;", args[0].0);
+            }
+            RuntimeOp::StrIsEmpty => {
+                let _ = writeln!(self.out, "    {dst} = (({}).len == 0);", args[0].0);
+            }
+            RuntimeOp::StrContains => {
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_str_contains({}, {});",
+                    args[0].0, args[1].0
+                );
+            }
+            RuntimeOp::StrStartsWith => {
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_str_starts_with({}, {});",
+                    args[0].0, args[1].0
+                );
+            }
+            RuntimeOp::ToString(vty) => {
+                let v = &args[0].0;
+                let expr = match self.types().get(*vty) {
+                    MirTy::Str => format!("nx_string_from_str({v})"),
+                    MirTy::Bool => format!("nx_to_string_bool({v})"),
+                    MirTy::I8 | MirTy::I16 | MirTy::I32 | MirTy::I64 | MirTy::Isize => {
+                        format!("nx_to_string_i64((int64_t){v})")
+                    }
+                    MirTy::U8 | MirTy::U16 | MirTy::U32 | MirTy::U64 | MirTy::Usize => {
+                        format!("nx_to_string_u64((uint64_t){v})")
+                    }
+                    MirTy::I128 => format!("nx_to_string_i128({v})"),
+                    MirTy::U128 => format!("nx_to_string_u128({v})"),
+                    MirTy::F32 => format!("nx_to_string_f32({v})"),
+                    MirTy::F64 => format!("nx_to_string_f64({v})"),
+                    MirTy::Char => format!("nx_to_string_char({v})"),
+                    _ => "nx_string_from_str((nx_str){ (const uint8_t *)\"<value>\", 7 })".into(),
+                };
+                let _ = writeln!(self.out, "    {dst} = {expr};");
+            }
+            RuntimeOp::VecNew(_) => {
+                let vct = self.c_ty(dest_ty);
+                let _ = writeln!(self.out, "    {dst} = (({vct}){{ NULL, 0, 0 }});");
+            }
+            RuntimeOp::VecPush(elem) => {
+                let et = self.c_ty(*elem);
+                let v = &args[0].0;
+                let item = &args[1].0;
+                let h = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "    {{ nx_vec_raw _vr{h} = {{ ({v})->ptr, ({v})->len, ({v})->cap }}; nx_vec_reserve_one(&_vr{h}, sizeof({et})); ({v})->ptr = ({et} *)_vr{h}.ptr; ({v})->cap = _vr{h}.cap; ({v})->ptr[({v})->len++] = {item}; }}"
+                );
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
+            RuntimeOp::VecPop(_) => {
+                let oct = self.c_ty(dest_ty);
+                let v = &args[0].0;
+                let _ = writeln!(
+                    self.out,
+                    "    if (({v})->len == 0) {{ {dst} = (({oct}){{ .tag = 0u }}); }} else {{ ({v})->len--; {dst} = (({oct}){{ .tag = 1u, .data = {{ .v1 = {{ .f0 = ({v})->ptr[({v})->len] }} }} }}); }}"
+                );
+            }
+            RuntimeOp::VecLen(_) => {
+                let v = &args[0].0;
+                let _ = writeln!(self.out, "    {dst} = ({v})->len;");
+            }
+            RuntimeOp::VecIsEmpty(_) => {
+                let v = &args[0].0;
+                let _ = writeln!(self.out, "    {dst} = (({v})->len == 0u);");
+            }
+            RuntimeOp::VecGet(_) => {
+                let oct = self.c_ty(dest_ty);
+                let v = &args[0].0;
+                let idx = &args[1].0;
+                let _ = writeln!(
+                    self.out,
+                    "    if ((size_t)({idx}) >= ({v})->len) {{ {dst} = (({oct}){{ .tag = 0u }}); }} else {{ {dst} = (({oct}){{ .tag = 1u, .data = {{ .v1 = {{ .f0 = &({v})->ptr[(size_t)({idx})] }} }} }}); }}"
+                );
+            }
+            RuntimeOp::VecIndexPtr(_) => {
+                let v = &args[0].0;
+                let idx = &args[1].0;
+                let _ = writeln!(self.out, "    {dst} = &({v})->ptr[(size_t)({idx})];");
+            }
+            RuntimeOp::BoxNew(elem) => {
+                let et = self.c_ty(*elem);
+                let id = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "    {et} *_bx{id} = ({et} *)nx_alloc(sizeof({et})); *_bx{id} = {}; {dst} = _bx{id};",
+                    args[0].0
+                );
+            }
+            RuntimeOp::SharedNew(elem) => {
+                let et = self.c_ty(*elem);
+                let sct = self.c_ty(dest_ty);
+                let id = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "    nx_shared_hdr *_sh{id} = (nx_shared_hdr *)nx_alloc(sizeof(nx_shared_hdr) + sizeof({et})); atomic_init(&_sh{id}->count, 1); *({et} *)((uint8_t *)_sh{id} + sizeof(nx_shared_hdr)) = {}; {dst} = (({sct}){{ _sh{id} }});",
+                    args[0].0
+                );
+            }
+            RuntimeOp::SharedClone(_) => {
+                let sct = self.c_ty(dest_ty);
+                let r = &args[0].0;
+                let _ = writeln!(
+                    self.out,
+                    "    (void)atomic_fetch_add(&({r})->hdr->count, 1); {dst} = (({sct}){{ ({r})->hdr }});"
+                );
+            }
+            RuntimeOp::MutexNew(elem) => {
+                let et = self.c_ty(*elem);
+                let mct = self.c_ty(dest_ty);
+                let id = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "    nx_mutex_hdr *_mx{id} = (nx_mutex_hdr *)nx_alloc(sizeof(nx_mutex_hdr) + sizeof({et})); atomic_init(&_mx{id}->locked, false); *({et} *)((uint8_t *)_mx{id} + sizeof(nx_mutex_hdr)) = {}; {dst} = (({mct}){{ _mx{id} }});",
+                    args[0].0
+                );
+            }
+            RuntimeOp::MutexLock(_) => {
+                let gct = self.c_ty(dest_ty);
+                let r = &args[0].0;
+                let _ = writeln!(
+                    self.out,
+                    "    if (atomic_exchange(&({r})->hdr->locked, true)) nx_panic_cstr(\"deadlock: recursive Mutex::lock\", \"{}\", {line}u);",
+                    escape_c_path(&file)
+                );
+                let _ = writeln!(self.out, "    {dst} = (({gct}){{ ({r})->hdr }});");
+            }
+            RuntimeOp::LockGuardGetMut(elem) => {
+                let et = self.c_ty(*elem);
+                let r = &args[0].0;
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = ({et} *)((uint8_t *)({r})->hdr + sizeof(nx_mutex_hdr));"
+                );
+            }
+            RuntimeOp::SplitAtMut(elem) => {
+                let et = self.c_ty(*elem);
+                let tct = self.c_ty(dest_ty);
+                let sl = &args[0].0;
+                let mid = &args[1].0;
+                let _ = writeln!(
+                    self.out,
+                    "    if ({mid} > ({sl}).len) nx_panic_cstr(\"split_at_mut index out of bounds\", \"{}\", {line}u);",
+                    escape_c_path(&file)
+                );
+                let msl_ty = match self.types().get(dest_ty) {
+                    MirTy::Tuple(es) => self.c_ty(es[0]),
+                    _ => format!("nx_msl_{}", elem.0),
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = (({tct}){{ .f0 = (({msl_ty}){{ ({sl}).ptr, {mid} }}), .f1 = (({msl_ty}){{ ({sl}).ptr != NULL ? (({et} *)({sl}).ptr + {mid}) : NULL, ({sl}).len - {mid} }}) }});"
+                );
+            }
+            RuntimeOp::IntTryFrom { src, dst: dst_int } => {
+                let helper = self.ensure_try_from_helper(*src, *dst_int, dest_ty);
+                let _ = writeln!(self.out, "    {dst} = {helper}({});", args[0].0);
+            }
+            RuntimeOp::UnsupportedProfile { .. } => {
+                self.out.push_str("    NX_UNREACHABLE();\n");
+            }
+        }
+    }
+
+    fn ensure_try_from_helper(&mut self, src: MirTyId, dst: MirTyId, res_ty: MirTyId) -> String {
+        let name = format!("nx_try_from_{}_{}_{}", src.0, dst.0, res_ty.0);
+        if self.emitted_helpers.insert(name.clone()) {
+            let sct = self.c_ty(src);
+            let dct = self.c_ty(dst);
+            let rct = self.c_ty(res_ty);
+            let (s_signed, s_bits) = int_props(self.types().get(src));
+            let (d_signed, d_bits) = int_props(self.types().get(dst));
+            let mut body = String::new();
+            let _ = writeln!(body, "static {rct} {name}({sct} v) {{");
+            let cond = if !d_signed && s_signed {
+                let d_max = u128::MAX >> (128 - d_bits);
+                if s_bits > d_bits {
+                    format!("v >= 0 && (nx_u128)v <= (nx_u128){d_max}ULL")
+                } else {
+                    "v >= 0".into()
+                }
+            } else if d_signed && !s_signed {
+                let d_max = (1u128 << (d_bits - 1)) - 1;
+                if s_bits >= d_bits {
+                    format!("(nx_u128)v <= (nx_u128){d_max}ULL")
+                } else {
+                    "true".into()
+                }
+            } else if d_signed && s_signed {
+                if s_bits > d_bits {
+                    let d_min = -(1i128 << (d_bits - 1));
+                    let d_max = (1i128 << (d_bits - 1)) - 1;
+                    format!("(nx_i128)v >= (nx_i128){d_min}LL && (nx_i128)v <= (nx_i128){d_max}LL")
+                } else {
+                    "true".into()
+                }
+            } else if s_bits > d_bits {
+                let d_max = u128::MAX >> (128 - d_bits);
+                format!("(nx_u128)v <= (nx_u128){d_max}ULL")
+            } else {
+                "true".into()
+            };
+            let _ = writeln!(
+                body,
+                "    if ({cond}) return (({rct}){{ .tag = 0u, .data = {{ .v0 = {{ .f0 = ({dct})v }} }} }});"
+            );
+            let _ = writeln!(body, "    return (({rct}){{ .tag = 1u }});");
+            body.push_str("}\n");
+            self.helpers.push_str(&body);
+        }
+        name
+    }
+
+    fn emit_rvalue(&mut self, f: &MirFn, rv: &Rvalue, span: Span) -> String {
+        let (file, line) = self.span_loc(span);
+        match rv {
+            Rvalue::Use(op) => self.emit_operand(f, op),
+            Rvalue::Ref { mutable: _, place } | Rvalue::AddressOf { mutable: _, place } => {
+                format!("(&({}))", self.emit_place(f, place))
+            }
+            Rvalue::UnaryOp(op, x) => {
+                let ty = operand_ty(self.types(), f, x).unwrap_or(MirTyId(0));
+                let xv = self.emit_operand(f, x);
+                match op {
+                    MirUnaryOp::Not => format!("(!({xv}))"),
+                    MirUnaryOp::BitNot => {
+                        let ct = self.c_ty(ty);
+                        format!("(({ct})(~({xv})))")
+                    }
+                    MirUnaryOp::Neg => {
+                        if self.types().is_float(ty) {
+                            format!("(-({xv}))")
+                        } else if let Some(sfx) = int_suffix(self.types().get(ty)) {
+                            if self.options.overflow == OverflowMode::Wrap {
+                                format!("nx_wneg_{sfx}({xv})")
+                            } else {
+                                format!("nx_neg_{sfx}({xv}, \"{}\", {line}u)", escape_c_path(&file))
+                            }
+                        } else {
+                            format!("(-({xv}))")
+                        }
+                    }
+                }
+            }
+            Rvalue::BinaryOp(op, l, r) => {
+                let lty = operand_ty(self.types(), f, l).unwrap_or(MirTyId(0));
+                let lv = self.emit_operand(f, l);
+                let rv = self.emit_operand(f, r);
+                match self.types().get(lty) {
+                    MirTy::Str => match op {
+                        MirBinaryOp::Eq => format!("nx_str_eq({lv}, {rv})"),
+                        MirBinaryOp::Ne => format!("(!nx_str_eq({lv}, {rv}))"),
+                        MirBinaryOp::Lt => format!("(nx_str_cmp({lv}, {rv}) < 0)"),
+                        MirBinaryOp::Le => format!("(nx_str_cmp({lv}, {rv}) <= 0)"),
+                        MirBinaryOp::Gt => format!("(nx_str_cmp({lv}, {rv}) > 0)"),
+                        MirBinaryOp::Ge => format!("(nx_str_cmp({lv}, {rv}) >= 0)"),
+                        _ => "false".into(),
+                    },
+                    MirTy::String => {
+                        let id = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "    nx_string _sl{id} = {lv}; nx_string _sr{id} = {rv};"
+                        );
+                        let a = format!("nx_string_as_str(&_sl{id})");
+                        let b = format!("nx_string_as_str(&_sr{id})");
+                        match op {
+                            MirBinaryOp::Eq => format!("nx_str_eq({a}, {b})"),
+                            MirBinaryOp::Ne => format!("(!nx_str_eq({a}, {b}))"),
+                            MirBinaryOp::Lt => format!("(nx_str_cmp({a}, {b}) < 0)"),
+                            MirBinaryOp::Le => format!("(nx_str_cmp({a}, {b}) <= 0)"),
+                            MirBinaryOp::Gt => format!("(nx_str_cmp({a}, {b}) > 0)"),
+                            MirBinaryOp::Ge => format!("(nx_str_cmp({a}, {b}) >= 0)"),
+                            _ => "false".into(),
+                        }
+                    }
+                    _ if op.is_comparison() => {
+                        let sym = match op {
+                            MirBinaryOp::Eq => "==",
+                            MirBinaryOp::Ne => "!=",
+                            MirBinaryOp::Lt => "<",
+                            MirBinaryOp::Le => "<=",
+                            MirBinaryOp::Gt => ">",
+                            MirBinaryOp::Ge => ">=",
+                            _ => unreachable!(),
+                        };
+                        format!("(({lv}) {sym} ({rv}))")
+                    }
+                    _ if self.types().is_float(lty) => {
+                        let sym = match op {
+                            MirBinaryOp::Add => "+",
+                            MirBinaryOp::Sub => "-",
+                            MirBinaryOp::Mul => "*",
+                            MirBinaryOp::Div => "/",
+                            MirBinaryOp::Rem => {
+                                return if self.types().get(lty) == &MirTy::F32 {
+                                    format!("fmodf({lv}, {rv})")
+                                } else {
+                                    format!("fmod({lv}, {rv})")
+                                };
+                            }
+                            _ => "+",
+                        };
+                        format!("(({lv}) {sym} ({rv}))")
+                    }
+                    _ => {
+                        let sfx = int_suffix(self.types().get(lty)).unwrap_or("i32");
+                        let wrap = self.options.overflow == OverflowMode::Wrap;
+                        let ef = escape_c_path(&file);
+                        let ct = self.c_ty(lty);
+                        match op {
+                            MirBinaryOp::Add => {
+                                if wrap {
+                                    format!("nx_wadd_{sfx}({lv}, {rv})")
+                                } else {
+                                    format!("nx_add_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                                }
+                            }
+                            MirBinaryOp::Sub => {
+                                if wrap {
+                                    format!("nx_wsub_{sfx}({lv}, {rv})")
+                                } else {
+                                    format!("nx_sub_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                                }
+                            }
+                            MirBinaryOp::Mul => {
+                                if wrap {
+                                    format!("nx_wmul_{sfx}({lv}, {rv})")
+                                } else {
+                                    format!("nx_mul_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                                }
+                            }
+                            MirBinaryOp::Div => {
+                                format!("nx_div_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                            }
+                            MirBinaryOp::Rem => {
+                                format!("nx_rem_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                            }
+                            MirBinaryOp::Shl => {
+                                format!("nx_shl_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                            }
+                            MirBinaryOp::Shr => {
+                                format!("nx_shr_{sfx}({lv}, {rv}, \"{ef}\", {line}u)")
+                            }
+                            MirBinaryOp::BitAnd => format!("(({ct})(({lv}) & ({rv})))"),
+                            MirBinaryOp::BitOr => format!("(({ct})(({lv}) | ({rv})))"),
+                            MirBinaryOp::BitXor => format!("(({ct})(({lv}) ^ ({rv})))"),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+            Rvalue::Cast { kind, operand, ty } => {
+                let src_ty = operand_ty(self.types(), f, operand).unwrap_or(MirTyId(0));
+                let v = self.emit_operand(f, operand);
+                let dct = self.c_ty(*ty);
+                match kind {
+                    CastKind::IntToInt
+                    | CastKind::IntToFloat
+                    | CastKind::FloatToFloat
+                    | CastKind::CharToU32
+                    | CastKind::BoolToInt
+                    | CastKind::PtrToPtr
+                    | CastKind::RefToRawPtr
+                    | CastKind::FnToPtr
+                    | CastKind::Reborrow => format!("(({dct})({v}))"),
+                    CastKind::FloatToInt => {
+                        let fs = if self.types().get(src_ty) == &MirTy::F32 {
+                            "f32"
+                        } else {
+                            "f64"
+                        };
+                        let is = int_suffix(self.types().get(*ty)).unwrap_or("i32");
+                        if is == "i128" || is == "u128" {
+                            format!("(({dct})({v}))")
+                        } else {
+                            format!(
+                                "nx_f2i_{fs}_{is}({v}, \"{}\", {line}u)",
+                                escape_c_path(&file)
+                            )
+                        }
+                    }
+                    CastKind::ArrayToSlice => {
+                        let len = match self.types().get(src_ty) {
+                            MirTy::Ref(a) | MirTy::MutRef(a) => match self.types().get(*a) {
+                                MirTy::Array(_, n) => *n,
+                                _ => 0,
+                            },
+                            _ => 0,
+                        };
+                        if len == 0 {
+                            format!("(({dct}){{ NULL, 0 }})")
+                        } else {
+                            format!("(({dct}){{ ({v})->data, {len}u }})")
+                        }
+                    }
+                    CastKind::ArrayToMutSlice => {
+                        let len = match self.types().get(src_ty) {
+                            MirTy::MutRef(a) => match self.types().get(*a) {
+                                MirTy::Array(_, n) => *n,
+                                _ => 0,
+                            },
+                            _ => 0,
+                        };
+                        if len == 0 {
+                            format!("(({dct}){{ NULL, 0 }})")
+                        } else {
+                            format!("(({dct}){{ ({v})->data, {len}u }})")
+                        }
+                    }
+                    CastKind::MutSliceToSlice => {
+                        let id = self.next_tmp();
+                        let sct = self.c_ty(src_ty);
+                        let _ = writeln!(self.out, "    {sct} _ms{id} = {v};");
+                        format!("(({dct}){{ _ms{id}.ptr, _ms{id}.len }})")
+                    }
+                }
+            }
+            Rvalue::Aggregate(kind, ops) => self.emit_aggregate(f, kind, ops),
+            Rvalue::Discriminant(place) => format!("(({}).tag)", self.emit_place(f, place)),
+            Rvalue::Len(place) => {
+                let pty = place_ty(self.types(), f, place).unwrap_or(MirTyId(0));
+                let p = self.emit_place(f, place);
+                match self.types().get(pty) {
+                    MirTy::Array(_, n) => format!("((size_t){n}ULL)"),
+                    MirTy::Slice(_) | MirTy::MutSlice(_) | MirTy::Vec(_) => {
+                        format!("(({p}).len)")
+                    }
+                    _ => "((size_t)0)".into(),
+                }
+            }
+        }
+    }
+
+    fn emit_aggregate(&mut self, f: &MirFn, kind: &AggregateKind, ops: &[Operand]) -> String {
+        let vals: Vec<String> = ops.iter().map(|o| self.emit_operand(f, o)).collect();
+        match kind {
+            AggregateKind::Tuple => {
+                if vals.is_empty() {
+                    return "((nx_unit){0})".into();
+                }
+                let tys: Vec<MirTyId> = ops
+                    .iter()
+                    .map(|o| operand_ty(self.types(), f, o).unwrap_or(MirTyId(0)))
+                    .collect();
+                let tid = self
+                    .types()
+                    .find_ty(&MirTy::Tuple(tys))
+                    .unwrap_or(MirTyId(0));
+                let ct = self.c_ty(tid);
+                let fields: Vec<String> = vals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!(".f{i} = {v}"))
+                    .collect();
+                format!("(({ct}){{ {} }})", fields.join(", "))
+            }
+            AggregateKind::Array(elem) => {
+                let tid = self
+                    .types()
+                    .find_ty(&MirTy::Array(*elem, ops.len() as u64))
+                    .unwrap_or(MirTyId(0));
+                let ct = self.c_ty(tid);
+                if vals.is_empty() {
+                    format!("(({ct}){{0}})")
+                } else {
+                    format!("(({ct}){{ .data = {{ {} }} }})", vals.join(", "))
+                }
+            }
+            AggregateKind::Struct(aid) => {
+                let ct = self.types().adt(*aid).c_name.clone();
+                if vals.is_empty() {
+                    format!("(({ct}){{0}})")
+                } else {
+                    let fields: Vec<String> = vals
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| format!(".f{i} = {v}"))
+                        .collect();
+                    format!("(({ct}){{ {} }})", fields.join(", "))
+                }
+            }
+            AggregateKind::EnumVariant(aid, vi) => {
+                let ct = self.types().adt(*aid).c_name.clone();
+                if vals.is_empty() {
+                    format!("(({ct}){{ .tag = {vi}u }})")
+                } else {
+                    let fields: Vec<String> = vals
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| format!(".f{i} = {v}"))
+                        .collect();
+                    format!(
+                        "(({ct}){{ .tag = {vi}u, .data = {{ .v{vi} = {{ {} }} }} }})",
+                        fields.join(", ")
+                    )
+                }
+            }
+            AggregateKind::Closure(cid) => {
+                let ct = format!("nx_cl_{}", cid.0);
+                if vals.is_empty() {
+                    format!("(({ct}){{0}})")
+                } else {
+                    let fields: Vec<String> = vals
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| format!(".f{i} = {v}"))
+                        .collect();
+                    format!("(({ct}){{ {} }})", fields.join(", "))
+                }
+            }
+            AggregateKind::Range(elem) => {
+                let tid = self
+                    .types()
+                    .find_ty(&MirTy::Range(*elem))
+                    .unwrap_or(MirTyId(0));
+                let ct = self.c_ty(tid);
+                format!(
+                    "(({ct}){{ .start = {}, .end = {}, .inclusive = {} }})",
+                    vals[0], vals[1], vals[2]
+                )
+            }
+        }
+    }
+
+    fn emit_place(&mut self, f: &MirFn, place: &Place) -> String {
+        let mut expr = format!("_l{}", place.local.0);
+        let mut cur_ty = f.locals[place.local.0 as usize].ty;
+        for proj in &place.projections {
+            match proj {
+                Projection::Deref => match self.types().get(cur_ty).clone() {
+                    MirTy::Ref(inner)
+                    | MirTy::MutRef(inner)
+                    | MirTy::RawPtr { inner, .. }
+                    | MirTy::Box(inner) => {
+                        expr = format!("(*({expr}))");
+                        cur_ty = inner;
+                    }
+                    MirTy::Shared(inner) => {
+                        let it = self.c_ty(inner);
+                        expr = format!(
+                            "(*(const {it} *)((const uint8_t *)({expr}).hdr + sizeof(nx_shared_hdr)))"
+                        );
+                        cur_ty = inner;
+                    }
+                    MirTy::Mutex(inner) | MirTy::LockGuard(inner) => {
+                        let it = self.c_ty(inner);
+                        expr =
+                            format!("(*({it} *)((uint8_t *)({expr}).hdr + sizeof(nx_mutex_hdr)))");
+                        cur_ty = inner;
+                    }
+                    _ => {
+                        expr = format!("(*({expr}))");
+                    }
+                },
+                Projection::Field(idx, fty) => {
+                    expr = format!("({expr}).f{idx}");
+                    cur_ty = *fty;
+                }
+                Projection::VariantField { variant, field, ty } => {
+                    expr = format!("({expr}).data.v{variant}.f{field}");
+                    cur_ty = *ty;
+                }
+                Projection::Index(idx_local) => match self.types().get(cur_ty).clone() {
+                    MirTy::Array(elem, _) => {
+                        expr = format!("({expr}).data[_l{}]", idx_local.0);
+                        cur_ty = elem;
+                    }
+                    MirTy::Slice(elem) | MirTy::MutSlice(elem) | MirTy::Vec(elem) => {
+                        expr = format!("({expr}).ptr[_l{}]", idx_local.0);
+                        cur_ty = elem;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        expr
+    }
+
+    fn emit_operand(&mut self, f: &MirFn, op: &Operand) -> String {
+        match op {
+            Operand::Copy(p) | Operand::Move(p) => self.emit_place(f, p),
+            Operand::Constant(c) => self.emit_const(c),
+        }
+    }
+
+    fn emit_const(&mut self, c: &MirConst) -> String {
+        match &c.value {
+            MirConstVal::Unit => "((nx_unit){0})".into(),
+            MirConstVal::Bool(b) => if *b { "true" } else { "false" }.into(),
+            MirConstVal::Int(i) => self.format_int_bits(c.ty, *i as u128),
+            MirConstVal::Uint(u) => self.format_int_bits(c.ty, *u),
+            MirConstVal::Char(ch) => format!("((uint32_t){:#x}u)", *ch as u32),
+            MirConstVal::Float(v) => {
+                let is_f32 = self.types().get(c.ty) == &MirTy::F32;
+                if v.is_nan() {
+                    if is_f32 {
+                        "((float)NAN)".into()
+                    } else {
+                        "((double)NAN)".into()
+                    }
+                } else if v.is_infinite() {
+                    let sign = if v.is_sign_negative() { "-" } else { "" };
+                    if is_f32 {
+                        format!("((float)({sign}INFINITY))")
+                    } else {
+                        format!("((double)({sign}INFINITY))")
+                    }
+                } else {
+                    let mut s = format!("{v:?}");
+                    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                        s.push_str(".0");
+                    }
+                    if is_f32 {
+                        format!("((float){s}f)")
+                    } else {
+                        format!("((double){s})")
+                    }
+                }
+            }
+            MirConstVal::Str(s) => {
+                if s.is_empty() {
+                    "((nx_str){ NULL, 0 })".into()
+                } else {
+                    format!(
+                        "((nx_str){{ (const uint8_t *)\"{}\", {}u }})",
+                        escape_c_bytes(s.as_bytes()),
+                        s.len()
+                    )
+                }
+            }
+            MirConstVal::Bytes(b) => {
+                if b.is_empty() {
+                    let ct = self.c_ty(c.ty);
+                    format!("(({ct}){{0}})")
+                } else {
+                    let ct = self.c_ty(c.ty);
+                    let list = b
+                        .iter()
+                        .map(|x| format!("{x}u"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("(({ct}){{ .data = {{ {list} }} }})")
+                }
+            }
+            MirConstVal::FnPtr(fid) => self.program.functions[fid.0 as usize].mangled_name.clone(),
+        }
+    }
+
+    fn format_int_bits(&self, ty: MirTyId, bits: u128) -> String {
+        match self.types().get(ty) {
+            MirTy::I8 => format!("((int8_t)(uint8_t){:#x}u)", bits as u8),
+            MirTy::I16 => format!("((int16_t)(uint16_t){:#x}u)", bits as u16),
+            MirTy::I32 => format!("((int32_t)(uint32_t){:#x}u)", bits as u32),
+            MirTy::I64 => format!("((int64_t)(uint64_t){:#x}ULL)", bits as u64),
+            MirTy::Isize => format!("((ptrdiff_t)(size_t){:#x}ULL)", bits as u64),
+            MirTy::U8 => format!("((uint8_t){:#x}u)", bits as u8),
+            MirTy::U16 => format!("((uint16_t){:#x}u)", bits as u16),
+            MirTy::U32 | MirTy::Char => format!("((uint32_t){:#x}u)", bits as u32),
+            MirTy::U64 => format!("((uint64_t){:#x}ULL)", bits as u64),
+            MirTy::Usize => format!("((size_t){:#x}ULL)", bits as u64),
+            MirTy::I128 => {
+                let hi = (bits >> 64) as u64;
+                let lo = bits as u64;
+                format!("((nx_i128)((((nx_u128){hi:#x}ULL) << 64) | (nx_u128){lo:#x}ULL))")
+            }
+            MirTy::U128 => {
+                let hi = (bits >> 64) as u64;
+                let lo = bits as u64;
+                format!("((((nx_u128){hi:#x}ULL) << 64) | (nx_u128){lo:#x}ULL)")
+            }
+            _ => format!("((int32_t)(uint32_t){:#x}u)", bits as u32),
+        }
+    }
+
+    fn emit_c_main(&mut self, entry_id: MirFnId) {
+        self.reset_line_directive();
+        let entry = &self.program.functions[entry_id.0 as usize];
+        let ret_ty = entry.locals[0].ty;
+        let mangled = entry.mangled_name.clone();
+        self.out.push_str("\n/* === Native C entrypoint === */\n");
+        self.out.push_str("NX_EXPORT int main(void) {\n");
+        match self.types().get(ret_ty).clone() {
+            MirTy::Unit | MirTy::Never => {
+                let _ = writeln!(self.out, "    (void){mangled}();");
+                self.out.push_str("    return 0;\n");
+            }
+            MirTy::Adt(aid) if self.types().adt(aid).role == AdtRole::Result => {
+                let rct = self.c_ty(ret_ty);
+                let _ = writeln!(self.out, "    {rct} _res = {mangled}();");
+                self.out.push_str("    if (_res.tag == 0u) {\n");
+                if self.types().needs_drop(ret_ty) {
+                    let _ = writeln!(self.out, "        nx_drop_{}(&_res);", ret_ty.0);
+                }
+                self.out.push_str("        return 0;\n    }\n");
+                let err_ty = self
+                    .types()
+                    .adt(aid)
+                    .variants
+                    .get(1)
+                    .and_then(|v| v.fields.first().copied());
+                self.out
+                    .push_str("    (void)fprintf(stderr, \"error: \");\n");
+                match err_ty.map(|t| self.types().get(t).clone()) {
+                    Some(MirTy::String) => {
+                        self.out.push_str("    if (_res.data.v1.f0.len > 0) (void)fwrite(_res.data.v1.f0.ptr, 1, _res.data.v1.f0.len, stderr);\n");
+                    }
+                    Some(MirTy::Str) => {
+                        self.out.push_str("    if (_res.data.v1.f0.len > 0) (void)fwrite(_res.data.v1.f0.ptr, 1, _res.data.v1.f0.len, stderr);\n");
+                    }
+                    Some(MirTy::I8 | MirTy::I16 | MirTy::I32 | MirTy::I64 | MirTy::Isize) => {
+                        self.out.push_str(
+                            "    (void)fprintf(stderr, \"%\" PRId64, (int64_t)_res.data.v1.f0);\n",
+                        );
+                    }
+                    Some(MirTy::U8 | MirTy::U16 | MirTy::U32 | MirTy::U64 | MirTy::Usize) => {
+                        self.out.push_str(
+                            "    (void)fprintf(stderr, \"%\" PRIu64, (uint64_t)_res.data.v1.f0);\n",
+                        );
+                    }
+                    Some(MirTy::Adt(ea)) => {
+                        let eadt = self.types().adt(ea).clone();
+                        let _ = writeln!(
+                            self.out,
+                            "    (void)fprintf(stderr, \"{}\");",
+                            escape_c_path(&eadt.display_name)
+                        );
+                        if eadt.kind == AdtKind::Enum && !eadt.variants.is_empty() {
+                            self.out.push_str("    switch (_res.data.v1.f0.tag) {\n");
+                            for (vi, v) in eadt.variants.iter().enumerate() {
+                                let _ = writeln!(
+                                    self.out,
+                                    "        case {vi}u: (void)fprintf(stderr, \"::{}\"); break;",
+                                    escape_c_path(&v.name)
+                                );
+                            }
+                            self.out.push_str("        default: break;\n    }\n");
+                        }
+                    }
+                    _ => {
+                        self.out.push_str("    (void)fprintf(stderr, \"Err\");\n");
+                    }
+                }
+                self.out.push_str("    (void)fputc('\\n', stderr);\n");
+                self.out.push_str("    (void)fflush(stderr);\n");
+                if self.types().needs_drop(ret_ty) {
+                    let _ = writeln!(self.out, "    nx_drop_{}(&_res);", ret_ty.0);
+                }
+                self.out.push_str("    return 1;\n");
+            }
+            _ => {
+                let _ = writeln!(self.out, "    (void){mangled}();");
+                self.out.push_str("    return 0;\n");
+            }
+        }
+        self.out.push_str("}\n");
+    }
+
+    fn next_tmp(&mut self) -> u32 {
+        let id = self.tmp_counter;
+        self.tmp_counter += 1;
+        id
+    }
+}
+
+fn int_suffix(ty: &MirTy) -> Option<&'static str> {
+    match ty {
+        MirTy::I8 => Some("i8"),
+        MirTy::I16 => Some("i16"),
+        MirTy::I32 => Some("i32"),
+        MirTy::I64 => Some("i64"),
+        MirTy::I128 => Some("i128"),
+        MirTy::Isize => Some("isize"),
+        MirTy::U8 => Some("u8"),
+        MirTy::U16 => Some("u16"),
+        MirTy::U32 => Some("u32"),
+        MirTy::U64 => Some("u64"),
+        MirTy::U128 => Some("u128"),
+        MirTy::Usize => Some("usize"),
+        _ => None,
+    }
+}
+
+fn int_props(ty: &MirTy) -> (bool, u32) {
+    match ty {
+        MirTy::I8 => (true, 8),
+        MirTy::I16 => (true, 16),
+        MirTy::I32 => (true, 32),
+        MirTy::I64 | MirTy::Isize => (true, 64),
+        MirTy::I128 => (true, 128),
+        MirTy::U8 => (false, 8),
+        MirTy::U16 => (false, 16),
+        MirTy::U32 => (false, 32),
+        MirTy::U64 | MirTy::Usize => (false, 64),
+        MirTy::U128 => (false, 128),
+        _ => (true, 32),
+    }
+}
+
+fn escape_c_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b'?' => out.push_str("\\?"), // prevent C trigraphs
+            0x20..=0x7e => out.push(b as char),
+            other => {
+                // Always 3-digit octal so following hex digits are never consumed.
+                let _ = write!(out, "\\{other:03o}");
+            }
+        }
+    }
+    out
+}
+
+fn escape_c_path(s: &str) -> String {
+    escape_c_bytes(s.as_bytes())
+}
+
+#[allow(dead_code)]
+fn _local_unused(_l: LocalId) {}

@@ -1,0 +1,67 @@
+// Arithmetic, recursion, loops, short-circuit logic, and pattern matching.
+use std::console::{print, IoError};
+
+fn factorial(n: I64) -> I64 {
+    if n <= 1 {
+        1
+    } else {
+        n * factorial(n - 1)
+    }
+}
+
+fn fib(n: I32) -> I32 {
+    let mut a = 0
+    let mut b = 1
+    let mut i = 0
+    while i < n {
+        let next = a + b
+        a = b
+        b = next
+        i += 1
+    }
+    a
+}
+
+fn classify(x: I32) -> str {
+    match x {
+        0 => "zero",
+        n if n < 0 => "neg",
+        1 | 2 | 3 => "small",
+        _ => "large",
+    }
+}
+
+fn main() -> Result<(), IoError> {
+    print(factorial(10))?
+    print(fib(15))?
+
+    let mut sum = 0
+    for i in 1..=10 {
+        sum += i
+    }
+    print(sum)?
+
+    let mut count = 0
+    let found = loop {
+        count += 1
+        if count == 7 {
+            break count * 6
+        }
+    }
+    print(found)?
+
+    let mut hits = 0
+    if false && { hits += 1; true } {
+        hits += 10
+    }
+    if true || { hits += 1; false } {
+        hits += 0
+    }
+    print(hits)?
+
+    print(classify(0))?
+    print(classify(-5))?
+    print(classify(2))?
+    print(classify(99))?
+    Ok(())
+}
