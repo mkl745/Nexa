@@ -1,0 +1,8 @@
+# Pinned Rust toolchain for Nexa compiler & toolchain development (ADR-0001, ADR-0013).
+# Verified latest stable release via GitHub API on 2026-12-16: rust-lang/rust tag 1.100.1
+# (published 2026-11-27T19:31:41Z).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-unknown-linux-gnu"]

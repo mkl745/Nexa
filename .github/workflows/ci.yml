@@ -1,0 +1,87 @@
+name: Nexa CI
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-specs-and-spikes:
+    name: Docs, Links & Phase 1-2 Spikes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run ADR-0002 dual-surface syntax spike
+        run: python3 poc/dual_surface_spike.py
+      - name: Run ADR-0004 v2 / OQ-2 ownership model check (Exp 2B)
+        run: python3 poc/exp_2b_ownership_model.py
+      - name: Check required docs and relative Markdown links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          md_files = sorted(pathlib.Path(".").rglob("*.md"))
+          link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
+          broken = []
+          for f in md_files:
+              for m in link_re.finditer(f.read_text(encoding="utf-8")):
+                  t = m.group(1).strip()
+                  if t.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  if not (f.parent / t).resolve().exists():
+                      broken.append((str(f), t))
+          if broken:
+              print("Broken links:", broken)
+              sys.exit(1)
+          print(f"OK: {len(md_files)} markdown files, 0 broken relative links.")
+          PY
+
+  rust-toolchain-gate:
+    name: OQ-1 Rust Toolchain Provisioning Gate (1.100.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs exact channel/profile/components from ./rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - name: Verify pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+          rustfmt --version
+          cargo clippy --version
+          rustc --version | grep -q "1.100.1"
+      - name: Build & test Cargo workspace (active once Phase 03 Cargo.toml exists)
+        run: |
+          if [ -f Cargo.toml ]; then
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+          else
+            echo "SKIP: No Cargo.toml yet (Phase 03 has not started)."
+          fi
+
+  # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
+  android-exp-9a:
+    name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Java 17 & Android SDK/NDK r30
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android NDK 30.0.16248370 & API 35 cmdline tools
+        run: |
+          echo "Provision Android NDK 30.0.16248370 (r30 LTS) and API 35+ system image."
+          echo "Then run: bash experiments/exp_9a_android/run_exp_9a.sh"
+          bash experiments/exp_9a_android/run_exp_9a.sh

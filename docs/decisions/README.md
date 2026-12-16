@@ -1,0 +1,29 @@
+# Architecture Decision Records (ADRs)
+
+This directory records major architectural decisions for **Nexa** made during Phase 01 and updated through subsequent phases.
+
+## Lifecycle States
+- **Accepted** — Committed architectural direction for current roadmap.
+- **Accepted (Conditional)** — Direction selected, subject to an explicit bounded experiment/provisioning gate documented in the ADR.
+- **Proposed** — Under active evaluation.
+- **Superseded** — Replaced by a newer ADR (never deleted; link to successor).
+
+## Index
+
+| ADR | Title | Status | Primary Phase Impact |
+|---|---|---|---|
+| [ADR-0001](ADR-0001-implementation-language.md) | Compiler & Toolchain Implementation Language | **Accepted** (Rust `1.100.1`; C23 inactive contingency) | Phases 02–06 (`OQ-1`) |
+| [ADR-0002](ADR-0002-dual-surface-syntax-model.md) | Dual-Surface Syntax (Compact & Pro) Over Single Canonical IR | **Accepted** | Phases 02–04 |
+| [ADR-0003](ADR-0003-compiler-backend-strategy.md) | Tiered Compiler Backend Strategy (C11/C23 → Cranelift → LLVM) | **Accepted** | Phases 05, 12 |
+| [ADR-0004](ADR-0004-memory-and-ownership-model.md) | Staged GC-Free Ownership & Memory Model **(v2 Post-Exp 2B)** | **Accepted — `OQ-2` Design Gate Cleared** | Phases 02, 04 |
+| [ADR-0005](ADR-0005-error-handling-model.md) | Explicit `Result`/`Option` Error Handling & Abort Panics | **Accepted** | Phases 02, 04, 07 |
+| [ADR-0006](ADR-0006-runtime-profile-architecture.md) | Modular Native AOT Runtime Profiles (No Embedded JS VM) | **Accepted** | Phases 05, 08–09 |
+| [ADR-0007](ADR-0007-interop-and-nidl-strategy.md) | C-ABI-First Interop, NIDL Contracts & Rejection of Auto-Translation | **Accepted** | Phase 07 |
+| [ADR-0008](ADR-0008-ui-rendering-strategy.md) | Hybrid UI Rendering Over Canonical Layout IR (Android-First) | **Accepted (Conditional — `OQ-3` Blocked)** | Phases 09–10 |
+| [ADR-0009](ADR-0009-agent-safety-and-auto-recovery.md) | Four-Tier Auto-Recovery Policy & Reversible Agent Edits | **Accepted** | Phases 03–04, 11 |
+| [ADR-0010](ADR-0010-query-based-incremental-compilation.md) | Salsa-Style Incremental Query Engine & Sandboxed Build Policy | **Accepted** | Phases 04, 06, 11 |
+| [ADR-0011](ADR-0011-concurrency-model.md) | Stackless Async/Await & Structured Concurrency *(updated v2)* | **Accepted** | Phase 08 |
+| [ADR-0012](ADR-0012-backend-mvp-vertical-slice.md) | First Backend Vertical Slice (HTTP/1.1 + SQLite Notes API) | **Accepted** | Phase 08 |
+| [ADR-0013](ADR-0013-rust-toolchain-provisioning.md) | Rust Toolchain Provisioning & Pinning (`1.100.1`) | **Accepted (Policy Complete; Binary Gate Pending in Sandbox)** | Phases 03–12 (`OQ-1`) |
+| [ADR-0014](ADR-0014-android-ndk-experiment-9a-protocol.md) | Android NDK r30 Provisioning & Experiment 9A Protocol | **Accepted Protocol — `OQ-3` NOT CLEARED (Blocked)** | Phase 09 (`OQ-3`) |
+| [ADR-0015](ADR-0015-package-resolver-and-mirror-format.md) | Package Resolver (PubGrub) & `nexa-index/v1` Mirror Format | **Accepted — `OQ-4` Design Gate Cleared** | Phase 11 (`OQ-4`) |

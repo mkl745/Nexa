@@ -1,0 +1,78 @@
+# Nexa 12-Phase Engineering Roadmap
+
+> **Document Status:** Phase 01 Baseline (2026-12-16)  
+> **Current Position:** **Phase 01** (Active — Research, Architecture, Specs, Baseline Audit).  
+> **Rule:** No phase may be declared complete without passing its concrete exit criteria and publishing `reports/PHASE_XX_REPORT.md` with honest verification evidence. No timeline dates are fabricated; durations depend on team size and toolchain provisioning.
+
+---
+
+## Dependency Graph
+
+```text
+Phase 01 (Arch & Specs)
+   │
+   ▼
+Phase 02 (Formal Lang Spec + Ownership/Syntax Spikes)
+   │
+   ▼
+Phase 03 (Lexer, Dual-Surface Parser, Lossless CST, AST, Formatter)
+   │
+   ▼
+Phase 04 (Name Res, Type System, Ownership Check, Diagnostics)
+   │
+   ▼
+Phase 05 (HIR, MIR, C Backend -> Native Exec; opt. Cranelift)
+   │
+   ▼
+Phase 06 (nexa.toml, CLI, Local Build Graph, Test Harness) ═══► [MVP 1 GATE]
+   │
+   ├────────────────────────────────────────────┐
+   ▼                                            ▼
+Phase 07 (C ABI, NIDL v0.1, Python/WASM)   Phase 08 (nxr-async, nxr-server, Backend Slice)
+   │  ═══► [MVP 2 GATE]                         │  ═══► [MVP 3 GATE]
+   │                                            │
+   └────────────────────┬───────────────────────┘
+                        ▼
+                 Phase 09 (Layout IR, Hybrid UI, Android NDK 16KB)
+                        │
+                        ▼
+                 Phase 10 (TUI, SVG, Web Viewer, Studio Shell) ═══► [MVP 4 GATE]
+                        │
+                        ▼
+                 Phase 11 (Agent API, Auto-Recovery, LSP 3.17/3.18, Pkg Mgmt)
+                        │
+                        ▼
+                 Phase 12 (LLVM Opt Backend, Fuzzing, Security Audit, Hardening, v0.1 Release)
+                                                              ═══► [MVP 5 / v0.1 GATE]
+```
+
+*(Note: Phase 07a C ABI + NIDL SQLite wrapper precedes Phase 08's SQLite driver; Phase 10a headless TUI/SVG preview can start in parallel with Phase 09 Android integration once Layout IR is frozen.)*
+
+---
+
+## Phase-by-Phase Objectives & Exit Criteria
+
+| Phase | Core Objective | Key Deliverables | Hard Prerequisites / Open Experiments | Exit Criteria (Acceptance Gate) |
+|---|---|---|---|---|
+| **01** | Research, feasibility, product definition, master architecture | `docs/architecture/*`, `docs/specification/*`, `docs/decisions/ADR-0001..0012`, `poc/dual_surface_spike.py`, `reports/PHASE_01_REPORT.md` | Current sandbox audit (`gcc` present; `rustc`/`llvm` absent) | All 15 workstreams documented; ADRs record alternatives & rationale; Phase 1 stop-condition checklist signed off |
+| **02** | Formal language specification (Core v0.1) | EBNF grammar (Compact + Pro), lexical spec, keyword reservation table, canonical AST/HIR schema, type inference rules, formal parameter-mode ownership rules (`borrow`/`mut`/`take`), error semantics, edition policy | **Bounded Exp 2A:** Provision Rust toolchain decision (CI/sandbox) vs C23 fallback (`ADR-0001`). **Bounded Exp 2B:** Ownership soundness walkthrough on linked-list/iterator/closure cases (`ADR-0004`) | Ambiguity-free grammar check; complete formal spec covering every MVP 1 construct; 30+ canonical Compact/Pro spec examples |
+| **03** | Lexer, dual-surface parser, CST/AST, formatter | `nexa-syntax` (lossless green/red CST, trivia preservation, error recovery producing `Error` nodes), `nexa fmt --surface compact\|pro`, golden syntax tests | Exp 2A resolved | Parses all spec examples; error-recovery suite never panics on malformed/truncated inputs; Compact↔Pro round-trip preserves AST |
+| **04** | Name resolution, type checker, staged ownership checker | `nexa-resolve`, `nexa-ty`, `nexa-borrow` (move/init/borrow-mode checks), `nexa-diag` (terminal + JSON schemas), Salsa-style query wrapper | Phase 03 green | ≥50 negative diagnostic tests match exact codes & spans; editing fn body preserves unrelated fn type queries (incremental firewall test) |
+| **05** | HIR, MIR, and native compilation | `nexa-hir`, `nexa-mir` (CFG, explicit drops, monomorphization), `nexa-codegen-c` (C11/C23 safe emitter → host `gcc`/`clang`), `nxr-core` v0.1, optional `nexa-codegen-cranelift` | Phase 04 green; C11 UB rules defined (checked overflow, strict aliasing, init) | Standalone native ELF executables pass differential output tests + ASan/UBSan clean; `hello`, `fib`, `wordcount`, `result_parser` run |
+| **06** | Build system, CLI, manifest & MVP 1 release gate | `nexa.toml` / `nexa.lock` schema, `nexa` CLI (`new/check/build/run/test/fmt`), incremental cache, reproducible `SOURCE_DATE_EPOCH` builds, CI workflow | Phase 05 green | **MVP 1 GATE:** Fresh clone builds & runs 5 examples + Compact/Pro equivalence + negative tests via single documented command |
+| **07** | Interop, NIDL v0.1 & adapter foundations | `nexa-nidl` parser/generator (`.nidl` → Nexa + `.h` + `_Static_assert`), C ABI export/import, SQLite & Python `ctypes` demos, WASI 0.3 component adapter PoC | **Bounded Exp 7A:** Measure Wasmtime availability & NIDL↔WIT mapping fidelity | Round-trip C↔Nexa & Python→Nexa demos pass ASan/leak checks (10k iterations); unsupported C++ semantics explicitly rejected with diagnostics |
+| **08** | Modular runtime & backend vertical slice | `nxr-async` (Linux `epoll` + cancellation), `nxr-server` (HTTP/1.1, router, middleware, JSON codec, config/secrets, SQLite driver, `/healthz`, graceful shutdown), reference CRUD app + `Dockerfile` | Phase 07a SQLite NIDL ready | **MVP 3 GATE:** Integration suite passes (CRUD, validation, SQLi parameterization, body limits, drain shutdown); honest load benchmark recorded |
+| **09** | Declarative UI engine & Android MVP | `nexa-ui` DSL + Layout IR + Vector Scene Graph, `nxr-mobile` (Kotlin host shell + JNI + hybrid native views/canvas), 16 KB ELF alignment, accessibility/RTL baseline | **Bounded Exp 9A:** Android SDK/NDK r28+/r30+ & emulator provisioning; HarfBuzz vs Android text shaping check | Validated APK passes `readelf -l` 16 KB alignment & runs sample interactive app on API 35+ (or explicitly flagged *unverified on device*) |
+| **10** | Preview systems & Nexa Studio foundation | `nexa-preview-tui`, `nexa-preview-svg`, local Web Viewer (WebSocket snapshot + component inspector), fixture/mock I/O harness, initial Studio architecture | Phase 09 Layout IR frozen | **MVP 4 GATE:** Golden TUI & SVG snapshots pass headlessly in CI; fixture swap updates rendered state identically in TUI/SVG/Web |
+| **11** | Agent API, auto-recovery, LSP & package v0.1 | `nexa-agent` (JSON-RPC/stdio, bounded slice queries), Tier 0–3 repair policy engine + reversible patch audit log, `nexa-lsp` (LSP 3.17 core + 3.18 inline/format), PubGrub/MVS resolver prototype & local mirror | Phase 04–06 stable diagnostics & AST IDs | **MVP 5 GATE:** Rollback restores 100% identical bytes; Tier 3 auto-apply strictly blocked; LSP verified with headless protocol test client |
+| **12** | Hardening, LLVM release backend, security & v0.1 release | `nexa-codegen-llvm` (LTO, PGO, DWARF, cross-targets), continuous fuzzing (lexer/parser/NIDL/HTTP/JSON), threat-model audit, SLSA v1.2 / Sigstore release pipeline, compat matrix | LLVM 22/23 SDK available in release CI | All security P0/P1 findings closed; perf benchmarks executed on recorded hardware profiles; reproducible independent rebuild verified |
+
+---
+
+## Key Architectural Gates (Stop-Conditions Before Proceeding)
+
+1. **Before Phase 02 → Phase 03:** Resolve `ADR-0001` sandbox vs. CI toolchain (Rust vs. C23 bootstrap).
+2. **Before Phase 04 → Phase 05:** Validate `ADR-0004` staged ownership rules against real data-structure ergonomics (no hidden soundness holes or borrow-checker dead ends).
+3. **Before Phase 07 → Phase 08:** Freeze NIDL v0.1 memory-transfer vocabulary so `nxr-server`'s SQLite driver doesn't hand-roll unsafe JNI/C glue.
+4. **Before Phase 09 → Phase 10:** Freeze Layout IR schema so TUI, SVG, Web Viewer, and Android renderers consume the exact same canonical tree.
+5. **Before Phase 12 Release:** Independent security review of `unsafe`/FFI, HTTP parser limits, NIDL bounds checks, and supply-chain signing.

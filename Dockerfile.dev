@@ -1,0 +1,27 @@
+# Pinned Nexa developer container blueprint (ADR-0013 / OQ-1).
+# NOTE: Before enforcing in production CI, resolve and append the immutable
+# OCI manifest digest (`@sha256:...`) from the registry you pull from:
+#   docker buildx imagetools inspect rust:1.100.1-slim-bookworm
+# Do NOT fabricate a digest.
+FROM rust:1.100.1-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential \
+      gcc \
+      binutils \
+      git \
+      python3 \
+      jq \
+      curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Ensure rustfmt and clippy match rust-toolchain.toml exactly.
+RUN rustup component add rustfmt clippy \
+    && rustc --version \
+    && cargo --version
+
+WORKDIR /workspace
