@@ -180,5 +180,6 @@ Run with the offline sandbox Rust 1.99.0 toolchain:
   Phase-05 conformance runner a stable target; remaining runner work
   (52 valid / 34 invalid cases, module fixture context) belongs to
   Phase 05. Phase 05 was **not** started in this phase.
-- **Final commit:** see `git log` for this branch; the hash is recorded
-  in the session handoff.
+- **Final commit:** `0ad91751176567bdbb7d4b0609bb000fec5ecb1f` —
+  implementation, tests, and docs; this hash line was added by a
+  follow-up commit on the same branch.
