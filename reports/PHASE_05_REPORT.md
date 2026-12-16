@@ -120,3 +120,9 @@ the spawning Python harness (see `benchmarks/README.md`).
   - Generic struct literals require turbofish (`Pair::<A, B> { ... }`).
   - No `_`-prefixed identifiers (`E0001`).
   - `normalize_ref` maps `borrow mut T` to `mut T`; `deep_resolved` is single-level; `check_await_borrows` keys on `"_"`; `check_user_method` omits `imp.generics` from `substs`.
+
+## 7. Final acceptance and handoff
+
+- **Phase 05 status:** Complete for the MVP IR & native compilation scope described above (Backend 0 strict C11 + `nxr-core` v0.1).
+- **Phase 06 unblocked:** Yes; Phase 06 was **not** started in this phase.
+- **Final commit:** `dda0f696bb0bddeba2ca9953dc59d7a40e985b56` — implementation, tests, examples, benchmarks, and docs; this hash line was added by a follow-up commit on the same branch.

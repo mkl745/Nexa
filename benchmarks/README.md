@@ -28,4 +28,3 @@ Override the compiler binary or C toolchain with `--nexa <path>` or `NEXA_CC=<cc
   `nexa build` invoking `gcc`/`cc1` at ~30–37 MiB) reflect actual child peak
   RSS; measurements pinned at 14.4 MiB (such as executing `01_hello`) indicate
   the child stayed at or below the harness floor.
-
