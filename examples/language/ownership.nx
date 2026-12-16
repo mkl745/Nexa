@@ -23,7 +23,7 @@ fn scoped_borrow() -> Usize {
 fn heap_and_shared() -> () {
     let boxed = Box::new(9)
     let shared = Shared::new(Mutex::new(boxed))
-    *shared.lock().get_mut() += 1
+    **shared.lock().get_mut() += 1
 }
 
 fn deferred_cleanup() -> () {

@@ -16,10 +16,14 @@ fn maybe_value(x: Option<I32>) = match x { None => 0, Some(n) => n }
 // EQ-3 Pro
 fn maybe_value_pro(borrow x: Option<I32>) -> I32 { match x { None => 0, Some(n) => n, } }
 
+// EQ-4 shared error type and helper (referenced by both surfaces)
+enum MathError { Overflow }
+fn add_checked(a: I32, b: I32) -> Result<I32, MathError> { Ok(a + b) }
+
 // EQ-4 Compact
-fn checked_add(a: I32, b: I32) -> Result<I32, MathError> = add_checked(a, b)?
+fn checked_add(a: I32, b: I32) -> Result<I32, MathError> = Ok(add_checked(a, b)?)
 // EQ-4 Pro
-fn checked_add_pro(borrow a: I32, borrow b: I32) -> Result<I32, MathError> { return add_checked(a, b)?; }
+fn checked_add_pro(borrow a: I32, borrow b: I32) -> Result<I32, MathError> { return Ok(add_checked(a, b)?); }
 
 // EQ-5 generic function
 fn identity<T: Copy>(x: T) = x

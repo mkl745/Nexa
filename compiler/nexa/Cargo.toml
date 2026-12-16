@@ -17,6 +17,7 @@ nexa-token.workspace = true
 nexa-lexer.workspace = true
 nexa-parser.workspace = true
 nexa-format.workspace = true
+nexa-sema.workspace = true
 
 [lints]
 workspace = true
