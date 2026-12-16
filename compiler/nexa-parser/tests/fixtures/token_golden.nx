@@ -1,0 +1,2 @@
+// leading comment
+fn λ(x: I32) -> I32 { x + 1..=2 }
