@@ -1,0 +1,11 @@
+[package]
+name = "language_modules_example"
+version = "0.1.0"
+edition = "2027"
+surface = "compact"
+
+[targets]
+bin = [{ name = "modules_example", path = "src/main.nx" }]
+
+[runtime]
+profile = "core"

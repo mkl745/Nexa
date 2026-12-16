@@ -1,0 +1,31 @@
+// Equivalent Compact / Pro snippets. Compile each section separately and compare
+// canonical typed HIR after removing spans/trivia. No surface dialect semantics.
+
+// EQ-1 Compact
+fn add(a: I32, b: I32) = a + b
+// EQ-1 Pro
+fn add_pro(borrow a: I32, borrow b: I32) -> I32 { return a + b; }
+
+// EQ-2 Compact
+fn choose(flag: Bool) = if flag { 1 } else { 0 }
+// EQ-2 Pro
+fn choose_pro(borrow flag: Bool) -> I32 { if flag { 1 } else { 0 } }
+
+// EQ-3 Compact
+fn maybe_value(x: Option<I32>) = match x { None => 0, Some(n) => n }
+// EQ-3 Pro
+fn maybe_value_pro(borrow x: Option<I32>) -> I32 { match x { None => 0, Some(n) => n, } }
+
+// EQ-4 Compact
+fn checked_add(a: I32, b: I32) -> Result<I32, MathError> = add_checked(a, b)?
+// EQ-4 Pro
+fn checked_add_pro(borrow a: I32, borrow b: I32) -> Result<I32, MathError> { return add_checked(a, b)?; }
+
+// EQ-5 generic function
+fn identity<T: Copy>(x: T) = x
+fn identity_pro<T: Copy>(borrow x: T) -> T { x }
+
+// EQ-6 Struct literal shorthand is canonicalized to an explicit field.
+struct Point { x: I32, y: I32 }
+fn make_point(x: I32, y: I32) = Point { x, y }
+fn make_point_pro(borrow x: I32, borrow y: I32) -> Point { Point { x: x, y: y } }
