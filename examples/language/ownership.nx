@@ -1,0 +1,33 @@
+// Core-2027 ownership, borrowing and deterministic cleanup examples.
+use std::string::String;
+use std::memory::{Box, Shared};
+use std::sync::Mutex;
+
+fn inspect(value: borrow String) -> Usize { value.len_bytes() }
+fn append(mut value: String) -> () { value.push_str("!"); }
+fn consume(take value: String) -> String { value }
+
+fn move_and_reuse() -> Usize {
+    let first = String::from("owned")
+    let second = consume(first)
+    inspect(second)
+}
+
+fn scoped_borrow() -> Usize {
+    let mut value = String::from("scope")
+    let count = inspect(value)
+    append(value)
+    count
+}
+
+fn heap_and_shared() -> () {
+    let boxed = Box::new(9)
+    let shared = Shared::new(Mutex::new(boxed))
+    *shared.lock().get_mut() += 1
+}
+
+fn deferred_cleanup() -> () {
+    defer cleanup()
+    ()
+}
+fn cleanup() -> () { () }

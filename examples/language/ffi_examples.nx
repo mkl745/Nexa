@@ -1,0 +1,20 @@
+// NOT_EXECUTABLE_YET: Interop-2027 syntax/specification example only.
+// Requires target C compiler, NIDL generator and audited ABI wrapper (Phase 7).
+#[repr(C)]
+pub struct CPoint { pub x: I32, pub y: I32 }
+
+extern "C" {
+    fn c_add(a: I32, b: I32) -> I32;
+}
+
+// Raw foreign calls are unsafe. Production code should expose this through
+// an NIDL-generated safe wrapper with explicit ownership and error mapping.
+fn call_c(a: I32, b: I32) -> I32 {
+    unsafe { c_add(a, b) }
+}
+
+// NIDL contract illustration (actual contract lives in a .nidl file):
+// interface math:checked@1.0.0 {
+//   add(a: s32, b: s32) -> result<s32, MathError>;
+//   resource File { read(borrow self, max: u32) -> result<bytes, IoError>; }
+// }

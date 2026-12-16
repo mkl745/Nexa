@@ -1,0 +1,12 @@
+// Complete Pro Core-2027 hosted program. Output errors are explicit.
+use std::console::{print, IoError};
+
+fn greet(borrow name: str) -> Result<(), IoError> {
+    print(name)
+}
+
+fn main() -> Result<(), IoError> {
+    let name: borrow str = "Nexa";
+    greet(name)?;
+    Ok(())
+}

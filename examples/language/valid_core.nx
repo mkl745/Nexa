@@ -1,0 +1,111 @@
+// Conformance positive fixtures 02-47. Each numbered section is independent.
+use std::string::String;
+use std::memory::{Box, Shared, split_at_mut};
+use std::sync::Mutex;
+mod arithmetic { pub fn sum(a: I32, b: I32) -> I32 { a + b } }
+use arithmetic::sum as add;
+
+// Minimal fixture support definitions from the documented library contracts.
+enum ParseError { Invalid }
+fn parse_i32(text: borrow str) -> Result<I32, ParseError> { Ok(0) }
+fn cleanup() -> () { () }
+
+// 02 inferred local with contextual numeric type
+fn example_02() -> I32 { let answer = 42; answer }
+// 03 explicit Pro-width integer
+fn example_03() -> I64 { let x: I64 = 3i64; x }
+// 04 immutable binding
+fn example_04() -> I32 { let x: I32 = 9; x }
+// 05 mutable binding
+fn example_05() -> I32 { let mut x: I32 = 0; x = 1; x }
+// 06 shadowing in nested scope
+fn example_06() -> I32 { let x: I32 = 1; { let x: I32 = 2; x } }
+// 07 constant folding
+const LIMIT: I32 = 8 * 2;
+fn example_07() -> I32 { LIMIT }
+
+struct Point { x: I32, y: I32 }
+// 08 private structure within defining module
+fn example_08() -> Point { Point { x: 1, y: 2 } }
+// 09 public structure and fields
+pub struct PublicPoint { pub x: I32, pub y: I32 }
+// 10 generic data model
+struct Pair<T> { first: T, second: T }
+// 11 and 29 sum types
+pub enum Maybe<T> { Empty, Full(T) }
+// 12 exhaustive matching
+fn example_12(value: Maybe<I32>) -> I32 {
+    match value { Maybe::Empty => 0, Maybe::Full(n) => n }
+}
+// 13 tuple destructure
+fn example_13() -> I32 { let (x, y): (I32, I32) = (2, 3); x + y }
+// 14 struct pattern
+fn example_14(p: Point) -> I32 { let Point { x: px, y: py } = p; px + py }
+// 15 conditional expression
+fn example_15(flag: Bool) -> I32 { if flag { 1 } else { 0 } }
+// 16 while control flow
+fn example_16() -> I32 { let mut n: I32 = 0; while n < 3 { n += 1; } n }
+// 17 value-producing loop
+fn example_17() -> I32 { loop { break 7; } }
+// 18 iteration over integer range
+fn example_18() -> I32 { let mut total: I32 = 0; for n in 0..4 { total += n; } total }
+// 19 early return
+fn example_19(x: I32) -> I32 { if x < 0 { return 0; } x }
+// 20 recursion (result explicit)
+fn factorial(n: I32) -> I32 { if n <= 1 { 1 } else { n * factorial(n - 1) } }
+// 21 private, nonrecursive Compact inference example
+fn double_local(x: I32) = x * 2
+// 22 noncapturing closure to function pointer
+fn example_22() -> I32 { let op: fn(I32) -> I32 = |x: I32| x + 1; op(4) }
+// 23 scoped closure borrowing local
+fn example_23() -> I32 { let n: I32 = 5; let read = | | n; read() }
+// 24 move closure (function result owns String)
+fn example_24() -> String { let text = String::from("ok"); let consume = move | | text; consume() }
+
+trait Show { fn show(borrow self) -> String; }
+struct Label { value: I32 }
+impl Show for Label { fn show(borrow self) -> String { self.value.to_string() } }
+// 25 generic Copy
+fn identity<T: Copy>(borrow value: T) -> T { value }
+// 26 and 27 generic trait dispatch
+fn display<T: Show>(borrow value: T) -> String { value.show() }
+// 28 transparent alias
+type Count = I32;
+fn example_28(value: Count) -> I32 { value }
+// 30 Result construction
+fn example_30() -> Result<I32, String> { Ok(4) }
+// 31 compatible Result propagation
+fn parse_count(text: borrow str) -> Result<I32, ParseError> { parse_i32(text) }
+fn example_31(text: borrow str) -> Result<I32, ParseError> { Ok(parse_count(text)?) }
+// 32 Option propagation
+fn maybe_head(values: [I32]) -> Option<I32> { values.first()? }
+// 33 immutable borrow
+fn length(text: borrow str) -> Usize { text.len_bytes() }
+// 34 exclusive borrow
+fn increment(mut value: I32) -> () { *value += 1; }
+// 35 ownership transfer
+fn consume(take value: String) -> String { value }
+fn example_35() -> String { let value = String::from("owned"); consume(value) }
+// 36 Copy value remains usable
+fn example_36() -> I32 { let x: I32 = 5; let y = identity(x); x + y }
+// 37 defer cleanup order
+fn example_37() -> () { defer log("last"); defer log("first"); () }
+// 38 unique heap ownership
+fn example_38() -> Box<I32> { Box::new(5) }
+// 39 explicit interior mutation
+fn example_39(cell: Shared<Mutex<I32>>) -> () { *cell.lock() += 1; }
+// 40 audited disjoint projections
+fn example_40(mut values: [I32]) -> () { let (left, right) = split_at_mut(values, 2); left[0] = 1; right[0] = 2; }
+// 41 explicit import alias (module fixture is separate)
+use math::sum as add;
+fn example_41() -> I32 { add(1, 2) }
+// 42 explicit re-export is exercised in module fixture
+// 43 canonical pair lives in equivalence.nx
+// 44 Unicode scalar in UTF-8 source
+fn example_44() -> Char { 'λ' }
+// 45 byte literal fixed size
+fn example_45() -> [U8; 2] { b"OK" }
+// 46 aggregate types
+fn example_46() -> ([I32; 2], (Bool, I32)) { ([1, 2], (true, 3)) }
+// 47 checked integer conversion (match handles failure)
+fn example_47(n: I64) -> Option<I32> { I32::try_from(n).ok() }

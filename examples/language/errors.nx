@@ -1,0 +1,17 @@
+// Core-2027 typed error handling; no exceptions or implicit unwrap.
+enum InputError { Empty, InvalidNumber }
+
+fn parse_input(text: borrow str) -> Result<I32, InputError> {
+    if text.is_empty() { return Err(InputError::Empty); }
+    Ok(7)
+}
+
+fn process(text: borrow str) -> Result<I32, InputError> {
+    let value = parse_input(text)?
+    Ok(value + 1)
+}
+
+fn main() -> Result<(), InputError> {
+    let _ = process("seven")?
+    Ok(())
+}

@@ -1,0 +1,134 @@
+# Nexa Pro Core-2027 grammar (normative EBNF, token level)
+# Shared terminals, precedence and lexing rules are in GRAMMAR_COMPACT.ebnf and
+# LANGUAGE_SPEC.md. Pro requires explicit parameter/field/return types; braces.
+# Disambiguation and prefix dereference rules are identical to Compact.
+
+source          = { separator }, [ item, { separator, item } ], { separator } ;
+item            = attribute*, visibility?, item_core ;
+item_core       = function | struct_decl | enum_decl | trait_decl | impl_decl
+                | type_alias | const_decl | module_decl | use_decl | extern_block ;
+visibility      = "pub" | "public" ;
+attribute       = "#[", attr_path, [ "(", attr_args, ")" ], "]" ;
+attr_path       = NAME, { "::", NAME } ;
+attr_args       = attr_arg, { ",", attr_arg }, [ "," ] ;
+attr_arg        = attr_path, [ "=", attr_value | "(", attr_args, ")" ] ;
+attr_value      = NAME | STRING | INT | "true" | "false" ;
+
+function        = [ "async" ], "fn", NAME, [ generic_params ], "(", [ params ], ")", "->", type,
+                  [ where_clause ], block ;
+params          = param, { ",", param }, [ "," ] ;
+param           = receiver | [ param_mode ], pattern, ":", type ;
+receiver        = ( "borrow" | "mut" | "take" ), "self" ;
+param_mode      = "borrow" | "mut" | "take" ;
+# Omitted mode is accepted as borrow in both surfaces; formatter prints borrow.
+struct_decl     = "struct", NAME, [ generic_params ], [ where_clause ], "{",
+                  [ field, { ",", field }, [ "," ] ], "}" ;
+field           = visibility?, NAME, ":", type ;
+enum_decl       = "enum", NAME, [ generic_params ], [ where_clause ], "{",
+                  [ variant, { ",", variant }, [ "," ] ], "}" ;
+variant         = NAME | NAME, "(", type, { ",", type }, [ "," ], ")"
+                | NAME, "{", [ field, { ",", field }, [ "," ] ], "}" ;
+trait_decl      = "trait", NAME, [ generic_params ], [ where_clause ], "{",
+                  { attribute*, visibility?, trait_item }, "}" ;
+trait_item      = function_signature, ";" | const_signature, ";" ;
+impl_decl       = "impl", [ generic_params ], type, [ "for", type ], [ where_clause ],
+                  "{", { attribute*, visibility?, impl_item }, "}" ;
+impl_item       = function | const_decl ;
+function_signature = "fn", NAME, [ generic_params ], "(", [ params ], ")", "->", type,
+                     [ where_clause ] ;
+const_signature = "const", NAME, ":", type ;
+type_alias      = "type", NAME, [ generic_params ], [ where_clause ], "=", type, ";" ;
+const_decl      = "const", NAME, ":", type, "=", const_expr, ";" ;
+module_decl     = ( "mod" | "module" ), NAME, ";"
+                | ( "mod" | "module" ), NAME, module_body ;
+module_body     = "{", { separator }, [ item, { separator, item } ], { separator }, "}" ;
+use_decl        = "use", path, [ "as", NAME ], ";"
+                | "use", path, "::{", NAME, [ "as", NAME ], { ",", NAME, [ "as", NAME ] }, [ "," ], "}", ";" ;
+extern_block    = "extern", STRING, "{", { visibility?, "fn", NAME, "(", [ abi_params ], ")", "->", type, ";" }, "}" ;
+abi_params      = abi_param, { ",", abi_param }, [ "," ] ;
+abi_param       = NAME, ":", type ;
+
+generic_params  = "<", generic_param, { ",", generic_param }, [ "," ], ">" ;
+generic_param   = NAME, { "+", path } ;
+where_clause    = "where", predicate, { ",", predicate } ;
+predicate       = type, ":", path, { "+", path } ;
+
+block           = "{", { block_statement }, [ tail_expr ], "}" ;
+block_statement = let_stmt | const_local | defer_stmt | expr_stmt ;
+let_stmt        = "let", [ "mut" ], pattern, ":", type, "=", expr, ";" ;
+const_local     = "const", NAME, ":", type, "=", const_expr, ";" ;
+defer_stmt      = "defer", expr, ";" ;
+expr_stmt       = expr, ";" ;
+tail_expr       = expr ;
+
+# Expression productions are identical to Compact's; see Compact grammar for
+# complete precedence ladder. Pro requires semicolons except final tail expr.
+expr            = assignment ;
+assignment      = range_expr, [ assign_op, assignment ] ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" ;
+range_expr      = logic_or, [ ( ".." | "..=" ), logic_or ] ;
+logic_or        = logic_and, { "||", logic_and } ;
+logic_and       = comparison, { "&&", comparison } ;
+comparison      = bit_or, [ compare_op, bit_or ] ;
+compare_op      = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+bit_or          = bit_xor, { "|", bit_xor } ;
+bit_xor         = bit_and, { "^", bit_and } ;
+bit_and         = shift, { "&", shift } ;
+shift           = additive, { ( "<<" | ">>" ), additive } ;
+additive        = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative  = unary, { ( "*" | "/" | "%" ), unary } ;
+unary           = ( "!" | "-" | "+" | "~" | "*" ), unary | postfix ;
+postfix         = primary, { call_suffix | index_suffix | field_suffix | await_suffix | "?" | cast_suffix } ;
+await_suffix    = ".", "await" ;
+call_suffix     = "(", [ expr, { ",", expr }, [ "," ] ], ")" ;
+index_suffix    = "[", expr, "]" ;
+field_suffix    = ".", ( NAME | INT ) ;
+cast_suffix     = "as", type ;
+primary         = literal | path | tuple_or_group | array | struct_expr | closure
+                | block | if_expr | match_expr | while_expr | loop_expr | for_expr
+                | return_expr | break_expr | continue_expr | "async", block | "unsafe", block ;
+if_expr         = "if", expr, block, [ "else", ( block | if_expr ) ] ;
+match_expr      = "match", expr, "{", [ match_arm, { ",", match_arm }, [ "," ] ], "}" ;
+match_arm       = pattern, [ "if", expr ], "=>", expr ;
+while_expr      = "while", expr, block ;
+loop_expr       = "loop", block ;
+for_expr        = "for", pattern, "in", expr, block ;
+return_expr     = ( "return" | "ret" ), [ expr ] ;
+break_expr      = "break", [ expr ] ;
+continue_expr   = "continue" ;
+closure         = [ "move" ], "|", [ closure_params ], "|", ( expr | block ) ;
+closure_params  = closure_param, { ",", closure_param }, [ "," ] ;
+closure_param   = pattern, ":", type ;
+tuple_or_group  = "(", [ expr, { ",", expr }, [ "," ] ], ")" ;
+array           = "[", [ expr, { ",", expr }, [ "," ] ], "]" ;
+struct_expr     = path, "{", [ struct_field, { ",", struct_field }, [ "," ] ], "}" ;
+struct_field    = NAME, ":", expr ;
+path            = [ "::" ], path_segment, { "::", path_segment }, [ generic_args ] ;
+path_segment    = NAME | "Self" ;
+generic_args    = "::", "<", type, { ",", type }, [ "," ], ">" ;
+
+pattern         = pattern_atom, { "|", pattern_atom } ;
+pattern_atom    = "_" | binding_pattern | literal | tuple_pattern | path_pattern | struct_pattern ;
+binding_pattern = [ "mut" ], NAME ;
+tuple_pattern   = "(", pattern, ",", pattern, { ",", pattern }, [ "," ], ")" ;
+path_pattern    = path, [ "(", [ pattern, { ",", pattern }, [ "," ] ], ")" ] ;
+struct_pattern  = path, "{", [ NAME, ":", pattern, { ",", NAME, ":", pattern }, [ "," ] ], "}" ;
+
+type            = function_type | reference_type | pointer_type | tuple_type
+                | array_type | slice_type | path_type | "!" ;
+function_type   = "fn", "(", [ type, { ",", type }, [ "," ] ], ")", "->", type ;
+reference_type  = ( "borrow" | "mut" ), type ;
+pointer_type    = "*const", type | "*mut", type ;
+tuple_type      = "(", type, ",", type, { ",", type }, [ "," ], ")" | "()" ;
+array_type      = "[", type, ";", const_expr, "]" ;
+slice_type      = "[", type, "]" ;
+path_type       = path, [ "<", type, { ",", type }, [ "," ], ">" ] ;
+
+literal         = "true" | "false" | INT | FLOAT | CHAR | STRING | BYTES ;
+const_expr      = const_sum ;
+const_sum       = const_product, { ( "+" | "-" ), const_product } ;
+const_product   = const_unary, { "*", const_unary } ;
+const_unary     = [ "+" | "-" ], const_primary ;
+const_primary   = INT | path | "true" | "false" | CHAR | STRING
+                | "(", const_expr, ")" ;
+separator       = ";" | NEWLINE ;

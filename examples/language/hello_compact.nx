@@ -1,0 +1,10 @@
+// Complete Compact Core-2027 hosted program. Output errors are explicit.
+use std::console::{print, IoError};
+
+fn greet(name: str) -> Result<(), IoError> = print(name)
+
+fn main() -> Result<(), IoError> {
+    let name = "Nexa"
+    greet(name)?
+    Ok(())
+}
