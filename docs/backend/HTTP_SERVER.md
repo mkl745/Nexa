@@ -206,5 +206,10 @@ prove the data survived.
   order; static segments beat parameters only by registration order.
 * **Connection queue, not admission control.** Overload closes sockets; there is
   no `503` with `Retry-After` at accept time and no per-client rate limiting.
+* **Bounded by threads, not by a reactor.** Measured envelope with 4 workers on
+  2 vCPUs: keep-alive is fine up to 32 concurrent clients (p99 < 0.6 ms,
+  ~50 k req/s); connection-per-request is only fine up to ~8 clients and degrades
+  to p99 4.6 ms at 32 while throughput stays flat. Nothing above 32 clients is
+  measured. See [ADR-0018](../decisions/ADR-0018-performance-and-concurrency.md).
 * **Client is minimal**: one request per connection, no pooling, no redirects,
   no TLS. It exists for tests, health probes and benchmarks.

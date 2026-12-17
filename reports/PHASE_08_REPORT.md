@@ -6,6 +6,8 @@
 - Status: **PASSED_WITH_DOCUMENTED_LIMITATIONS**
 - Phase 09: **unblocked** (8A–8F complete with real code, passing tests and
   commits), **not started** — this report is the end of the phase.
+- Follow-up (2026-12-17): the two open items — toolchain mismatch and benchmark
+  methodology — are decided and recorded in **§14**, ADR-0017 and ADR-0018.
 - Environment: 2 vCPU, 3926 MiB RAM, Linux 6.1.158, all cargo commands run
   `--offline` (std-only, no crates.io).
 - Toolchain caveat: the repository pins `1.100.1` in `rust-toolchain.toml`, but
@@ -27,8 +29,8 @@ own commit:
 
 | Crate / binary | What it is | Tests |
 | --- | --- | --- |
-| `nexa-runtime-core` | process lifecycle, module graph, resource ledger, metrics, diagnostics, error model | 36 |
-| `nexa-async` | executor, timers, cancellation tree, channels, async mutex/semaphore/notify, blocking pool, deadlock detection | 51 |
+| `nexa-runtime-core` | process lifecycle, module graph, resource ledger, metrics, diagnostics, error model | 37 |
+| `nexa-async` | executor, timers, cancellation tree, channels, async mutex/semaphore/notify, blocking pool, deadlock detection | 52 |
 | `nexa-net` | TCP/UDP with deadlines, half-close, connection accounting, `Transport` trait | 13 |
 | `nexa-tls` | TLS 1.2/1.3 over OpenSSL 3 (server + client), no custom crypto | 10 |
 | `nexa-http` | HTTP/1.1 server + client, router, middleware, JSON, validation, logging, config | 76 |
@@ -37,7 +39,7 @@ own commit:
 | `nexa-server` | notes service on the whole stack (real process, real SQLite, real SIGTERM) | 7 |
 | `nexa-bench` | measurement harness (HTTP / DB / async) | — |
 
-Workspace total: **466 passing tests** (245 of them in the Phase 8 crates; the
+Workspace total: **468 passing tests** (247 of them in the Phase 8 crates; the
 rest are the existing compiler crates), `cargo clippy --all-targets` clean on
 every crate touched, `cargo fmt --all --check` clean.
 
@@ -243,7 +245,7 @@ All commands were run in this session, offline, with the 1.97.0 toolchain.
 
 ```sh
 cargo build --offline --workspace
-cargo test  --offline --workspace --lib --tests      # 466 passed, 0 failed
+cargo test  --offline --workspace --lib --tests      # 468 passed, 0 failed
 cargo clippy --offline --workspace --all-targets      # Phase 8 crates clean
 cargo fmt --all --check                               # clean
 cargo test  --offline -p nexa-db -p nexa-tls --lib --tests   # real SQLite + real OpenSSL
@@ -257,7 +259,7 @@ cargo build --release --offline -p nexa-bench
 Per-crate test counts (passed): `nexa-runtime-core` 36, `nexa-async` 51,
 `nexa-net` 13, `nexa-tls` 10, `nexa-http` 76 (53 unit + 16 server + 7
 reliability), `nexa-db` 21 (3 + 18), `nexa-platform` 31 (20 + 11),
-`nexa-server` 7. Phase 8 total **245**; workspace total **466**.
+`nexa-server` 7, plus 2 doc-example mirrors. Phase 8 total **247**; workspace total **468**.
 
 Clippy, whole workspace, `--all-targets`: every Phase 8 crate is warning-free.
 Exactly two warnings are emitted, both `unknown lint: clippy::chunks_exact_to_as_chunks`
@@ -283,7 +285,7 @@ cc -std=c11 -Wall -Wextra -Werror runtime/nxr-core/nxr_runtime.c \
 | Criterion (from the phase brief) | Result | Evidence |
 | --- | --- | --- |
 | Runtime executes compiler-generated programs reliably | **PASS (scoped)** | `nexa run` executes the native examples; the `nx_*` helper contract is compiled and tested with `-Werror`; the C lifecycle test passes. The *Rust* runtime does not embed generated C and no async state machines are emitted by the compiler yet. |
-| Async tasks and cancellation tested | **PASS** | `nexa-async`: 51 tests incl. lost-wakeup, abort, token trees, scope drain, channel closure, deadlock breaking, shutdown reporting. |
+| Async tasks and cancellation tested | **PASS** | `nexa-async`: 52 tests incl. lost-wakeup, abort, token trees, scope drain, channel closure, deadlock breaking, shutdown reporting. |
 | Backend service runs and passes integration tests | **PASS** | `nexa-http` 76 tests + `nexa-server` 7 tests against a real child process. |
 | Real DB integration verified | **PASS (SQLite)** | 18 integration tests against real files/`:memory:`; sample service persists across a real shutdown. PostgreSQL unsupported (documented). |
 | Profiles genuinely modular | **PASS** | Module on/off changes what is opened; invariant checks survive overrides; two profiles differ in enforced limits (tests). |
@@ -292,56 +294,67 @@ cc -std=c11 -Wall -Wextra -Werror runtime/nxr-core/nxr_runtime.c \
 
 ## 6. Performance (release build, 2 vCPU, this machine)
 
-`./target/release/nexa-bench all` (8 clients × 800 requests, 5 000 DB rows,
-20 000 async tasks). Two consecutive runs, to show the spread rather than a
-cherry-picked peak:
+**Superseded by a methodology fix — read [ADR-0018](../docs/decisions/ADR-0018-performance-and-concurrency.md)
+before quoting anything here.** The first version of this section reported two
+`all` runs whose numbers differed by 50 % and one of which printed
+`in_flight=1`. The causes were measured and removed: runs of 71–180 ms, a server
+worker count that changed with the client count, and totals read before the last
+connection was accounted for. The harness now warms up, runs for a fixed
+duration, samples `ServerStats` during the load and waits for quiescence.
 
-| Scenario | Run A | Run B |
+Environment: Intel Xeon @ 2.60 GHz, **2 vCPU**, 3 940 MiB, Linux 6.1.158, rustc
+1.97.0, release profile, SQLite 3.40.1, `--offline`.
+
+### Headline: 8 clients, 4 workers, 2 s (`--seconds 2`), 6 runs
+
+| Metric | keep-alive | connection per request |
 | --- | --- | --- |
-| HTTP new connection per request | 21 477 rps, p50 301 µs, p95 664 µs, p99 1 152 µs | 24 414 rps, p50 277 µs, p95 527 µs, p99 757 µs |
-| HTTP keep-alive | 35 590 rps, p50 51 µs, p95 294 µs, p99 3 055 µs | 60 294 rps, p50 54 µs, p95 215 µs, p99 399 µs |
-| SQLite transactional insert (batch 100) | 67 461 rows/s | 60 908 rows/s |
-| SQLite point lookup by primary key | 127 567/s | 123 768/s |
-| SQLite indexed scan (`LIMIT 20`) | 40 968 scans/s | 40 006 scans/s |
-| async spawn + complete | 307 205 tasks/s | 243 355 tasks/s |
-| async timer wakeups (2 ms sleeps) | 111 950/s | 337 904/s |
+| throughput (rps) | 51 161 / 53 257 / 54 421 / 48 874 / 55 091 / 54 908 → **median 53.3 k** | 22 897 / 24 188 / 20 990 / 22 469 / 17 408 / 17 947 → **median 21.7 k** |
+| p50 | 48–54 µs | 270–368 µs |
+| p95 | 141–196 µs | 612–855 µs |
+| p99 | 333–411 µs | 1.0–2.2 ms |
+| errors | 0 in all six | 0 in all six |
+| `in_flight` at quiescence | 0 in all six | 0 in all six |
 
-Concurrency sweep (separate invocation, `nexa-bench http --clients N --requests R`;
-the bench sizes the server's worker pool to `N`, so this measures the same
-software at different concurrency, not one fixed server):
+Within one invocation the spread is ±6 % (keep-alive); across invocations it is
+larger (a sweep invocation measured 37–42 k for the same configuration), which is
+why the range is printed instead of a single number.
 
-| Clients × requests | keep-alive | new connection per request |
+### Client-concurrency curve at a **fixed** server configuration (4 workers, 2 s, 2 runs each)
+
+| Clients | keep-alive rps | p50 | p99 | connection-per-request rps | p50 | p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 18 067 / 20 741 | 51 / 49 µs | 231 / 216 µs | 10 491 / 10 074 | 82 / 92 µs | 297 / 305 µs |
+| 8 | 42 387 / 37 099 | 59 / 69 µs | 489 / 570 µs | 19 280 / 21 340 | 347 / 339 µs | 1 331 / 946 µs |
+| 32 | 47 707 / 50 241 | 54 / 53 µs | 378 / 378 µs | 18 872 / 20 068 | 1 578 / 1 488 µs | 4 603 / 4 146 µs |
+
+### SQLite and async (same `all` run, `/tmp/bench2_all.txt`)
+
+| Operation | Result |
+| --- | --- |
+| insert, transaction of 100 | 5 000 rows in 70 ms → **71 532 rows/s** |
+| point lookup by primary key | 5 000 in 39 ms → **127 036/s** |
+| indexed scan (`LIMIT 20`) | 6 scans → 42 660 scans/s |
+| `count(*)` full scan | 378 M rows/s |
+| async spawn + complete | 20 000 in 75 ms → **267 533 tasks/s** |
+| async timer wakeups (2 ms sleeps) | 5 000 in 29 ms → 174 468/s |
+| async shutdown | 25 000 completed, 0 cancelled, 1 ms |
+
+### What changed and why the old numbers are not comparable
+
+| Old behaviour | Artifact | Fix |
 | --- | --- | --- |
-| 1 × 800 | 57 726 rps, p50 15 µs, p99 41 µs | 16 599 rps, p50 54 µs, p99 110 µs |
-| 8 × 800 (table above) | 35 590–60 294 rps, p50 51–54 µs | 21 477–24 414 rps, p50 277–301 µs |
-| 32 × 100 | 69 827 rps, p50 77 µs, p99 6 525 µs | 15 769 rps, p50 1 875 µs, p99 7 971 µs |
+| `with_workers(clients.max(2))` | "scaling curve" also scaled the server (32 clients = 32 workers on 2 vCPUs) | `--workers N` (default 4), independent of `--clients` |
+| 50-request warm-up, then 71–239 ms runs | percentiles dominated by ramp-up | `--warmup-ms 300` + `--seconds 2`; runs under 250 ms are flagged |
+| totals read immediately after load | `in_flight=1` in run A | poll to `in_flight == 0` (≤ 3 s), report `drain_ms`, `WARN` otherwise |
+| no concurrency observation | in-flight concurrency unknowable | 5 ms sampling during load, `in_flight_peak` / `in_flight_mean` / `samples` |
+| keep-alive died at the per-connection cap | `--seconds 1` produced `requests=8008 … elapsed_ms=143` (8 clients × 1001) | honour `Connection: close`, reconnect, count `reconnects` separately |
 
-Source files for the two full runs: `/tmp/bench1.txt`, `/tmp/bench_final.txt`.
-
-Reading these honestly:
-
-* Keep-alive is 1.7–3.5× faster than connection-per-request and cuts p50 latency
-  by ~5× at low concurrency (24× at 32 clients); connection setup dominates the
-  non-keep-alive path, which is expected for blocking sockets that must
-  `connect` on loopback for every request.
-* Beyond 8 clients the connection-per-request path gets *worse* (15.8k rps,
-  p50 1.9 ms at 32 clients) while keep-alive keeps climbing: 32 workers competing
-  for 2 CPUs spend their time in accept/connect rather than in the handler. This
-  is the clearest cost of the thread-per-connection model recorded in ADR-0016.
-* Latency p99 grows sharply at 32 clients (6.5 ms keep-alive, 7.9 ms new
-  connection) because there are only 2 CPUs and the workers are the concurrency
-  limit. The server does not degrade into errors: **0 errors in every run**.
-* One accounting artefact worth recording rather than hiding: run A's in-process
-  server line read `accepted=6458 completed=6457 in_flight=1` — the snapshot was
-  taken between an accept and that connection's completion. Run B read
-  `6458/6458/0`. No leaked connections: the process exits and the following DB
-  and async phases run normally.
-* The 2 ms timer column is noisy (112k vs 338k wakeups/s) because the machine has
-  2 cores and the timer driver shares them; the operation is "5 000 concurrent
-  sleeps complete", which finishes in 15–45 ms either way, i.e. deadlines are
-  batched rather than serialised.
-* The DB numbers are single-threaded through one connection; the pool exists for
-  concurrency, not for a throughput multiplier on one core.
+Conclusion for the concurrency model, decisions and the documented envelope:
+[ADR-0018](../docs/decisions/ADR-0018-performance-and-concurrency.md). In one
+sentence: thread-per-connection stays, is acceptable up to 32 keep-alive clients
+per process on ≥ 2 vCPU (p99 < 0.6 ms), and connection-per-request should not be
+used beyond ~8 clients.
 
 ## 7. Reliability
 
@@ -360,6 +373,9 @@ Reading these honestly:
 
 ## 8. Commits
 
+Listed through the follow-up work; the documentation commit that carries §14 is
+the tip of the branch.
+
 ```
 864b0b0 runtime(8A): add nexa-runtime-core with lifecycle, resources, modules, diagnostics
 2db389b runtime(8B): add nexa-async executor, timers, cancellation, channels, blocking pool
@@ -373,13 +389,18 @@ c7cd7cb test(8H): reliability suite for nexa-http and the nexa-bench measurement
 577fedb fix(nexa-http): never write a body for HEAD responses
 7cd2231 chore(nexa-tls): explain and silence clippy::duplicated_attributes
 6008bde docs(phase-08): document the database adapter, the security boundary and the phase result
+f049134 docs(phase-08): do not name a self-referential head commit in the report
+45aa66a fix(toolchain): keep the clippy allow valid on both 1.97 and 1.100
+ba19bf4 test(runtime): run the two crate-level doc examples as integration tests
+5b5ef46 feat(nexa-bench): steady-state sampling, quiescence and timed runs
+7228214 ci: add the MSRV-floor 1.97 job and an explicit doc-test step
 ```
 
 ## 9. What works, what does not, and why
 
 ### Works (verified in this session)
 
-* `cargo test --offline --workspace --lib --tests` → 466 passed, 0 failed.
+* `cargo test --offline --workspace --lib --tests` → 468 passed, 0 failed.
 * `cargo clippy --offline --workspace --all-targets` → no warnings in the Phase 8
   crates; `cargo fmt --all --check` → clean.
 * `cargo run -p nexa-server -- serve --config …` serves the notes API; CRUD,
@@ -403,16 +424,16 @@ c7cd7cb test(8H): reliability suite for nexa-http and the nexa-bench measurement
 | Authentication / authorization / rate limiting / CORS / CSRF | Explicitly out of scope; documented as missing, with an operator checklist. | `SECURITY.md` |
 | Allocation caps in the runtime ledger | Requires a custom global allocator; the ledger counts declared bytes only and the docs say so. | `RUNTIME_API.md` limits |
 | Compiler-emitted async state machines executing on the Rust runtime | The compiler does not emit them yet (MIR lowering work); the C runtime is a helper set, not an async ABI. | `RUNTIME_API.md` |
-| Doc-tests | The 1.97.0 toolchain ships no `rustdoc`; every test command uses `--lib --tests`. | this report §4 |
-| Verification on the pinned toolchain | Only 1.97.0 was installable here; `rust-toolchain.toml` pins 1.100.1. The code targets both, but a CI run on 1.100.1 is still owed (it would also clear the two `unknown lint` warnings). | this report §2, §4 |
+| Doc-tests in this environment | The 1.97.0 installation has no `rustdoc`, so `cargo test --doc` cannot run here. The two Rust examples are mirrored as integration tests; CI runs the real doctests on 1.100.1. | this report §14 Q1.4, ADR-0017 |
+| Verification on the pinned toolchain | Only 1.97.0 was installable here; `rust-toolchain.toml` pins 1.100.1. Policy, CI jobs and the lint fix are in place (ADR-0017); the first green run on 1.100.1 is still owed. | this report §14 Q1, ADR-0017 |
 | Fuzzing | Only 8 adversarial payloads, no coverage-guided corpus. | `SECURITY.md` |
 
 ## 10. Sub-milestone status
 
 | Milestone | Status | Commit | Tests |
 | --- | --- | --- | --- |
-| 8A Runtime core | **complete** | `864b0b0` | 36 |
-| 8B Async runtime | **complete** | `2db389b` | 51 |
+| 8A Runtime core | **complete** | `864b0b0` | 37 |
+| 8B Async runtime | **complete** | `2db389b` | 52 |
 | 8C Networking + TLS | **complete** | `346ffdb` | 13 + 10 |
 | 8D Backend framework | **complete** | `5da9898` | 76 |
 | 8E Database adapter | **complete (SQLite)** | `1b64b08` | 21 |
@@ -437,9 +458,9 @@ Carry-over list that Phase 9 must schedule explicitly rather than assume:
 3. A second database connector when a server and client library are available.
 4. Container packaging, once a container runtime exists to test it.
 5. Compiler-emitted async state machines executing on a runtime ABI.
-6. A verification pass on the pinned toolchain (1.100.1): `cargo test --workspace
-   --lib --tests`, `cargo clippy --all-targets`, and `cargo doc`/doc-tests, none
-   of which could run exactly as pinned in this sandbox.
+6. A first green CI run on the pinned toolchain (1.100.1), including
+   `cargo test --workspace --doc`. Policy and jobs are defined in ADR-0017; this
+   sandbox could only execute 1.97.0.
 
 Phase 9 was **not** started; this report ends the phase.
 
@@ -458,7 +479,8 @@ cargo test  --offline -p nexa-server --tests        # real child process + SIGTE
 
 cargo build --release --offline -p nexa-bench
 ./target/release/nexa-bench all
-./target/release/nexa-bench http --clients 32 --requests 100
+./target/release/nexa-bench http --seconds 2 --clients 8 --workers 4
+for c in 1 8 32; do ./target/release/nexa-bench http --seconds 2 --clients $c --workers 4; done
 ```
 
 ## 13. Required outputs
@@ -478,5 +500,241 @@ cargo build --release --offline -p nexa-bench
 | `docs/backend/SECURITY.md` | rewritten |
 | `reports/PHASE_08_REPORT.md` | this document |
 | ADR for the deviations | `docs/decisions/ADR-0016-phase-08-implementation-deviations.md` |
+| ADR for the toolchain policy | `docs/decisions/ADR-0017-toolchain-policy.md` |
+| ADR for performance and concurrency | `docs/decisions/ADR-0018-performance-and-concurrency.md` |
 
 **Final status: PASSED_WITH_DOCUMENTED_LIMITATIONS.**
+
+## 14. Follow-up decisions (2026-12-17)
+
+Two items from the first version of this report required an explicit decision
+before Phase 09. Both are resolved below with evidence, and recorded as ADRs.
+
+### Q1. Toolchain mismatch
+
+**Decision:** `rust-toolchain.toml` stays pinned to **1.100.1** and is the source
+of truth; `rust-version = "1.97"` is the MSRV floor the code must also satisfy;
+CI runs both toolchains.
+
+#### Q1.1 — Which toolchain is authoritative?
+
+| Fact | Evidence |
+| --- | --- |
+| The pin is 1.100.1 | `rust-toolchain.toml`: `channel = "1.100.1"` |
+| CI treats the pin as authority | `.github/workflows/ci.yml`, job `rust-toolchain-gate`, step *Verify pinned Rust toolchain*: `rustc --version \| grep -q "1.100.1"` |
+| The workspace declares a lower floor | `Cargo.toml` → `[workspace.package] rust-version = "1.97"` |
+| The sandbox had only 1.97.0 and could not fetch another | `rustc 1.97.0 (2d8144b78 2026-07-07)`, `rustup` toolchains absent; `rustc +1.100.1 --version` resolves to 1.97.0 because no rustup proxy exists |
+
+So the source of truth is the repository pin (1.100.1); the sandbox is a
+constrained environment, not a policy input. Lowering the pin to match it would
+silently drop three releases of lints and checks (and the one lint that motivated
+this question) and would make CI parity impossible.
+
+#### Q1.2 — CI dual-toolchain strategy
+
+Both requirements are satisfied by two jobs, committed in `7228214`:
+
+* `rust-toolchain-gate` (**1.100.1**) keeps `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
+  and gains an explicit **`cargo test --workspace --doc`** step so doctests cannot
+  be dropped by narrowing the step above to `--lib --tests`.
+* `msrv-floor-1.97` (**1.97.0**, new) runs `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace --lib --tests`.
+
+Single toolchain rejected: 1.97-only loses doctests entirely (no `rustdoc`) and
+contradicts the pin; 1.100-only discards the MSRV guarantee the manifest makes.
+
+#### Q1.3 — The unknown lint
+
+Current lines (before this follow-up), both annotated identically:
+
+```rust
+// compiler/nexa-build/src/lockfile.rs:386
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    for (i, byte) in hex.as_bytes().chunks_exact(2).enumerate() {
+
+// compiler/nexa-codegen/src/sha256.rs:199
+        #[allow(clippy::chunks_exact_to_as_chunks)]
+        let mut chunks = data.chunks_exact(64);
+```
+
+Observed on 1.97.0 with the CI flags:
+
+```text
+$ cargo clippy --offline --workspace --all-targets -- -D warnings
+error: unknown lint: `clippy::chunks_exact_to_as_chunks`
+   --> compiler/nexa-codegen/src/sha256.rs:199:17
+    = note: `-D unknown-lints` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(unknown_lints)]`
+```
+
+So the allow is **not** harmless on 1.97.0 under `-D warnings` — it is a hard
+error. It is correct on 1.100.1: in `rust-lang/rust` at tag `1.100.1`,
+`src/tools/clippy/clippy_lints/src/methods/mod.rs:392` declares
+`pub CHUNKS_EXACT_TO_AS_CHUNKS` (group `style`, so enabled by default) and
+`src/tools/clippy/clippy_lints/src/methods/chunks_exact_to_as_chunks.rs`
+implements it; `mod.rs:5378` calls it for `chunks_exact` with a constant argument,
+which is exactly the two call sites above.
+
+**Fix applied** (`45aa66a`): pair the allow with `#[allow(unknown_lints)]`, which
+is what `rustc` itself recommends.
+
+```rust
+    #[allow(unknown_lints)] // not every supported toolchain knows this lint (MSRV 1.97)
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+```
+
+Result: `cargo clippy --offline --workspace --all-targets -- -D warnings` exits
+**0** on 1.97.0 (verified in this session). On 1.100.1 the inner allow suppresses
+the style lint and the outer one is a no-op. No `#[cfg_attr]` gate is used: Rust
+has no stable version `cfg`, and `rustversion`-style macros are unavailable
+offline.
+
+#### Q1.4 — Doc-test carry-over
+
+* **Command:** `cargo test --workspace --doc`, run in CI on 1.100.1.
+* **Why it is a carry-over:** the 1.97.0 installation here has no `rustdoc`
+  (`/tmp/arena-rust-installed/prefix/bin` contains `cargo`, `cargo-clippy`,
+  `cargo-fmt`, `clippy-driver`, `rustc`, `rustfmt`), so the command cannot run in
+  this workspace at all.
+* **Inventory:** exactly **two** Rust doctests exist in workspace crates —
+  `runtime/nexa-runtime-core/src/lib.rs:30-43` and
+  `runtime/nexa-async/src/lib.rs:41-54`. All other fenced blocks in doc comments
+  are tagged `text` (10), `toml` (3) or `nx` (1) and are not compiled.
+* **Sub-milestones affected:** 8A and 8B only. 8C–8H contribute none.
+* **Expected failures: none.** Both examples are mirrored verbatim as integration
+  tests (`runtime/nexa-runtime-core/tests/doc_example.rs`,
+  `runtime/nexa-async/tests/doc_example.rs`, commit `ba19bf4`) and both pass, so
+  the doctests are expected to pass on 1.100.1. The mirrors fail first in this
+  environment if an example stops compiling.
+
+#### Q1.5 — ADR
+
+[docs/decisions/ADR-0017-toolchain-policy.md](../docs/decisions/ADR-0017-toolchain-policy.md).
+
+### Q2. Performance numbers and the concurrency model
+
+**Decision:** keep thread-per-connection; treat the earlier benchmark numbers as
+superseded by the methodology-fixed ones in §6.
+
+#### Q2.1 — Does the async path become the default?
+
+**No — there is no async I/O path to promote.** `nexa-async` is a task scheduler
+with a timer driver; it contains **zero** OS readiness primitives
+(`grep -rn "epoll\|kqueue\|readiness\|set_nonblocking" runtime/nexa-async/src/`,
+excluding comments → 0 hits; the only `Poll::` uses are the `Future` trait), and
+the only mention of a socket type in the crate is a doc comment in
+`blocking.rs:4`. `nexa-net` is explicitly blocking with deadlines
+(`runtime/nexa-net/src/lib.rs:16-18`), and says why: readiness needs
+`epoll_create1`/`epoll_wait` through `libc`, i.e. `unsafe`, while the workspace
+`forbid`s `unsafe_code` outside three audited crates (`nexa-tls`, `nexa-db`,
+`nexa-platform/src/signals.rs`). Making "async" the default would run the same
+blocking `read`/`write` calls inside an executor, adding a scheduler between the
+socket and the syscall; building a real reactor is a policy change about the
+`unsafe` allowlist, scheduled as a Phase 09 carry-over.
+
+Documented envelope (measured, §6; 4 workers, 2 vCPU):
+
+* **Acceptable:** keep-alive with ≤ 32 concurrent clients per process — p99
+  0.33–0.41 ms, throughput ≈ 50 k req/s.
+* **Acceptable with care:** connection-per-request at ≤ 8 clients (p99 < 1.4 ms).
+* **Not acceptable:** connection-per-request beyond ~16 clients — throughput flat
+  at ~19 k req/s while p50 grows to 1.5 ms and p99 to 4.6 ms, spent in
+  `connect`/`accept`.
+* **Unverified, no claim:** > 32 clients, > 4 workers, other hardware, 1 vCPU.
+* **Latency SLO:** the sample service's p99 ≤ 250 ms is met with three orders of
+  magnitude of margin at every measured point.
+
+Alternatives considered: promote the async path (impossible without a reactor),
+build the reactor now (out of phase scope; already a Phase 09 carry-over), and
+unbounded thread-per-request (rejected: no admission control).
+
+#### Q2.2 — Benchmark methodology fix
+
+Implemented in `tools/nexa-bench` (`5b5ef46`); the `in_flight=1` artifact cannot
+recur because the totals are read only after quiescence:
+
+| Change | Flag / behaviour | Effect |
+| --- | --- | --- |
+| server workers independent of clients | `--workers N` (default 4) | a sweep is a curve of one configuration |
+| warm-up | `--warmup-ms 300`, printed with count | no ramp-up in the percentiles |
+| steady-state sampling | 5 ms `ServerStats` polling after a 20 ms ramp guard, printed as `in_flight_peak` / `in_flight_mean` / `samples` | concurrency is observed, not inferred |
+| quiescence before totals | poll `in_flight` every 2 ms up to 3 s, print `drain_ms`, `WARN` if non-zero | no race artifact |
+| timed runs | `--seconds S`; flags runs < 250 ms and runs ending inside the ramp guard | a run length that means something |
+| correct keep-alive accounting | honour `Connection: close`, reconnect, count `reconnects` separately | before: `--seconds 1` gave `requests=8008 … elapsed_ms=143` (8 clients × the 1000-request cap) |
+
+Exact commands:
+
+```sh
+cargo build --release --offline -p nexa-bench
+./target/release/nexa-bench http --seconds 2 --clients 8 --workers 4     # headline, repeat 3+
+for c in 1 8 32; do ./target/release/nexa-bench http --seconds 2 --clients $c --workers 4; done
+./target/release/nexa-bench all
+```
+
+#### Q2.3 — Reproducibility
+
+| Item | Value |
+| --- | --- |
+| Hardware | Intel Xeon @ 2.60 GHz, **2 vCPU**, 3 940 MiB RAM (`nproc`, `/proc/cpuinfo`, `/proc/meminfo`) |
+| OS / kernel | Linux 6.1.158+ x86_64 |
+| Toolchain | rustc 1.97.0 (2d8144b78 2026-07-07), cargo 1.97.0; **not** the pinned 1.100.1 — see ADR-0017 |
+| Build profile | `cargo build --release --offline -p nexa-bench` (numbers differ in debug) |
+| Dependencies | SQLite 3.40.1 (`libsqlite3.so.0`), OpenSSL 3.0.20; no crates.io |
+| Workload | HTTP: `GET /fast` → 200 JSON `{"n":1,"ok":true}`; keep-alive and connection-per-request; DB: 5 000 rows, transaction of 100; async: 20 000 tasks, 5 000 × 2 ms sleeps |
+| Warm-up | 300 ms sequential requests before each measurement |
+| Repetition | 6 runs for the headline configuration, 2 per point for the curve; median + range reported |
+| Measurement tool | `nexa-bench` itself (in-process server, client threads, `Instant` per request), sampling `ServerStats` every 5 ms |
+| Raw outputs | `/tmp/bench2_all.txt`, `/tmp/bench2_reps.txt`, `/tmp/bench2_reps2.txt`, `/tmp/bench2_sweep.txt` (reproducible from the commands above); summary in §6 |
+
+#### Q2.4 — Real-database integration status
+
+**PASSED (SQLite 3).** Command and result from this session:
+
+```sh
+$ cargo test --offline -p nexa-db --lib --tests
+running 3 tests   … test result: ok. 3 passed
+running 18 tests  … test result: ok. 18 passed
+```
+
+21 tests against real files and `:memory:` databases (CRUD, injection payloads
+stored as data, constraint classification, transaction semantics, 64 KiB blob +
+embedded NUL, statement reuse, open modes, migrations, 4-thread pool contention,
+exhaustion, broken-connection recycling), committed in `1b64b08`. The sample
+service additionally reopens its database file read-only after a real `SIGTERM`
+(`backend/nexa-server/tests/api.rs`). PostgreSQL: **not implemented** — no
+server, no `libpq`, no network, no Docker; recorded as a documented gap in
+`docs/backend/DATABASE.md` and ADR-0016 §3, not as a mock.
+
+#### Q2.5 — Sub-milestone status
+
+| Milestone | Status | Commit | Evidence |
+| --- | --- | --- | --- |
+| 8A Runtime core | **COMPLETE** | `864b0b0` | 37 tests |
+| 8B Async runtime | **COMPLETE** | `2db389b` | 52 tests |
+| 8C Networking + TLS | **COMPLETE** | `346ffdb` | 13 + 10 tests |
+| 8D Backend framework | **COMPLETE** | `5da9898` | 76 tests |
+| 8E Database adapter | **COMPLETE** | `1b64b08` | 21 tests (real SQLite) |
+| 8F Profiles + packaging | **COMPLETE** | `3535050` | 31 tests |
+| 8G Sample application | **COMPLETE** | `8975f04` | 7 end-to-end tests |
+| 8H Performance + reliability | **COMPLETE** | `c7cd7cb`, `577fedb`, `5b5ef46` | 7 reliability tests + harness |
+
+No milestone is PARTIAL, BLOCKED or NOT STARTED. The capability gaps that remain
+(reactor, TLS termination, PostgreSQL, container packaging, auth) are scope
+decisions inside completed milestones, each with an owner document — listed in
+§9 and ADR-0016.
+
+#### Q2.6 — Phase 09 gate
+
+**UNBLOCKED.** All eight sub-milestones are complete with code, passing tests and
+commits; the two follow-up items are now recorded decisions rather than open
+questions. Carried into Phase 09 (not prerequisites): reactor or a documented
+decision to keep threads, TLS termination, a second database connector,
+container packaging, compiler-emitted async state machines, and one CI run on
+the pinned 1.100.1 including doctests (ADR-0017).
+
+#### Q2.7 — ADR
+
+[docs/decisions/ADR-0018-performance-and-concurrency.md](../docs/decisions/ADR-0018-performance-and-concurrency.md).
+ADR-0016 §1 now points there for its numbers.

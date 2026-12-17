@@ -29,8 +29,10 @@ accept → bounded queue → N worker threads.
   sample service in one phase would have produced either a half-working reactor
   or no evidence at all. Blocking threads are simple enough to test exhaustively
   (`tests/reliability.rs`) and fast enough for the documented workload
-  (36–60 k req/s keep-alive at 8 clients on 2 vCPUs; measurements in
-  `reports/PHASE_08_REPORT.md` §6).
+  (median 53.3 k req/s keep-alive at 8 clients / 4 workers on 2 vCPUs; the
+  measurement method and the full envelope are in
+  [ADR-0018](ADR-0018-performance-and-concurrency.md), which supersedes the
+  first set of numbers quoted in the Phase 08 report).
 * Consequence: concurrency is bounded by thread count; a slow client occupies a
   worker until its deadline; `nexa-async` timers are used by handlers, not by
   socket I/O.
