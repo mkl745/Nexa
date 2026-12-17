@@ -28,8 +28,9 @@ use std::time::{Duration, Instant};
 use crate::error::{ErrorKind, RuntimeError};
 
 /// Lock helper: a resource ledger must stay usable after a panicking peer, so
-/// poisoning is treated as recoverable rather than fatal.
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+/// poisoning is treated as recoverable rather than fatal. Shared by the runtime
+/// crates so every lock in the stack has the same poisoning policy.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     match m.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),

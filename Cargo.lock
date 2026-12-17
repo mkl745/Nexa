@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-async"
+version = "0.1.0"
+dependencies = [
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-build"
 version = "0.1.0"
 dependencies = [
