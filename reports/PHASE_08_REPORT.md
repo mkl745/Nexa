@@ -2,7 +2,7 @@
 
 - Date: 2026-12-17
 - Branch: `arena/d26a58c1-nexa` (base `ff543bfe389243d0e4ab7e69da435183fc967fe0`)
-- HEAD at report time: `577fedb`
+- HEAD at report time: tip of `arena/d26a58c1-nexa` (commit list in §8)
 - Status: **PASSED_WITH_DOCUMENTED_LIMITATIONS**
 - Phase 09: **unblocked** (8A–8F complete with real code, passing tests and
   commits), **not started** — this report is the end of the phase.
@@ -371,6 +371,8 @@ Reading these honestly:
 8975f04 feat(nexa-server): Phase 8G sample backend service (notes API) on the real runtime
 c7cd7cb test(8H): reliability suite for nexa-http and the nexa-bench measurement harness
 577fedb fix(nexa-http): never write a body for HEAD responses
+7cd2231 chore(nexa-tls): explain and silence clippy::duplicated_attributes
+6008bde docs(phase-08): document the database adapter, the security boundary and the phase result
 ```
 
 ## 9. What works, what does not, and why
