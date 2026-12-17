@@ -99,6 +99,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-db"
+version = "0.1.0"
+dependencies = [
+ "nexa-http",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-diag"
 version = "0.1.0"
 dependencies = [
