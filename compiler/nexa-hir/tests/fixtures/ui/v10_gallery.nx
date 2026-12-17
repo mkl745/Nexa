@@ -1,0 +1,26 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Gallery(borrow caption: str, take images: Vec<String>) {
+    state shots: Vec<String> = images;
+    state favourite: Option<String> = None;
+
+    view {
+        Column(gap: 8.0) {
+            Text(text: caption, role: ui::TextRole::Heading);
+            match favourite.get_clone() {
+                Some(path) => Row(gap: 4.0) { Text(text: "Favourite:"); Image(source: path.as_str(), a11y_label: path.as_str()); },
+                None => Text(text: "No favourite yet"),
+            };
+            Scroll(axis: ui::Axis::Horizontal) {
+                for path in shots.get_clone().iter() key path.as_str() {
+                    let chosen: String = path.clone();
+                    Column(gap: 2.0) {
+                        Image(source: path.as_str(), a11y_label: path.as_str());
+                        Button(label: "favourite", on_click: move |e: ClickEvent| favourite.set(Some(chosen.clone())));
+                    };
+                };
+            };
+        };
+    };
+}

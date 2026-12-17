@@ -1,0 +1,17 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+            if count.get() != initial {
+                Button(label: "reset", on_click: move |_| count.set(initial))
+            }
+        }
+    }
+}

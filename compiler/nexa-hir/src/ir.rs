@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use nexa_ast::ParamMode;
-use nexa_sema::builtins::{DEF_BOX, DEF_MUTEX, DEF_SHARED, DEF_VEC, TRAIT_DROP};
+use nexa_sema::builtins::{
+    DEF_BOX, DEF_MUTEX, DEF_SHARED, DEF_UI_CONTEXT, DEF_UI_STATE, DEF_VEC, TRAIT_DROP,
+};
 use nexa_sema::symbols::{ModuleId, SymbolId};
 use nexa_sema::types::DefId;
 use nexa_source::Span;
@@ -306,7 +308,11 @@ impl HirTypeArena {
                 .all(|e| self.is_copy_inner(*e, defs, impls, seen)),
             HirTy::Array(inner, _) => self.is_copy_inner(*inner, defs, impls, seen),
             HirTy::Struct(def, args) | HirTy::Enum(def, args) => {
-                if matches!(*def, DEF_VEC | DEF_BOX | DEF_SHARED | DEF_MUTEX)
+                if matches!(*def, DEF_UI_STATE | DEF_UI_CONTEXT) {
+                    // These are opaque handles, not owners of their type
+                    // parameter or referenced component instance (§4.7/§9.1).
+                    true
+                } else if matches!(*def, DEF_VEC | DEF_BOX | DEF_SHARED | DEF_MUTEX)
                     || has_drop_impl(*def, impls, self)
                 {
                     false
@@ -381,7 +387,9 @@ impl HirTypeArena {
                 *len > 0 && self.needs_drop_inner(*inner, defs, impls, seen)
             }
             HirTy::Struct(def, args) | HirTy::Enum(def, args) => {
-                if matches!(*def, DEF_VEC | DEF_BOX | DEF_SHARED) {
+                if matches!(*def, DEF_UI_STATE | DEF_UI_CONTEXT) {
+                    false
+                } else if matches!(*def, DEF_VEC | DEF_BOX | DEF_SHARED) {
                     true
                 } else if *def == DEF_MUTEX {
                     args.iter()

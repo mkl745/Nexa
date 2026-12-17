@@ -330,6 +330,7 @@ impl Printer<'_> {
                     .functions
                     .get(symbol)
                     .map(|f| qual(&f.module_path, &f.name))
+                    .or_else(|| self.hir.builtin_fns.get(symbol).cloned())
                     .unwrap_or_else(|| format!("sym#{}", symbol.0));
                 let _ = write!(self.out, "fn_item({name})");
             }
@@ -394,6 +395,7 @@ impl Printer<'_> {
                             .functions
                             .get(symbol)
                             .map(|f| qual(&f.module_path, &f.name))
+                            .or_else(|| self.hir.builtin_fns.get(symbol).cloned())
                             .unwrap_or_else(|| format!("sym#{}", symbol.0));
                         self.out.push_str(&name);
                     }

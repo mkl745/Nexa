@@ -1,0 +1,15 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Toggle(borrow label: str, take children: Vec<ui::Node>) {
+    state open: Bool = false;
+
+    view {
+        Column(gap: 4.0) {
+            Button(label: label, on_click: move |e: ClickEvent| open.set(!open.get()));
+            if open.get() {
+                { children };
+            };
+        };
+    };
+}

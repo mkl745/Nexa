@@ -1,0 +1,32 @@
+use std::collections::Vec;
+use ui::{State, Handler, ClickEvent};
+
+#[derive(Clone)]
+pub struct Credentials { user: String, password: String }
+
+pub component LoginForm(borrow title: str, take on_login: Handler<Credentials>) {
+    state user: String = String::new();
+    state password: String = String::new();
+    state error: Option<String> = None;
+    let can_submit: Bool = user.with(|u: borrow String| !u.is_empty()) && password.with(|p: borrow String| p.len_bytes() >= 8);
+
+    view {
+        Column(gap: 6.0) {
+            Text(text: title, role: ui::TextRole::Heading);
+            TextField(value: user, placeholder: "user");
+            TextField(value: password, placeholder: "password");
+            match error.get_clone() {
+                Some(msg) => Text(text: msg, role: ui::TextRole::Caption),
+                None => {},
+            };
+            Button(label: "Sign in", enabled: can_submit, on_click: move |e: ClickEvent| {
+                if can_submit {
+                    error.set(None);
+                    on_login.call(Credentials { user: user.get_clone(), password: password.get_clone() });
+                } else {
+                    error.set(Some(String::from("user required and password of at least 8 bytes")));
+                }
+            });
+        };
+    };
+}

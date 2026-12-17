@@ -1,0 +1,31 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Chooser<T: Clone + Display>(options: borrow Vec<T>, selected: State<Option<T>>) {
+    state open: Bool = false
+    let current = selected.get_clone()
+
+    view {
+        Column(gap: 4.0) {
+            Row(gap: 4.0) {
+                match current {
+                    Some(v) => Text(text: v),
+                    None => Text(text: "none"),
+                }
+                Button(label: "change", on_click: move |_| open.set(!open.get()))
+            }
+            if open.get() {
+                for opt in options.iter() {
+                    let choice = opt.clone()
+                    Row(gap: 4.0) {
+                        Text(text: choice)
+                        Button(label: "pick", on_click: move |_| {
+                            selected.set(Some(choice.clone()))
+                            open.set(false)
+                        })
+                    }
+                }
+            }
+        }
+    }
+}

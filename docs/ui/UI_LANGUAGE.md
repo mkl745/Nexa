@@ -1236,13 +1236,15 @@ Slot ordinals (`σ`) are assigned to element occurrences in a pre-order walk of 
 
 #### 9.3.4 Root
 
-If the view's entries (ignoring `let`s) consist of exactly one element, that element's lowering is the function's tail expression. Otherwise the function ends with
+If the view's entries (ignoring `let`s) consist of exactly one element and there are no `let` entries after it, that element's lowering is the function's tail expression. If one or more `let` entries follow the sole element, lowering evaluates the element at its source position into a synthetic local, lowers the trailing entries in order, and returns that local as the function tail. Otherwise the function ends with
 
 ```nx
 let mut __kids: Vec<ui::Node> = Vec::new()
 ⟦ENTRIES⟧ into __kids
 ui::Fragment(__ctx.child(σ_root, ui::Key::none()), __kids)
 ```
+
+**Root ordinals.** A view whose only element entry is the component root assigns that element `σ_root = 0` (as in the worked lowering in §9.3.8). When the view requires an implicit root `Fragment`, the Fragment's context frame also uses `σ_root = 0`; the synthetic Fragment does not consume an element-occurrence ordinal, so the first element in `__kids` has ordinal 0 in the Fragment context at depth 1. Subsequent element occurrences continue the pre-order, source-order sequence of §9.3.3. The full nested context path distinguishes equal numeric ordinals at different depths (e.g. the root/child path `(0, 0)`).
 
 #### 9.3.5 Handlers and optionals (rules H and O)
 
