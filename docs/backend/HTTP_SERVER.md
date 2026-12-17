@@ -126,6 +126,12 @@ date library), an optional `Server` header and an explicit `Connection` header.
 Header values containing CR/LF are dropped rather than written (response
 splitting guard).
 
+`HEAD` responses carry the headers a `GET` would produce — including its
+`Content-Length` — and **no body bytes at all** (`write_response(.., head_only)`
+skips the body; the client likewise never reads one). This is not cosmetic: a
+body after a `HEAD` response desynchronises the next response on a keep-alive
+connection. The test asserts the raw wire bytes end at `\r\n\r\n`.
+
 ## Errors: `problem+json`
 
 `HttpError` renders RFC 7807-shaped bodies:
