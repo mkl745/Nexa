@@ -123,6 +123,9 @@ impl Parser {
             TokenKind::Mod | TokenKind::Module => ItemKind::Module(self.parse_module()),
             TokenKind::Use => ItemKind::Use(self.parse_use()),
             TokenKind::Extern => ItemKind::Extern(self.parse_extern()),
+            _ if self.at_name("component") => {
+                ItemKind::Component(self.parse_component())
+            }
             _ => {
                 self.error_here("E0002", "expected a declaration");
                 self.recovered = true;
@@ -739,6 +742,440 @@ impl Parser {
         }
         self.expect(TokenKind::RBrace, "expected `}` after extern block");
         ExternBlock { abi, functions }
+    }
+
+    // =================================================================
+    // UI component parsing (Phase 09 — 9A.1.1)
+    // =================================================================
+
+    /// Parse a component declaration.
+    ///
+    /// `component Name<T: Bound>(props...) [where ...] { body }`
+    /// or `component Name(...) = view_node`
+    fn parse_component(&mut self) -> ComponentDecl {
+        debug_assert!(self.at_name("component"));
+        self.bump(); // consume contextual `component`
+        let name = self.parse_name("expected component name");
+        let generics = self.parse_generic_params();
+        self.expect(TokenKind::LParen, "expected `(` after component name");
+        let properties = self.parse_prop_params();
+        self.expect(TokenKind::RParen, "expected `)` after component properties");
+        let where_clause = self.parse_where_clause();
+        let body = if self.take_if(TokenKind::Eq).is_some() {
+            ComponentBody::Short(self.parse_view_node())
+        } else {
+            ComponentBody::Full(self.parse_component_body())
+        };
+        ComponentDecl {
+            name,
+            generics,
+            properties,
+            where_clause,
+            body,
+        }
+    }
+
+    /// Parse property parameters inside `component Name(...)`.
+    fn parse_prop_params(&mut self) -> Vec<PropParam> {
+        let mut params = Vec::new();
+        self.skip_newlines();
+        while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+            let start = self.current_span().start.0;
+            let mut mode = PropMode::Borrow;
+            if self.at_name("borrow") {
+                self.bump();
+                mode = PropMode::Borrow;
+            } else if self.take_if(TokenKind::Take).is_some() {
+                mode = PropMode::Take;
+            } else if self.at(TokenKind::Mut) {
+                // E1013: mut is not allowed on component properties.
+                self.error_here(
+                    "E1013",
+                    "component properties may be `borrow` or `take`, not `mut`",
+                );
+                self.bump(); // consume `mut`
+                mode = PropMode::Borrow;
+            }
+            let prop_name = self.parse_name("expected property name");
+            self.expect(TokenKind::Colon, "expected `:` after property name");
+            let ty = self.parse_type_or_error("expected property type");
+            let end = ty.span.end.0;
+            params.push(PropParam {
+                span: Span::new(self.file, start, end),
+                mode,
+                name: prop_name,
+                ty,
+            });
+            if self.take_if(TokenKind::Comma).is_none() {
+                break;
+            }
+            self.skip_newlines();
+        }
+        params
+    }
+
+    /// Parse the braced body of a component: `{ members... view { ... } }`.
+    fn parse_component_body(&mut self) -> ComponentBodyFull {
+        let open = self.expect(TokenKind::LBrace, "expected `{` to open component body");
+        let body_start = open.span.start.0;
+        self.skip_separators();
+        let mut members = Vec::new();
+        // Parse members (state, let, hooks) until we see `view`.
+        while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            if self.at_name("view") {
+                break;
+            }
+            if self.at_name("state") {
+                members.push(ComponentMember::State(self.parse_state_decl()));
+            } else if self.at(TokenKind::Let) {
+                members.push(ComponentMember::Let(self.parse_let_statement()));
+            } else if self.at_name("on") {
+                members.push(ComponentMember::Hook(self.parse_hook_decl()));
+            } else {
+                self.error_here(
+                    "E0002",
+                    "expected `state`, `let`, `on` hook, or `view` in component body",
+                );
+                self.recovered = true;
+                // Skip the offending token.
+                self.bump();
+            }
+            self.skip_separators();
+        }
+        // Parse the view member.
+        let view = self.parse_view_member();
+        self.skip_separators();
+        let close_end = self.current_span().start.0;
+        self.expect(TokenKind::RBrace, "expected `}` to close component body");
+        let body_end = self.previous_end(body_start);
+        ComponentBodyFull {
+            span: Span::new(self.file, body_start, body_end.max(close_end)),
+            members,
+            view,
+        }
+    }
+
+    /// Parse a `state` declaration.
+    fn parse_state_decl(&mut self) -> StateDecl {
+        debug_assert!(self.at_name("state"));
+        let start = self.current_span().start.0;
+        self.bump(); // consume `state`
+        let name = self.parse_name("expected state name");
+        let ty = if self.take_if(TokenKind::Colon).is_some() {
+            Some(self.parse_type_or_error("expected state type"))
+        } else {
+            None
+        };
+        self.expect(TokenKind::Eq, "expected `=` in state declaration");
+        let initializer = self.parse_expr();
+        let end = initializer.span.end.0;
+        StateDecl {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            name,
+            ty,
+            initializer,
+        }
+    }
+
+    /// Parse a lifecycle hook: `on mount { ... }`, `on update { ... }`, `on unmount { ... }`.
+    fn parse_hook_decl(&mut self) -> HookDecl {
+        debug_assert!(self.at_name("on"));
+        let start = self.current_span().start.0;
+        self.bump(); // consume `on`
+        let kind = if self.at_name("mount") {
+            self.bump();
+            HookKind::Mount
+        } else if self.at_name("update") {
+            self.bump();
+            HookKind::Update
+        } else if self.at_name("unmount") {
+            self.bump();
+            HookKind::Unmount
+        } else {
+            self.error_here("E0002", "expected `mount`, `update`, or `unmount` after `on`");
+            self.recovered = true;
+            HookKind::Mount
+        };
+        let body = self.parse_block();
+        let end = body.span.end.0;
+        HookDecl {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            kind,
+            body,
+        }
+    }
+
+    /// Parse the `view` member: `view { ... }`.
+    fn parse_view_member(&mut self) -> ViewBlock {
+        if !self.at_name("view") {
+            self.error_here("E0002", "component body must end with a `view` block");
+            self.recovered = true;
+            // Return an empty view block as recovery.
+            let span = self.current_span();
+            return ViewBlock {
+                id: self.id(),
+                span,
+                entries: Vec::new(),
+            };
+        }
+        self.bump(); // consume `view`
+        self.parse_view_block()
+    }
+
+    /// Parse a view block: `{ entries... }`.
+    fn parse_view_block(&mut self) -> ViewBlock {
+        let open = self.expect(TokenKind::LBrace, "expected `{` to open view block");
+        let start = open.span.start.0;
+        self.skip_separators();
+        let mut entries = Vec::new();
+        while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            entries.push(self.parse_view_entry());
+            self.skip_separators();
+        }
+        let close = self.expect(TokenKind::RBrace, "expected `}` to close view block");
+        let end = close.span.end.0;
+        ViewBlock {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            entries,
+        }
+    }
+
+    /// Parse one entry in a view block: a let statement or a view node.
+    fn parse_view_entry(&mut self) -> ViewEntry {
+        if self.at(TokenKind::Let) {
+            ViewEntry::Let(self.parse_let_statement())
+        } else {
+            ViewEntry::Node(self.parse_view_node())
+        }
+    }
+
+    /// Parse a view node: element, if, for, match, or embed.
+    fn parse_view_node(&mut self) -> ViewNode {
+        if self.at(TokenKind::If) {
+            ViewNode::If(self.parse_view_if())
+        } else if self.at(TokenKind::For) {
+            ViewNode::For(self.parse_view_for())
+        } else if self.at(TokenKind::Match) {
+            ViewNode::Match(self.parse_view_match())
+        } else if self.at(TokenKind::LBrace) {
+            ViewNode::Embed(self.parse_view_embed())
+        } else if self.at(TokenKind::Identifier) || self.at(TokenKind::ColonColon) {
+            ViewNode::Element(self.parse_element())
+        } else {
+            self.error_here("E0002", "expected a view element, `if`, `for`, `match`, or `{ expr }`");
+            self.recovered = true;
+            self.bump();
+            ViewNode::Error
+        }
+    }
+
+    /// Parse an element: `Path(args) { children }` or `Path { children }` or `Path(args)`.
+    fn parse_element(&mut self) -> Element {
+        let start = self.current_span().start.0;
+        let path = self.parse_path_or_error("expected element name");
+        let mut properties = Vec::new();
+        let mut children = None;
+
+        if self.at(TokenKind::LParen) {
+            // Element with properties: `Name(prop_args)`.
+            self.bump(); // consume `(`
+            self.skip_newlines();
+            while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+                properties.push(self.parse_prop_arg());
+                if self.take_if(TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+            }
+            self.expect(TokenKind::RParen, "expected `)` after element properties");
+        }
+
+        // Optional children block: `{ ... }` on the same line.
+        // Per disambiguation rule 2: `{` on the same logical line is children;
+        // for Compact, we accept `{` regardless of line position here.
+        if self.at(TokenKind::LBrace) {
+            children = Some(self.parse_view_block());
+        }
+
+        let end = if let Some(ref ch) = children {
+            ch.span.end.0
+        } else if !properties.is_empty() {
+            self.previous_end(start)
+        } else {
+            path.span.end.0
+        };
+
+        Element {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            path,
+            properties,
+            children,
+        }
+    }
+
+    /// Parse a property argument: `name: expr` or `name` (shorthand).
+    fn parse_prop_arg(&mut self) -> PropArg {
+        let start = self.current_span().start.0;
+        let name = self.parse_name("expected property name");
+        let (value, shorthand) = if self.take_if(TokenKind::Colon).is_some() {
+            (self.parse_expr(), false)
+        } else {
+            // Shorthand: `name` ≡ `name: name`.
+            let expr = Expr {
+                id: self.id(),
+                span: Span::new(self.file, start, self.previous_end(start)),
+                kind: ExprKind::Path(Path {
+                    span: Span::new(self.file, start, self.previous_end(start)),
+                    absolute: false,
+                    segments: vec![name.clone()],
+                    generic_args: Vec::new(),
+                    turbofish: false,
+                }),
+            };
+            (expr, true)
+        };
+        let end = value.span.end.0;
+        PropArg {
+            span: Span::new(self.file, start, end),
+            name,
+            value,
+            shorthand,
+        }
+    }
+
+    /// Parse `if cond { ... } else { ... }` in view position.
+    fn parse_view_if(&mut self) -> ViewIf {
+        let start = self.current_span().start.0;
+        self.expect(TokenKind::If, "expected `if`");
+        let condition = self.parse_expr_before_block();
+        let then_block = self.parse_view_block();
+        let else_branch = if self.at(TokenKind::Else) {
+            self.bump(); // consume `else`
+            if self.at(TokenKind::LBrace) {
+                Some(ViewElseBranch::Block(self.parse_view_block()))
+            } else if self.at(TokenKind::If) {
+                Some(ViewElseBranch::If(Box::new(self.parse_view_if())))
+            } else {
+                self.error_here("E0002", "expected `{` or `if` after `else`");
+                self.recovered = true;
+                None
+            }
+        } else {
+            None
+        };
+        let end = match &else_branch {
+            Some(ViewElseBranch::Block(vb)) => vb.span.end.0,
+            Some(ViewElseBranch::If(vi)) => vi.span.end.0,
+            None => then_block.span.end.0,
+        };
+        ViewIf {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            condition,
+            then_block,
+            else_branch,
+        }
+    }
+
+    /// Parse `for pat in expr [key expr] { ... }` in view position.
+    fn parse_view_for(&mut self) -> ViewFor {
+        let start = self.current_span().start.0;
+        self.expect(TokenKind::For, "expected `for`");
+        let pattern = self.parse_pattern();
+        self.expect(TokenKind::In, "expected `in` in for expression");
+        let iterator = self.parse_expr_before_block();
+        let key = if self.at_name("key") {
+            self.bump(); // consume contextual `key`
+            Some(self.parse_expr_before_block())
+        } else {
+            None
+        };
+        let body = self.parse_view_block();
+        let end = body.span.end.0;
+        ViewFor {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            pattern,
+            iterator,
+            key,
+            body,
+        }
+    }
+
+    /// Parse `match expr { arms... }` in view position.
+    fn parse_view_match(&mut self) -> ViewMatch {
+        let start = self.current_span().start.0;
+        self.expect(TokenKind::Match, "expected `match`");
+        let scrutinee = self.parse_expr_before_block();
+        self.expect(TokenKind::LBrace, "expected `{` after match expression");
+        self.skip_separators();
+        let mut arms = Vec::new();
+        while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            arms.push(self.parse_view_match_arm());
+            self.take_if(TokenKind::Comma);
+            self.skip_separators();
+        }
+        let close = self.expect(TokenKind::RBrace, "expected `}` to close match");
+        let end = close.span.end.0;
+        ViewMatch {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            scrutinee,
+            arms,
+        }
+    }
+
+    /// Parse one arm of a view match: `pattern [if guard] => body`.
+    fn parse_view_match_arm(&mut self) -> ViewMatchArm {
+        let start = self.current_span().start.0;
+        let pattern = self.parse_pattern();
+        let guard = if self.at(TokenKind::If) {
+            self.bump();
+            Some(self.parse_expr_before_block())
+        } else {
+            None
+        };
+        self.expect(TokenKind::FatArrow, "expected `=>` in match arm");
+        let body = if self.at(TokenKind::LBrace) {
+            ViewArmBody::Block(self.parse_view_block())
+        } else {
+            ViewArmBody::Node(self.parse_view_node())
+        };
+        let end = match &body {
+            ViewArmBody::Block(vb) => vb.span.end.0,
+            ViewArmBody::Node(node) => match node {
+                ViewNode::Element(e) => e.span.end.0,
+                ViewNode::If(vi) => vi.span.end.0,
+                ViewNode::For(vf) => vf.span.end.0,
+                ViewNode::Match(vm) => vm.span.end.0,
+                ViewNode::Embed(ve) => ve.span.end.0,
+                ViewNode::Error => self.previous_end(start),
+            },
+        };
+        ViewMatchArm {
+            span: Span::new(self.file, start, end),
+            pattern,
+            guard,
+            body,
+        }
+    }
+
+    /// Parse `{ expr }` embed in a view block.
+    fn parse_view_embed(&mut self) -> ViewEmbed {
+        let open = self.expect(TokenKind::LBrace, "expected `{` for view embed");
+        let start = open.span.start.0;
+        let expr = self.parse_expr();
+        let close = self.expect(TokenKind::RBrace, "expected `}` to close view embed");
+        let end = close.span.end.0;
+        ViewEmbed {
+            id: self.id(),
+            span: Span::new(self.file, start, end),
+            expr,
+        }
     }
 
     fn parse_generic_params(&mut self) -> Vec<GenericParam> {
@@ -1794,7 +2231,7 @@ impl Parser {
         self.expect(TokenKind::Pipe, "expected `|` to start closure");
         let mut params = Vec::new();
         while !self.at(TokenKind::Pipe) && !self.at(TokenKind::Eof) {
-            let pattern = self.parse_pattern();
+            let pattern = self.parse_pattern_atom();
             let ty = if self.take_if(TokenKind::Colon).is_some() {
                 Some(self.parse_type_or_error("expected closure parameter type"))
             } else {
@@ -2466,5 +2903,517 @@ mod tests {
         };
         assert_eq!(&source[outer.span.range()], "Option<Vec<I32>>");
         assert_eq!(&source[inner.span.range()], "Vec<I32>");
+    }
+
+    // =================================================================
+    // UI component parser tests (Phase 09 — 9A.1.1)
+    // =================================================================
+
+    /// Simple component with state and view (exercises §10 V-11 Counter shape).
+    #[test]
+    fn ui_parse_simple_component_with_state() {
+        let source = r#"component Counter(start: I32) {
+    state count = start
+    view {
+        Text(text: count.get())
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        assert_eq!(comp.name, "Counter");
+        assert_eq!(comp.properties.len(), 1);
+        assert_eq!(comp.properties[0].name, "start");
+        assert_eq!(comp.properties[0].mode, PropMode::Borrow);
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        assert_eq!(body.members.len(), 1);
+        let ComponentMember::State(ref state) = body.members[0] else {
+            panic!("expected state member");
+        };
+        assert_eq!(state.name, "count");
+        assert!(state.ty.is_none());
+        assert_eq!(body.view.entries.len(), 1);
+    }
+
+    /// Component with borrow and take properties, hooks, and conditional view
+    /// (exercises §10 V-08 Status shape — Pro form).
+    #[test]
+    fn ui_parse_component_with_hooks_pro() {
+        let source = r#"component Status(borrow label: str) {
+    state load: I32 = 0;
+    on mount { load.set(1); }
+    on unmount { log("done"); }
+    view {
+        Text(text: label);
+        if load.get() == 0 {
+            Text(text: "idle");
+        } else {
+            Text(text: "loading");
+        };
+    }
+}"#;
+        let result = parsed(source, Surface::Pro);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        assert_eq!(comp.name, "Status");
+        assert_eq!(comp.properties.len(), 1);
+        assert_eq!(comp.properties[0].mode, PropMode::Borrow);
+        assert_eq!(comp.properties[0].name, "label");
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        // state + on mount + on unmount = 3 members
+        assert_eq!(body.members.len(), 3);
+        assert!(matches!(body.members[0], ComponentMember::State(_)));
+        assert!(matches!(body.members[1], ComponentMember::Hook(_)));
+        assert!(matches!(body.members[2], ComponentMember::Hook(_)));
+        // view has 2 entries: Text + if
+        assert_eq!(body.view.entries.len(), 2);
+    }
+
+    /// Component with element properties, children blocks, and for loop
+    /// (exercises §10 V-05 Accordion shape — keyed for in view).
+    #[test]
+    fn ui_parse_component_with_for_and_element_children() {
+        let source = r#"component Accordion(take items: Vec<String>) {
+    state open: Bool = false
+    view {
+        Column(gap: 4.0) {
+            for item in items.iter() key item {
+                Text(text: item)
+            }
+        }
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        assert_eq!(comp.name, "Accordion");
+        assert_eq!(comp.properties.len(), 1);
+        assert_eq!(comp.properties[0].mode, PropMode::Take);
+        assert_eq!(comp.properties[0].name, "items");
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        // View has one entry: Column element
+        assert_eq!(body.view.entries.len(), 1);
+        let ViewEntry::Node(ViewNode::Element(ref col)) = body.view.entries[0] else {
+            panic!("expected Column element");
+        };
+        assert_eq!(col.path.display_name(), "Column");
+        assert_eq!(col.properties.len(), 1);
+        assert_eq!(col.properties[0].name, "gap");
+        assert!(!col.properties[0].shorthand);
+        // Column has one child: for loop
+        assert!(col.children.is_some());
+        let children = col.children.as_ref().unwrap();
+        assert_eq!(children.entries.len(), 1);
+        let ViewEntry::Node(ViewNode::For(ref vf)) = children.entries[0] else {
+            panic!("expected for loop");
+        };
+        assert!(vf.key.is_some());
+        assert_eq!(vf.body.entries.len(), 1);
+    }
+
+    /// Component with match in view (exercises §10 V-03 TodoList shape).
+    #[test]
+    fn ui_parse_component_with_match_view() {
+        let source = r#"component Viewer(take value: String) {
+    state n: I32 = 0
+    view {
+        match n {
+            0 => Text(text: "zero"),
+            _ => Text(text: "other"),
+        }
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        assert_eq!(body.view.entries.len(), 1);
+        let ViewEntry::Node(ViewNode::Match(ref vm)) = body.view.entries[0] else {
+            panic!("expected match");
+        };
+        assert_eq!(vm.arms.len(), 2);
+    }
+
+    /// AST structure assertion: verify the exact structure of a parsed component.
+    /// Note: uses closure param `|e|` (no type annotation needed) since the fix.
+    #[test]
+    fn ui_ast_structure_assertion() {
+        let source = r#"component Toggle(label: borrow str) {
+    state open: Bool = false
+    view {
+        Button(label: label, on_click: move |e| open.set(!open.get()))
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        // Component name
+        assert_eq!(comp.name, "Toggle");
+        assert!(comp.generics.is_empty());
+        // Property: label: borrow str
+        assert_eq!(comp.properties.len(), 1);
+        assert_eq!(comp.properties[0].name, "label");
+        assert_eq!(comp.properties[0].mode, PropMode::Borrow);
+        // Body
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        // One member: state open: Bool = false
+        assert_eq!(body.members.len(), 1);
+        let ComponentMember::State(ref state) = body.members[0] else {
+            panic!("expected state");
+        };
+        assert_eq!(state.name, "open");
+        assert!(state.ty.is_some());
+        // View has one entry: Button element
+        assert_eq!(body.view.entries.len(), 1);
+        let ViewEntry::Node(ViewNode::Element(ref btn)) = body.view.entries[0] else {
+            panic!("expected Button element");
+        };
+        assert_eq!(btn.path.display_name(), "Button");
+        assert_eq!(btn.properties.len(), 2);
+        assert_eq!(btn.properties[0].name, "label");
+        assert!(!btn.properties[0].shorthand);
+        assert_eq!(btn.properties[1].name, "on_click");
+        assert!(!btn.properties[1].shorthand);
+        assert!(btn.children.is_none());
+    }
+
+    /// Source span assertion: verify exact byte-offset spans for a component.
+    #[test]
+    fn ui_source_span_assertion() {
+        let source = "component A(x: I32) {\n    state n = x\n    view {\n        Text(text: n)\n    }\n}";
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        // The component spans the entire source.
+        assert_eq!(comp.name, "A");
+        // The state declaration span.
+        let ComponentMember::State(ref state) = body.members[0] else {
+            panic!("expected state");
+        };
+        // State "state n = x" starts at byte 24 (after "component A(x: I32) {\n    ")
+        // and ends after "x" at byte 35.
+        assert_eq!(
+            &source[state.span.range()],
+            "state n = x",
+            "state span mismatch: got {:?}",
+            state.span
+        );
+        // The view block spans from the first `{` of view to the closing `}`.
+        let view_span_str = &source[body.view.span.range()];
+        assert!(
+            view_span_str.starts_with('{') && view_span_str.ends_with('}'),
+            "view block span should be brace-delimited, got: {view_span_str:?}"
+        );
+    }
+
+    /// View embed: `{ expr }` in a view block.
+    #[test]
+    fn ui_parse_view_embed() {
+        let source = r#"component A(take children: Vec<I32>) {
+    state n: I32 = 0
+    view {
+        Column {
+            { n.get() }
+        }
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        let ViewEntry::Node(ViewNode::Element(ref col)) = body.view.entries[0] else {
+            panic!("expected Column element");
+        };
+        let children = col.children.as_ref().unwrap();
+        assert_eq!(children.entries.len(), 1);
+        let ViewEntry::Node(ViewNode::Embed(_)) = children.entries[0] else {
+            panic!("expected embed");
+        };
+    }
+
+    /// If-else in view block.
+    #[test]
+    fn ui_parse_view_if_else() {
+        let source = r#"component A() {
+    state flag: Bool = true
+    view {
+        if flag.get() {
+            Text(text: "yes")
+        } else {
+            Text(text: "no")
+        }
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        let ViewEntry::Node(ViewNode::If(ref vi)) = body.view.entries[0] else {
+            panic!("expected if");
+        };
+        assert!(vi.else_branch.is_some());
+    }
+
+    // ---- Invalid examples (§11) — rejection tests ----
+
+    /// X-17: `mut` property mode is rejected with E1013.
+    #[test]
+    fn ui_reject_mut_property_mode() {
+        let source = r#"component A(mut n: I32) {
+    state x: I32 = 0
+    view {
+        Text(text: n)
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            result.diagnostics.has_errors(),
+            "expected error for mut property mode"
+        );
+        let diags = result.diagnostics.as_slice();
+        assert!(
+            diags.iter().any(|d| d.code == "E1013"),
+            "expected E1013 diagnostic, got: {:?}",
+            diags
+        );
+    }
+
+    /// X-21 (second case): component body without `view` is rejected with E0002.
+    #[test]
+    fn ui_reject_missing_view() {
+        let source = r#"component B() {
+    state n = 0
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            result.diagnostics.has_errors(),
+            "expected error for missing view"
+        );
+        let diags = result.diagnostics.as_slice();
+        assert!(
+            diags.iter().any(|d| d.code == "E0002"),
+            "expected E0002 diagnostic, got: {:?}",
+            diags
+        );
+    }
+
+    /// Component with a state declaration inside a view block (X-06 shape).
+    /// State in view context should be treated as an unknown view node and
+    /// rejected at the view-entry level. The view block still parses but
+    /// with a recovery error.
+    #[test]
+    fn ui_reject_state_in_view_block() {
+        let source = r#"component A(flag: Bool) {
+    state n: I32 = 0
+    view {
+        if flag {
+            state m = 0
+        }
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        // The parser should report an error because `state` is not a valid
+        // view entry (it's not let, if, for, match, embed, or element).
+        assert!(
+            result.diagnostics.has_errors(),
+            "expected error for state inside view block"
+        );
+    }
+
+    /// Component with let binding in view block (valid).
+    #[test]
+    fn ui_parse_let_in_view_block() {
+        let source = r#"component A() {
+    state n: I32 = 0
+    view {
+        let x = n.get()
+        Text(text: x)
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        let ComponentBody::Full(ref body) = comp.body else {
+            panic!("expected full body");
+        };
+        assert_eq!(body.view.entries.len(), 2);
+        assert!(matches!(body.view.entries[0], ViewEntry::Let(_)));
+        assert!(matches!(
+            body.view.entries[1],
+            ViewEntry::Node(ViewNode::Element(_))
+        ));
+    }
+
+    /// Component with generic parameters.
+    #[test]
+    fn ui_parse_generic_component() {
+        let source = r#"component Chooser<T: Clone>(options: borrow Vec<T>) {
+    state selected: Bool = false
+    view {
+        Text(text: "hi")
+    }
+}"#;
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+        let ItemKind::Component(comp) = &result.program.items[0].kind else {
+            panic!("expected component");
+        };
+        assert_eq!(comp.name, "Chooser");
+        assert_eq!(comp.generics.len(), 1);
+        assert_eq!(comp.generics[0].name, "T");
+    }
+
+    /// Existing tests still pass — component is a contextual keyword so
+    /// identifiers named "component" remain valid in non-item position.
+    #[test]
+    fn ui_component_keyword_is_contextual() {
+        // `component` as a variable name should still parse.
+        let source = "fn f() -> I32 { let component = 1\ncomponent }";
+        let result = parsed(source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "diagnostics: {:?}",
+            result.diagnostics.as_slice()
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod closure_bug_repro {
+    use super::*;
+    use nexa_ast::Surface;
+    use nexa_source::FileId;
+
+    #[test]
+    fn test_pipe_underscore_pipe_closure() {
+        let source = "fn f() -> I32 { let g = |_| 42\ng }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "Should parse |_| closure without errors. Got: {:?}",
+            result.diagnostics.as_slice()
+        );
+    }
+
+    #[test]
+    fn test_pipe_x_pipe_closure() {
+        let source = "fn f() -> I32 { let g = |x| x + 1\ng(5) }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(
+            !result.diagnostics.has_errors(),
+            "Should parse |x| closure without errors. Got: {:?}",
+            result.diagnostics.as_slice()
+        );
+    }
+
+    #[test]
+    fn test_zero_param_closure() {
+        let source = "fn f() -> I32 { let g = | | 42\ng() }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(!result.diagnostics.has_errors());
+    }
+
+    #[test]
+    fn test_multi_param_closure() {
+        let source = "fn f() -> I32 { let g = |x, y| x + y\ng(1, 2) }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(!result.diagnostics.has_errors());
+    }
+
+    #[test]
+    fn test_typed_closure() {
+        let source = "fn f() -> I32 { let g = |x: I32| x + 1\ng(5) }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(!result.diagnostics.has_errors());
+    }
+
+    #[test]
+    fn test_move_closure() {
+        let source = "fn f() -> I32 { let v = 1\nlet g = move | | v\ng() }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(!result.diagnostics.has_errors());
+    }
+
+    #[test]
+    fn test_closure_with_block() {
+        let source = "fn f() -> I32 { let g = |x| { let y = x + 1\ny * 2 }\ng(5) }";
+        let result = parse(FileId(0), source, Surface::Compact);
+        assert!(!result.diagnostics.has_errors());
     }
 }
