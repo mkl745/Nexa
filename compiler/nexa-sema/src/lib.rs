@@ -366,6 +366,7 @@ pub fn analyze_full_with_config(
     check::check_bodies(&mut analyzer);
 
     // UI component checking (9A.1.3): elements, state, hooks, handlers.
+    check::ui::check_components(&mut analyzer);
 
     let Analyzer {
         model,
