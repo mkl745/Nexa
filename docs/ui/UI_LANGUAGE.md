@@ -1244,7 +1244,7 @@ let mut __kids: Vec<ui::Node> = Vec::new()
 ui::Fragment(__ctx.child(σ_root, ui::Key::none()), __kids)
 ```
 
-**Ordinal gap (implementation limitation, not a validity rule).** §9.3.3 assigns `σ` to element occurrences, but does not define whether the synthetic root `Fragment` reserves an ordinal, shares the element ordinal sequence, or otherwise receives `σ_root`. Until that identity rule is specified, the Phase 09 Part 5 HIR lowerer reports `E0901` and omits the component function for a view that requires this implicit Fragment; it does not guess an ordinal. Such a component remains valid under parsing and semantic analysis. V-13 is the canonical example and its Compact/Pro lowering diagnostics are required to agree until this gap is resolved.
+**Root ordinals.** A view whose only element entry is the component root assigns that element `σ_root = 0` (as in the worked lowering in §9.3.8). When the view requires an implicit root `Fragment`, the Fragment's context frame also uses `σ_root = 0`; the synthetic Fragment does not consume an element-occurrence ordinal, so the first element in `__kids` has ordinal 0 in the Fragment context at depth 1. Subsequent element occurrences continue the pre-order, source-order sequence of §9.3.3. The full nested context path distinguishes equal numeric ordinals at different depths (e.g. the root/child path `(0, 0)`).
 
 #### 9.3.5 Handlers and optionals (rules H and O)
 
