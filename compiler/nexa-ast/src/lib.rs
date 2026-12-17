@@ -104,6 +104,8 @@ pub enum ItemKind {
     Use(UseDecl),
     /// Foreign ABI block.
     Extern(ExternBlock),
+    /// UI component declaration (Phase 09).
+    Component(ComponentDecl),
     /// Explicit parser recovery node.
     Error,
 }
@@ -833,6 +835,271 @@ impl fmt::Display for Path {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.display_name())
     }
+}
+
+// =====================================================================
+// UI component AST nodes (Phase 09)
+// =====================================================================
+
+/// UI component declaration.
+///
+/// `component Name<T: Bound>(props...) { state ...; view { ... } }`
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComponentDecl {
+    /// Component name.
+    pub name: String,
+    /// Generic parameters.
+    pub generics: Vec<GenericParam>,
+    /// Property parameters.
+    pub properties: Vec<PropParam>,
+    /// Where predicates.
+    pub where_clause: Vec<WherePredicate>,
+    /// Component body (members and view), or a short-form view expression.
+    pub body: ComponentBody,
+}
+
+/// Body of a component: full braced body or `= view_node` short form.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ComponentBody {
+    /// Full body with members and a trailing view.
+    Full(ComponentBodyFull),
+    /// Short-form `= view_node`.
+    Short(ViewNode),
+}
+
+/// Full component body with members and a trailing view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComponentBodyFull {
+    /// Span of the braced body.
+    pub span: Span,
+    /// Members before the view (state, let, hooks).
+    pub members: Vec<ComponentMember>,
+    /// The single required view member.
+    pub view: ViewBlock,
+}
+
+/// Property parameter in a component signature.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PropParam {
+    /// Parameter span.
+    pub span: Span,
+    /// Property mode (borrow or take; `mut` is rejected at parse time: E1013).
+    pub mode: PropMode,
+    /// Property name.
+    pub name: String,
+    /// Property type.
+    pub ty: Type,
+}
+
+/// Property mode for component parameters.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PropMode {
+    /// Shared borrow (default).
+    Borrow,
+    /// Ownership transfer.
+    Take,
+}
+
+/// A member of the component body (before the view).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ComponentMember {
+    /// State declaration.
+    State(StateDecl),
+    /// Let binding.
+    Let(Stmt),
+    /// Lifecycle hook.
+    Hook(HookDecl),
+}
+
+/// State declaration inside a component.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateDecl {
+    /// Node identity.
+    pub id: NodeId,
+    /// Declaration span.
+    pub span: Span,
+    /// State slot name.
+    pub name: String,
+    /// Optional explicit type annotation.
+    pub ty: Option<Type>,
+    /// Initializer expression.
+    pub initializer: Expr,
+}
+
+/// Lifecycle hook declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookDecl {
+    /// Node identity.
+    pub id: NodeId,
+    /// Hook span.
+    pub span: Span,
+    /// Which lifecycle event.
+    pub kind: HookKind,
+    /// Hook body.
+    pub body: Block,
+}
+
+/// Lifecycle hook kind.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HookKind {
+    /// Runs once when the component is first mounted.
+    Mount,
+    /// Runs after each re-render.
+    Update,
+    /// Runs when the component is unmounted.
+    Unmount,
+}
+
+/// View block: the body of a `view { ... }` member or element children.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewBlock {
+    /// Node identity.
+    pub id: NodeId,
+    /// Span covering the braces.
+    pub span: Span,
+    /// View entries in source order.
+    pub entries: Vec<ViewEntry>,
+}
+
+/// A single entry inside a view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewEntry {
+    /// Let binding inside a view.
+    Let(Stmt),
+    /// A view node (element, conditional, loop, match, or embed).
+    Node(ViewNode),
+}
+
+/// A node that can appear inside a view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewNode {
+    /// Element instantiation: `Name(props) { children }`.
+    Element(Element),
+    /// Conditional rendering: `if cond { ... } else { ... }`.
+    If(ViewIf),
+    /// Iteration: `for pat in expr [key expr] { ... }`.
+    For(ViewFor),
+    /// Pattern matching: `match expr { ... }`.
+    Match(ViewMatch),
+    /// Expression embed: `{ expr }`.
+    Embed(ViewEmbed),
+    /// Explicit parser recovery node.
+    Error,
+}
+
+/// An element instantiation in a view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Element {
+    /// Node identity.
+    pub id: NodeId,
+    /// Element span (from path start to closing `}` or last `)`).
+    pub span: Span,
+    /// Element path (component name).
+    pub path: Path,
+    /// Named property arguments.
+    pub properties: Vec<PropArg>,
+    /// Optional children view block.
+    pub children: Option<ViewBlock>,
+}
+
+/// A named property argument at an element site.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PropArg {
+    /// Argument span.
+    pub span: Span,
+    /// Property name.
+    pub name: String,
+    /// Property value expression.
+    pub value: Expr,
+    /// Whether the source used the shorthand form (`name` ≡ `name: name`).
+    pub shorthand: bool,
+}
+
+/// Conditional rendering in a view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewIf {
+    /// Node identity.
+    pub id: NodeId,
+    /// Span from `if` to the end of the else branch (if any).
+    pub span: Span,
+    /// Condition expression.
+    pub condition: Expr,
+    /// Then branch.
+    pub then_block: ViewBlock,
+    /// Optional else branch.
+    pub else_branch: Option<ViewElseBranch>,
+}
+
+/// Else branch in a view if.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewElseBranch {
+    /// `else { ... }`
+    Block(ViewBlock),
+    /// `else if ... { ... }`
+    If(Box<ViewIf>),
+}
+
+/// View for-loop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewFor {
+    /// Node identity.
+    pub id: NodeId,
+    /// Span.
+    pub span: Span,
+    /// Iteration pattern.
+    pub pattern: Pattern,
+    /// Iterator expression.
+    pub iterator: Expr,
+    /// Optional key expression.
+    pub key: Option<Expr>,
+    /// Body.
+    pub body: ViewBlock,
+}
+
+/// View match expression.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewMatch {
+    /// Node identity.
+    pub id: NodeId,
+    /// Span.
+    pub span: Span,
+    /// Scrutinee expression.
+    pub scrutinee: Expr,
+    /// Match arms.
+    pub arms: Vec<ViewMatchArm>,
+}
+
+/// One arm of a view match.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewMatchArm {
+    /// Arm span.
+    pub span: Span,
+    /// Pattern.
+    pub pattern: Pattern,
+    /// Optional guard.
+    pub guard: Option<Expr>,
+    /// Body (a view block or a single view node).
+    pub body: ViewArmBody,
+}
+
+/// Body of a view match arm.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewArmBody {
+    /// Braced view block.
+    Block(ViewBlock),
+    /// Single view node.
+    Node(ViewNode),
+}
+
+/// Expression embedded in a view block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewEmbed {
+    /// Node identity.
+    pub id: NodeId,
+    /// Span (including braces).
+    pub span: Span,
+    /// The embedded expression.
+    pub expr: Expr,
 }
 
 #[cfg(test)]

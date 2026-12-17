@@ -80,6 +80,7 @@ impl Formatter {
             ItemKind::Module(module) => self.module(module),
             ItemKind::Use(use_decl) => self.use_decl(use_decl),
             ItemKind::Extern(extern_block) => self.extern_block(extern_block),
+            ItemKind::Component(component) => self.component_decl(component),
             ItemKind::Error => self.output.push_str("/* recovered item */"),
         }
     }
@@ -390,6 +391,70 @@ impl Formatter {
             self.line_start();
         }
         self.output.push('}');
+    }
+
+    fn component_decl(&mut self, component: &ComponentDecl) {
+        self.output.push_str("component ");
+        self.output.push_str(&component.name);
+        if !component.generics.is_empty() {
+            self.generics(&component.generics);
+        }
+        self.output.push('(');
+        for (index, prop) in component.properties.iter().enumerate() {
+            if index != 0 {
+                self.output.push_str(", ");
+            }
+            match prop.mode {
+                PropMode::Borrow => self.output.push_str("borrow "),
+                PropMode::Take => self.output.push_str("take "),
+            }
+            self.output.push_str(&prop.name);
+            self.output.push_str(": ");
+            self.ty(&prop.ty);
+        }
+        self.output.push(')');
+        if !component.where_clause.is_empty() {
+            self.output.push(' ');
+            self.where_clause(&component.where_clause);
+        }
+        match &component.body {
+            ComponentBody::Full(body) => {
+                self.output.push_str(" { ");
+                for member in &body.members {
+                    match member {
+                        ComponentMember::State(state) => {
+                            self.output.push_str("state ");
+                            self.output.push_str(&state.name);
+                            if let Some(ref ty) = state.ty {
+                                self.output.push_str(": ");
+                                self.ty(ty);
+                            }
+                            self.output.push_str(" = ");
+                            self.expr(&state.initializer, 0);
+                            self.output.push_str("; ");
+                        }
+                        ComponentMember::Let(_) => {
+                            self.output.push_str("/* let */ ");
+                        }
+                        ComponentMember::Hook(hook) => {
+                            self.output.push_str("on ");
+                            let kw = match hook.kind {
+                                HookKind::Mount => "mount",
+                                HookKind::Update => "update",
+                                HookKind::Unmount => "unmount",
+                            };
+                            self.output.push_str(kw);
+                            self.output.push_str(" { /* ... */ } ");
+                        }
+                    }
+                }
+                self.output.push_str("view { /* ... */ }");
+                self.output.push_str(" }");
+            }
+            ComponentBody::Short(_node) => {
+                self.output.push_str(" = /* view node */");
+            }
+        }
     }
 
     fn field(&mut self, field: &Field) {
