@@ -89,7 +89,18 @@ jobs:
       - name: NIDL contract check
         run: ./target/debug/nexa nidl check examples/interop/mathkit/mathkit.nidl
       - name: Interop matrix (generation, C, Nexa->C, C->Nexa, Python, Node)
-        run: ./examples/interop/mathkit/run.sh --check
+        # The full log lives behind a storage host that some clients cannot
+        # read, so on failure the tail is re-emitted as a single check
+        # annotation: that is enough to see which leg broke and why.
+        run: |
+          set +e
+          ./examples/interop/mathkit/run.sh --check 2>&1 | tee /tmp/interop.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 60 /tmp/interop.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=interop matrix failed::$msg"
+            exit "$rc"
+          fi
       - name: Nexa exports to a plain C caller
         run: ./examples/interop/c_caller/run.sh
 
