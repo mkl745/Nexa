@@ -343,7 +343,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
         }
 
+        // The body (including nested view `if`/`match`/embeds) is node
+        // construction: `break`/`continue` inside it are rejected (E1016).
+        self.view_for_depth += 1;
         self.check_view_block(&view_for.body);
+        self.view_for_depth -= 1;
 
         self.scope = saved_scope;
         if unkeyed {

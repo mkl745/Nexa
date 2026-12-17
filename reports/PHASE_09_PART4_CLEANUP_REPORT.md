@@ -64,7 +64,7 @@ of this session (each item's section lands in that item's commit).
   it already follows V-13.
 - **Tests affected:** no (suite remained 567/0 with no test changes;
   V-13 was already clean under the implementation).
-- **Commit hash:** `0ef4bfd` (amended to include this report section).
+- **Commit hash:** `5885e83` (amended to include this report section).
 
 ## 5. Item 2 — X-20 (break/continue in view for)
 
@@ -120,8 +120,8 @@ PENDING
 
 | Hash | Message | Files |
 |---|---|---|
-| `0ef4bfd` | docs(ui): correct hook capture rule — exempt from handler view-capture checks (V-13) | `docs/ui/UI_LANGUAGE.md` + this report |
-| (item 2) | feat(sema): reject break/continue in view for (X-20) | `check.rs`, `check/ui.rs`, `tests/ui_semantic.rs`, this report |
+| `5885e83` | docs(ui): correct hook capture rule — exempt from handler view-capture checks (V-13) | `docs/ui/UI_LANGUAGE.md` + this report |
+| (this commit) | feat(sema): reject break/continue in view for (X-20) | `check.rs`, `check/ui.rs`, `tests/ui_semantic.rs`, this report |
 | (pending) | … | … |
 
 ## 10. What Was NOT Done

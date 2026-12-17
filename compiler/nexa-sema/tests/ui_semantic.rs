@@ -748,6 +748,52 @@ component A() { state n = 0; view { helper() } }
 }
 
 #[test]
+fn x20_break_continue_in_view_for() {
+    // X-20: `break`/`continue` inside a view `for` body are rejected
+    // (E1016), including inside a nested view `if` — the body is node
+    // construction, not a statement loop (§9.4/§9.6).
+    //
+    // The §11 fixture's direct spelling (`if *x > 3 { break }`) cannot
+    // parse under the current view grammar (`view_entry = let_stmt |
+    // view_node` has no break/continue alternative — parser frozen in
+    // this session; recorded as BLOCKED with a proposed fix in
+    // reports/PHASE_09_PART4_CLEANUP_REPORT.md). The embed spelling
+    // `{ break }` is the parseable form of the same construct.
+    assert_codes(
+        r#"
+use std::collections::Vec;
+component A(take xs: Vec<I32>) {
+    state n = 0
+    view { Column { for x in xs.iter() { { break } Text(text: "t") } } }
+}
+"#,
+        &["E1016"],
+    );
+    // §11's structure: `break` inside a view `if` inside the view `for`.
+    assert_codes(
+        r#"
+use std::collections::Vec;
+component A(take xs: Vec<I32>) {
+    state n = 0
+    view { Column { for x in xs.iter() { if *x > 3 { { break } } Text(text: "t") } } }
+}
+"#,
+        &["E1016"],
+    );
+    // `continue` follows the same rule.
+    assert_codes(
+        r#"
+use std::collections::Vec;
+component A(take xs: Vec<I32>) {
+    state n = 0
+    view { Column { for x in xs.iter() { { continue } Text(text: "t") } } }
+}
+"#,
+        &["E1016"],
+    );
+}
+
+#[test]
 fn x22_view_type_stored_in_state() {
     assert_codes(
         r#"

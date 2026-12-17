@@ -109,6 +109,10 @@ pub(crate) struct FnChecker<'a, 'b> {
     pub(crate) current_component: Option<(Span, String)>,
     /// Nesting depth of unkeyed `for` loops in the current view (`W1001`).
     pub(crate) unkeyed_for_depth: u32,
+    /// Nesting depth of view `for` bodies (`E1016`: `break`/`continue`
+    /// are rejected inside them — the body is node construction, not a
+    /// statement loop).
+    pub(crate) view_for_depth: u32,
 }
 
 /// Checks every collected function body in deterministic order.
@@ -266,6 +270,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             component_context: is_component,
             current_component: None,
             unkeyed_for_depth: 0,
+            view_for_depth: 0,
             unsafe_depth: 0,
             stmt: 0,
             loop_depth: 0,
@@ -1414,14 +1419,51 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 never
             }
             ExprKind::Break(inner) => {
-                self.check_break(expr, inner.as_deref());
+                if self.view_for_depth > 0 {
+                    // X-20: a view `for` body is lowered to node
+                    // construction, not a statement loop — user control
+                    // flow inside it is rejected (E1016).
+                    self.emit(
+                        codes::E1016,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "`break` is not allowed inside a view `for`",
+                        vec![],
+                        vec![
+                            "the body is lowered to node construction, not a statement loop"
+                                .to_string(),
+                            "use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body"
+                                .to_string(),
+                        ],
+                    );
+                    if let Some(value) = inner {
+                        self.check_expr(value, None);
+                    }
+                } else {
+                    self.check_break(expr, inner.as_deref());
+                }
                 let never = self.analyzer.model.types.intern(Ty::Never);
                 self.record_expr(expr, never);
                 self.diverged = true;
                 never
             }
             ExprKind::Continue => {
-                if self.loop_depth == 0 {
+                if self.view_for_depth > 0 {
+                    // X-20 (see `Break` above).
+                    self.emit(
+                        codes::E1016,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "`continue` is not allowed inside a view `for`",
+                        vec![],
+                        vec![
+                            "the body is lowered to node construction, not a statement loop"
+                                .to_string(),
+                            "use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body"
+                                .to_string(),
+                        ],
+                    );
+                } else if self.loop_depth == 0 {
                     self.emit(
                         codes::E0216,
                         nexa_diag::Stage::Type,
