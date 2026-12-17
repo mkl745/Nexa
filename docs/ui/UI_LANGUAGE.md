@@ -25,9 +25,9 @@
 | 6 | State, binding, reactivity | **PARTIAL** | observable semantics decided; memoised derivations OPEN (OQ-UI-3); error boundaries OPEN (OQ-UI-6) |
 | 7 | Event handling | **PARTIAL** | synchronous handlers decided; async handlers OPEN (OQ-UI-7); event set Provisional (9C/9E) |
 | 8 | Lifecycle | **PARTIAL** | timing/ordering decided; cleanup API Provisional (9B); update payload OPEN (OQ-UI-12); cleanup closure OPEN (OQ-UI-13) |
-| 9 | Compilation to the shared semantic model | **PARTIAL** | components-are-functions decided; AST, checks, desugaring and convergence decided; diagnostic block (OQ-UI-10), callable generalisation (OQ-UI-15), closure erasure in Backend 0 (OQ-UI-16) OPEN |
+| 9 | Compilation to the shared semantic model | **PARTIAL** | components-are-functions decided; AST, checks, desugaring, diagnostic block (E1010–E1018) and convergence decided; callable generalisation (OQ-UI-15), closure erasure in Backend 0 (OQ-UI-16) OPEN |
 | 10 | Valid examples | **COMPLETE** | 13 components (6 Compact, 4 Pro, 3 side-by-side pairs) |
-| 11 | Invalid examples | **COMPLETE** | 27 cases, 14 in the mandated categories |
+| 11 | Invalid examples | **COMPLETE** | 27 cases, 14 in the mandated categories; UI diagnostic family allocated (§11.3) |
 | 12 | Open questions | **COMPLETE** | 17 items, each with resolver |
 
 ---
@@ -191,7 +191,7 @@ Disambiguation rules (normative):
 
 ### 2.4 Children (Decided)
 
-A component accepts children iff its property list contains a property spelled exactly `take children: Vec<ui::Node>` (any import alias of `ui::Node` is accepted; the mode MUST be `take` because the vector is moved into the component — E1021 for any other type or mode). At an element site a trailing `view_block` supplies that property; if the property is declared and no block is given, an empty vector is passed; if a block is given to a component that does not declare `children`, the element is rejected (E1020). Inside the body `children` is an ordinary `Vec<ui::Node>` value: it is spliced into the view with `{ children }` (§4.3), may be inspected (`children.len()`), and, being a `take` value, may be used by value only once.
+A component accepts children iff its property list contains a property spelled exactly `take children: Vec<ui::Node>` (any import alias of `ui::Node` is accepted; the mode MUST be `take` because the vector is moved into the component — E1013 *invalid property declaration* for any other type or mode). At an element site a trailing `view_block` supplies that property; if the property is declared and no block is given, an empty vector is passed; if a block is given to a component that does not declare `children`, the element is rejected (E1011 *unknown property* — the block is an undeclared `children` property). Inside the body `children` is an ordinary `Vec<ui::Node>` value: it is spliced into the view with `{ children }` (§4.3), may be inspected (`children.len()`), and, being a `take` value, may be used by value only once.
 
 ### 2.5 State (Decided; storage model Provisional — 9B)
 
@@ -213,7 +213,7 @@ Button(label: "+", on_click: increment)
 
 The named spelling relies on Compact's inferred `let`; in Pro every `let` carries an explicit type and closure types are anonymous, so a *capturing* named handler has no Pro spelling today (OQ-UI-17) — Pro examples inline their handlers, and a non-capturing named handler can be typed `fn(ClickEvent) -> ()`.
 
-Rules: a handler closure MUST be repeatably callable (shared or mutable captures; a closure that *consumes* a capture is one-shot and rejected — E1035); it MUST capture by `move` if it captures anything that would otherwise be borrowed (Core ADR-0004 rule 6; violation is the existing E0412); it runs after the render that created it has completed, on the UI thread (§7.5). `State<T>` handles are `Copy`, so capturing them by `move` leaves the outer binding usable. Closure parameter types may be omitted in Compact only where an expected handler type supplies them (the property position does; a bare `let` does not).
+Rules: a handler closure MUST be repeatably callable (shared or mutable captures; a closure that *consumes* a capture is one-shot and rejected — E1017); it MUST capture by `move` if it captures anything that would otherwise be borrowed (Core ADR-0004 rule 6; violation is the existing E0412); it runs after the render that created it has completed, on the UI thread (§7.5). `State<T>` handles are `Copy`, so capturing them by `move` leaves the outer binding usable. Closure parameter types may be omitted in Compact only where an expected handler type supplies them (the property position does; a bare `let` does not).
 
 ### 2.7 Binding expressions (Decided)
 
@@ -225,7 +225,7 @@ There is **no binding mini-language**. A property value is any Core `expr`, eval
 
 ### 2.8 Lifecycle hooks (Decided)
 
-`on mount block`, `on update block`, `on unmount block` — at most one of each per component (E1032). The block is an ordinary Core `block` of type `()`, lowered to a `move` closure stored on the instance (§8). Hooks capture by `move`; a `borrow` property therefore cannot be used inside a hook without first copying it into an owned value (ordinary E0412). Timing and ordering are in §8.
+`on mount block`, `on update block`, `on unmount block` — at most one of each per component (E1016 *invalid component member*). The block is an ordinary Core `block` of type `()`, lowered to a `move` closure stored on the instance (§8). Hooks capture by `move`; a `borrow` property therefore cannot be used inside a hook without first copying it into an owned value (ordinary E0412). Timing and ordering are in §8.
 
 ### 2.9 View block and elements (Decided)
 
@@ -519,7 +519,7 @@ pub component Card(borrow title: str, take children: Vec<ui::Node>) {
 
 ### 4.1 Using a component inside another (Decided)
 
-A component is used by writing an **element** in a view block: `Path(props) { children }`. `Path` is resolved by ordinary name resolution (module scope, `use` imports, visibility) and MUST resolve to a component item — either a user component or a built-in primitive (§4.7). A path that resolves to a plain function, struct, enum or anything else is rejected (E1022 "expected a component"). Because components are function symbols, `use widgets::Card;`, `widgets::Card(…)`, `pub component`, `#[cfg(…)]` and module privacy (E0112) all work without new rules.
+A component is used by writing an **element** in a view block: `Path(props) { children }`. `Path` is resolved by ordinary name resolution (module scope, `use` imports, visibility) and MUST resolve to a component item — either a user component or a built-in primitive (§4.7). A path that resolves to a plain function, struct, enum or anything else is rejected (E1014 "expected a component"). Because components are function symbols, `use widgets::Card;`, `widgets::Card(…)`, `pub component`, `#[cfg(…)]` and module privacy (E0112) all work without new rules.
 
 An element is evaluated **eagerly** during the render of the enclosing component: the callee's render function runs to completion and returns its `ui::Node`, which becomes a child of the enclosing node (§9.4). There is no lazy/deferred component construction in UI-2027.
 
@@ -659,7 +659,7 @@ for pat in iterable key key_expr { nodes… }
 
 - `iterable` is any expression accepted by Core `for` (`Iterator`, or a value with `into_iter()` per `STANDARD_LIBRARY_SPEC.md`); `pat` is a Core pattern. The loop runs to completion during the render; the entries of each iteration are appended in iteration order.
 - `key_expr` is evaluated once per iteration, after `pat` is bound and before the body; its value (converted through `From<K> for ui::Key`, §4.6) identifies the iteration's instances. Omitting `key` uses the iteration index (§4.6, W1001).
-- `break` and `continue` are **not** allowed inside a view `for` body (E1031), because the body is lowered into node construction, not into a statement loop with user control flow. Use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body.
+- `break` and `continue` are **not** allowed inside a view `for` body (E1016), because the body is lowered into node construction, not into a statement loop with user control flow. Use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body.
 - Nested loops are permitted; keys compose per nesting level (§4.6). A `for` directly inside another `for` without any intervening element keeps both keys.
 - A keyed loop MUST NOT yield two equal keys in one render (panic, §4.6).
 
@@ -758,7 +758,7 @@ A component **instance** owns a fixed set of **state slots**, one per `state` me
 - `with`/`update` closures run synchronously and MUST NOT call `set`/`update`/`replace` on the **same** handle (re-entrancy): the implementation MUST panic. Calls on other handles are permitted.
 - Writes take effect **immediately** for subsequent reads (a handler that calls `n.set(1)` then `n.get()` reads `1`); only the re-render is deferred to the next frame. This is the "explicit mutation closures, updates batch to next frame" model of UI_ARCHITECTURE: the *batching* applies to tree updates, not to values.
 - A write **always** marks the instance dirty; there is no equality short-cut (it would require `T: Eq`). 9B MAY add `set_if_changed` with an `Eq` bound as a library extension.
-- `T` has no bounds except those implied by the methods used: `get` needs `Copy`, `get_clone` needs `Clone`, `with`/`set`/`update`/`replace` need nothing. `T` MUST be `'static` in the Core sense: views (`borrow str`, `borrow Vec<_>`) cannot be stored in state (E0201 against the `Sized`, owned requirement — in Core terms a reference type is not allowed as the `T` of `State<T>`; the checker rejects a `Ty::Reference` argument with E1041).
+- `T` has no bounds except those implied by the methods used: `get` needs `Copy`, `get_clone` needs `Clone`, `with`/`set`/`update`/`replace` need nothing. `T` MUST be `'static` in the Core sense: views (`borrow str`, `borrow Vec<_>`) cannot be stored in state (E0201 against the `Sized`, owned requirement — in Core terms a reference type is not allowed as the `T` of `State<T>`; the checker rejects a `Ty::Reference` argument with E1018).
 
 ### 6.3 Declaring and initialising state (Decided)
 
@@ -875,7 +875,7 @@ Events are plain structs: owned, `Clone`, `Send`-neutral (they contain no handle
 
 - `Handler<E>` is an owned, `Clone`, non-`Copy`, `!Send` value wrapping a repeatably callable closure `|E| -> ()`. It is the **only** place in UI-2027 where a capturing closure crosses a function boundary; Core-2027 forbids passing capturing closures to user functions (ADR-0004 v2 "no `Fn` trait bounds"), so `Handler::new` is a **compiler-known constructor** (registered like other builtin associated functions in `nexa-sema::builtins`) that accepts a `Ty::Closure` or `Ty::Function` of the right shape and erases it. The erased representation (a heap cell with a refcount, a monomorphized vtable, or a closure-specific adapter struct) is 9A/9B's decision and is not observable.
 - Captures: the closure is created in a render, stored in a node, and invoked after the render returns. Hence every capture that is not `Copy` MUST be owned (`move`) and views cannot be captured (Core E0412). `State<T>` handles, `Handler<E>` clones, and owned data cloned in the render are the normal captures.
-- The closure MUST be callable any number of times: a capture consumed inside the body (`move |_| sink.send(owned_value)` where `owned_value: String` is moved) makes it one-shot, which is rejected with **E1035** ("event handler consumes its capture; it must be callable repeatedly"). The ownership checker already distinguishes by-value use of a captured binding from borrowed use when computing closure capture modes (LOWERING §"closure captures Borrow/Mut/Move"); 9A reuses that analysis.
+- The closure MUST be callable any number of times: a capture consumed inside the body (`move |_| sink.send(owned_value)` where `owned_value: String` is moved) makes it one-shot, which is rejected with **E1017** ("event handler consumes its capture; it must be callable repeatedly"). The ownership checker already distinguishes by-value use of a captured binding from borrowed use when computing closure capture modes (LOWERING §"closure captures Borrow/Mut/Move"); 9A reuses that analysis.
 - Handler return type is always `()`. A closure returning another type is E0201 (expected `()`). Returning a "handled / propagate" flag is not supported because no bubbling exists (§7.5).
 
 ### 7.4 Async handlers (Planned — OPEN for 9A/9B; OQ-UI-7)
@@ -1040,7 +1040,7 @@ This section is normative for Phase 9A. It fixes *where* UI constructs exist in 
 
 - Name resolution, `use`, visibility, generics, bounds, monomorphization, recursion, `#[cfg]`, documentation and the module system work on components with **no new rules** (§4.4).
 - HIR, MIR, `verify`, and all backends receive a function with one extra leading parameter. `dump_fn_canonical` prints it like any other parameter.
-- Two restrictions make the function nature internal: a component path is legal **only** as an element head or as the argument of the root-mount builtin (§9.3.9); using it as a call target or as a value is **E1023** ("components are instantiated in view blocks, not called"). Conversely, an element head MUST resolve to a component (E1022).
+- Two restrictions make the function nature internal: a component path is legal **only** as an element head or as the argument of the root-mount builtin (§9.3.9); using it as a call target or as a value is **E1015** ("components are instantiated in view blocks, not called"). Conversely, an element head MUST resolve to a component (E1014).
 - The hidden parameter is not nameable in UI-2027 (OQ-UI-5 asks whether it should become nameable for async work).
 
 ### 9.2 Pipeline placement (Decided)
@@ -1235,35 +1235,36 @@ Core-2027 lets a closure be *called* through its own type and lets only **non-ca
 |---|---|---|---|
 | `once` | any capture mode, including `move` of non-`Copy` values | called at most once by the builtin, synchronously | `ui::__state_slot` initialiser thunk |
 | `sync` | borrowed/copied captures allowed; `move` optional | may be called any number of times, synchronously, before the builtin returns | `State::with`, `State::update` |
-| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1035 | stored and called later, any number of times, on the UI thread | `Handler::new`, `ui::__hook_*`, `Timer::every_ms` (9B) |
+| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1017 | stored and called later, any number of times, on the UI thread | `Handler::new`, `ui::__hook_*`, `Timer::every_ms` (9B) |
 | `root` | a component item path with no required properties | called by the runtime | `ui::run` (Provisional) |
 
 User-defined functions **cannot** declare callable parameters in UI-2027. Lowering passes the closure value unchanged (`HirExprKind::Closure` with its captures, as today); the callee is a builtin whose runtime implementation calls it through `HirCallKind::Indirect` (sync/once) or stores it erased (escaping). **OPEN:** whether the `Callable` class should become a user-visible Core feature (OQ-UI-15), and how Backend 0 represents an erased escaping closure (OQ-UI-16).
 
 ### 9.6 Semantic checks (Decided)
 
-`nexa-sema` performs the following on UI constructs, in the stated passes. Codes in the E10xx–E11xx / W10xx ranges are **proposed** (OQ-UI-10 — the registry in `diag_codes.rs` has no UI block yet); all other codes are existing Core codes reused unchanged.
+`nexa-sema` performs the following on UI constructs, in the stated passes. Codes E1010–E1018 and W1001–W1002 are the **allocated** UI diagnostic codes (OQ-UI-10, resolved — §11.3); the registry entries in `diag_codes.rs` and `ERROR_SEMANTICS.md` are added by 9A.1.1 with exactly these numbers. All other codes are existing Core codes reused unchanged.
 
-**Declaration pass (symbols/resolve).** A `Component` item declares a function symbol with return type `ui::Node`, the hidden context parameter, and a `ComponentInfo { prop_names, prop_modes, children_index, slots: Vec<(name, ty)>, hooks }` entry. Checks: duplicate item name E0102; property pattern not a plain binding or mode `mut` → **E1013**; a property named `children` with any type/mode other than `take Vec<ui::Node>` → **E1021**; duplicate hook kind → **E1032**; missing or duplicated `view` → E0002 (parser); `state` outside member level → E0002 (parser).
+**Declaration pass (symbols/resolve).** A `Component` item declares a function symbol with return type `ui::Node`, the hidden context parameter, and a `ComponentInfo { prop_names, prop_modes, children_index, slots: Vec<(name, ty)>, hooks }` entry. Checks: duplicate item name E0102; property pattern not a plain binding or mode `mut` → **E1013**; a property named `children` with any type/mode other than `take Vec<ui::Node>` → **E1013**; duplicate hook kind → **E1016**; missing or duplicated `view` → E0002 (parser); `state` outside member level → E0002 (parser).
 
 **Type pass (`check`).**
 
 | Construct | Check | Code |
 |---|---|---|
-| `state n: T = e` | `e` against `T` (or infer `T` from `e`, Compact); `T` MUST NOT be a reference/view type | E0201 / E0202 / **E1041** |
+| `state n: T = e` | `e` against `T` (or infer `T` from `e`, Compact); `T` MUST NOT be a reference/view type | E0201 / E0202 / **E1018** |
 | derived `let` | Core `let` rules | Core |
 | hook body | checked as a `move` closure body with expected type `()`; `.await` inside → E0601 | E0201 / E0601 |
-| element head | resolves to a component symbol | E0101 / **E1022** |
+| element head | resolves to a component symbol | E0101 / **E1014** |
 | element args | unknown name **E1011**; duplicate **E1012**; missing required **E1010**; each value checked against the declared type after rules H/O; generic inference per call rules | E0201 / E0202 / E0210 |
-| element children block | component must declare `children` | **E1020** |
+| element children block | component must declare `children` (otherwise the block is an unknown property) | **E1011** |
 | `if` condition | `Bool` | E0201 |
 | `match` | Core pattern/exhaustiveness rules | E0220 etc. |
 | `for` iterable | Core `for` rules (`IntoIterator`) | Core |
 | `for` key | `From<K> for ui::Key` satisfied | E0210 (message names `ui::Key`) |
-| `break`/`continue` in view `for` | rejected | **E1031** |
+| `break`/`continue` in view `for` | rejected | **E1016** |
+| duplicate lifecycle hook | rejected | **E1016** |
 | embed `{ e }` | `e: ui::Node` or `Vec<ui::Node>` | E0201 |
-| component used as call target or value | rejected | **E1023** |
-| handler closure | signature `|E| -> ()`; consumes a capture → **E1035**; captures a view → E0412 | E0201 / E0412 / **E1035** |
+| component used as call target or value | rejected | **E1015** |
+| handler closure | signature `|E| -> ()`; consumes a capture → **E1017**; captures a view → E0412 | E0201 / E0412 / **E1017** |
 | `?` in a view or render expression | no `Result`/`Option` return context | E0201 |
 | `component` item when the `ui` module is unavailable in the active profile | rejected | E0801 |
 
@@ -1286,7 +1287,6 @@ Because UI constructs reach HIR as ordinary functions, the Phase 10 bounded MIR 
 | Item | Question (details in §12) |
 |---|---|
 | OQ-UI-5 | Should the hidden `ui::Context` be nameable (e.g. `ctx` as an implicit binding) so that handlers can spawn scoped tasks? |
-| OQ-UI-10 | Which code block is allocated to UI diagnostics in `diag_codes.rs`, and are W10xx lints promoted to errors anywhere? |
 | OQ-UI-15 | Should the builtin-only `Callable` parameter class become a Core feature (and under which ADR)? |
 | OQ-UI-16 | How does Backend 0 (C11) represent an erased, escaping closure for `Handler<E>` — boxed environment + generated thunk, or a monomorphized adapter per closure type stored behind a runtime vtable? |
 | OQ-UI-9 | Should a `view { … }` *expression* exist so helper functions and `with` closures can build nodes without being components? |
@@ -1777,7 +1777,7 @@ pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
 
 ## 11. Invalid examples
 
-Expected diagnostics use existing Core codes where the Core rule applies unchanged and **proposed** UI codes (E10xx/E11xx, W10xx — OQ-UI-10) otherwise. Format follows `examples/language/invalid_examples.md`. Each example is the smallest component that triggers the diagnostic; omitted `use` lines are `use ui::{State, ClickEvent}`.
+Expected diagnostics use existing Core codes where the Core rule applies unchanged and the allocated UI codes (E1010–E1018, W1001–W1002 — §11.3) otherwise. Format follows `examples/language/invalid_examples.md`. Each example is the smallest component that triggers the diagnostic; omitted `use` lines are `use ui::{State, ClickEvent}`.
 
 ### 11.1 Mandated categories
 
@@ -1791,10 +1791,10 @@ Expected diagnostics use existing Core codes where the Core rule applies unchang
 | X-06 | invalid state update (placement) | `component A(flag: Bool) { view { if flag { state n = 0 } } }` | **E0002** `state` declarations are permitted only at component member level, before `view` |
 | X-07 | invalid event handler (non-move capture of a view) | `component A(label: borrow str) { state n = 0; view { Button(label: label, on_click: |_| log(label)) } }` | **E0412** closure captures borrowed value `label` but escapes into `Handler::new`; capture must be owned (`move`) and `label` is a view |
 | X-08 | invalid event handler (move out of borrowed property) | `component A(on_done: Handler<I32>) { state n = 0; view { Button(label: "go", on_click: move |_| on_done.call(n.get())) } }` | **E0410** cannot move `on_done` out of a `borrow` parameter (declare `take on_done` or clone it) |
-| X-09 | invalid event handler (consumes capture) | `component A(take sink: Sender<String>) { state n = 0; view { Button(label: "go", on_click: move |_| { let s = String::new(); let r = sink.send_sync(s) }) } }` — assume `send_sync(take self, take msg)` | **E1035** event handler consumes its capture `sink`; handlers must be callable repeatedly |
+| X-09 | invalid event handler (consumes capture) | `component A(take sink: Sender<String>) { state n = 0; view { Button(label: "go", on_click: move |_| { let s = String::new(); let r = sink.send_sync(s) }) } }` — assume `send_sync(take self, take msg)` | **E1017** event handler consumes its capture `sink`; handlers must be callable repeatedly |
 | X-10 | invalid event handler (async) | `component A() { state n = 0; view { Button(label: "go", on_click: move |_| { fetch().await }) } }` | **E0601** `.await` outside an async context (handlers are synchronous in UI-2027; OQ-UI-7) |
-| X-11 | malformed children (children given to a leaf) | `component A() { state n = 0; view { Text(text: "hi") { Text(text: "nested") } } }` | **E1020** `Text` does not accept children (no `children` property) |
-| X-12 | malformed children (wrong declaration) | `component A(children: Vec<ui::Node>) { state n = 0; view { Column { { children } } } }` | **E1021** property `children` must be declared `take children: Vec<ui::Node>` (found mode `borrow`) |
+| X-11 | malformed children (children given to a leaf) | `component A() { state n = 0; view { Text(text: "hi") { Text(text: "nested") } } }` | **E1011** `Text` does not accept children (no `children` property) |
+| X-12 | malformed children (wrong declaration) | `component A(children: Vec<ui::Node>) { state n = 0; view { Column { { children } } } }` | **E1013** property `children` must be declared `take children: Vec<ui::Node>` (found mode `borrow`) |
 | X-13 | malformed children (spliced twice) | `component A(take children: Vec<ui::Node>) { state n = 0; view { Column { { children } { children } } } }` | **E0401** use of moved value `children` (second splice) |
 | X-14 | malformed children (wrong embed type) | `component A() { state n = 0; view { Column { { n.get() } } } }` | **E0201** expected `ui::Node` or `Vec<ui::Node>` in embedded expression, found `I32` |
 
@@ -1805,35 +1805,39 @@ Expected diagnostics use existing Core codes where the Core rule applies unchang
 | X-15 | unknown property | `component A() { state n = 0; view { Button(label: "go", on_click: move |_| {}, colour: 1) } }` | **E1011** unknown property `colour` on `Button` |
 | X-16 | duplicate property | `component A() { state n = 0; view { Text(text: "a", text: "b") } }` | **E1012** property `text` given twice |
 | X-17 | `mut` property mode | `component A(mut n: I32) { view { Text(text: n) } }` | **E1013** component properties may be `borrow` or `take`, not `mut` (renders must not mutate caller state) |
-| X-18 | element head is not a component | `fn helper() -> I32 = 1` + `component A() { state n = 0; view { helper() } }` | **E1022** expected a component, found function `helper` |
-| X-19 | component called as a function | `component A() { state n = 0; view { Text(text: n.get()) } }` + `fn main() -> () { let x = A() }` | **E1023** components are instantiated in view blocks, not called |
-| X-20 | `break` inside a view loop | `component A(take xs: Vec<I32>) { state n = 0; view { Column { for x in xs.iter() { if *x > 3 { break } Text(text: x) } } } }` | **E1031** `break`/`continue` are not allowed inside a view `for` |
-| X-21 | duplicate hook / missing view | `component A() { state n = 0; on mount {} on mount {} view { Text(text: n.get()) } }` and `component B() { state n = 0 }` | **E1032** duplicate `on mount`; **E0002** component body must end with exactly one `view` |
-| X-22 | view type stored in state | `component A(label: borrow str) { state cached: borrow str = label; view { Text(text: cached.get()) } }` | **E1041** state type must be an owned type; `borrow str` is a view (hint: `String::from(label)`) |
+| X-18 | element head is not a component | `fn helper() -> I32 = 1` + `component A() { state n = 0; view { helper() } }` | **E1014** expected a component, found function `helper` |
+| X-19 | component called as a function | `component A() { state n = 0; view { Text(text: n.get()) } }` + `fn main() -> () { let x = A() }` | **E1015** components are instantiated in view blocks, not called |
+| X-20 | `break` inside a view loop | `component A(take xs: Vec<I32>) { state n = 0; view { Column { for x in xs.iter() { if *x > 3 { break } Text(text: x) } } } }` | **E1016** `break`/`continue` are not allowed inside a view `for` |
+| X-21 | duplicate hook / missing view | `component A() { state n = 0; on mount {} on mount {} view { Text(text: n.get()) } }` and `component B() { state n = 0 }` | **E1016** duplicate `on mount`; **E0002** component body must end with exactly one `view` |
+| X-22 | view type stored in state | `component A(label: borrow str) { state cached: borrow str = label; view { Text(text: cached.get()) } }` | **E1018** state type must be an owned type; `borrow str` is a view (hint: `String::from(label)`) |
 | X-23 | `?` in view | `component A() { state n = 0; view { Text(text: parse_i32("1")?) } }` | **E0201** `?` requires an enclosing `Result`/`Option` context; a component renders `ui::Node` |
 | X-24 | bad key type | `struct Id { raw: I64 }` + `component A(take xs: Vec<Id>) { state n = 0; view { Column { for x in xs.iter() key x { Text(text: x.raw) } } } }` | **E0210** trait `From<borrow Id>` is not implemented for `ui::Key` |
 | X-25 | shorthand in Pro | Pro: `component A(borrow label: str) { state n: I32 = 0; view { Text(text: label, role) } }` | **E0002** Pro property arguments require `name: expr` |
 | X-26 | unkeyed stateful list (warning) | `component A(take xs: Vec<I32>) { state n = 0; view { Column { for x in xs.iter() { Counter(label: "n", start: *x) } } } }` | **W1001** unkeyed `for` instantiates stateful component `Counter`; state follows the index |
 | X-27 | profile without `ui` | manifest `profile = "core"` + any component | **E0801** `component` requires the `ui` module, which is not available in profile `core` |
 
-### 11.3 Proposed diagnostic code block (summary — OQ-UI-10)
+### 11.3 UI diagnostic code block (Decided — resolves OQ-UI-10)
 
-| Code | Meaning |
-|---|---|
-| E1010 | missing required property |
-| E1011 | unknown property |
-| E1012 | duplicate property |
-| E1013 | invalid property declaration (mode `mut`, non-binding pattern) |
-| E1020 | children given to a component without `children` |
-| E1021 | invalid `children` declaration |
-| E1022 | element head is not a component |
-| E1023 | component used as a call target or value |
-| E1031 | `break`/`continue` in view `for` |
-| E1032 | duplicate lifecycle hook |
-| E1035 | handler consumes a capture (not repeatable) |
-| E1041 | state type is a view/reference type |
-| W1001 | unkeyed list of stateful components |
-| W1002 | state write in render expression (direct call) |
+**Allocation.** UI diagnostics occupy the **E1000–E1099** family ("UI language"), mirrored by **W1001–W1099** for UI warnings, following the precedent by which the IR phase allocated E0901/E0902 outside the original ERROR_SEMANTICS §3 list and the convention that warning numbers mirror their error family (W0201 ↔ E02xx, W0420 ↔ E04xx). The nine errors below are assigned **E1010–E1018**; **E1019** is reserved for the next UI error; **E1020–E1099** and **W1003–W1099** are reserved for later UI sub-phases and MUST NOT be used for non-UI diagnostics. Codes are never renumbered or reused for an unrelated meaning (ERROR_SEMANTICS §3 stability rule); message wording may improve without a code change. 9A.1.1 registers the family in `compiler/nexa-sema/src/diag_codes.rs` (comment block "UI language family (E1000–E1099)") and adds one sentence to `ERROR_SEMANTICS.md` §3 extending the family list with `E1000–1099 UI language; W1001–1099 UI warnings`.
+
+| Code | Meaning | Replaces (draft 0.1 proposal) |
+|---|---|---|
+| **E1010** | missing required property at an element site | E1010 |
+| **E1011** | unknown property at an element site — includes a children block given to a component that declares no `children` | E1011 / E1020 |
+| **E1012** | duplicate property at an element site | E1012 |
+| **E1013** | invalid property declaration: mode `mut`, non-binding pattern, or a `children` property that is not `take children: Vec<ui::Node>` | E1013 / E1021 |
+| **E1014** | element head does not resolve to a component | E1022 |
+| **E1015** | component used outside a view (called as a function or used as a value) | E1023 |
+| **E1016** | invalid component member or view construct: duplicate lifecycle hook; `break`/`continue` inside a view `for`; `ui::spawn` or other context-requiring builtin in a render expression | E1031 / E1032 |
+| **E1017** | event handler is not repeatable (consumes a capture) | E1035 |
+| **E1018** | state slot type must be an owned type (view/reference type given) | E1041 |
+| E1019 | *reserved — next UI error* | — |
+| E1020–E1099 | *reserved for UI sub-phases 9A–9J* | — |
+| **W1001** | unkeyed `for` instantiates a stateful component (state follows the index) | W1001 |
+| **W1002** | direct state write (`set`/`update`/`replace`) in a render expression | W1002 |
+| W1003–W1099 | *reserved* | — |
+
+**Verification against the Master Prompt (MVP 5 — stable, documented diagnostics):** every UI diagnostic has a fixed code in a dedicated, documented family; codes are stable within the diagnostic schema major version and are never reused; the JSON diagnostic schema v1 (`code`, `severity`, `stage`, spans, notes, fixes) is unchanged, so agent-oriented structured diagnostics and automated repair consume UI diagnostics exactly like Core ones. Syntax-level UI errors continue to use E0001/E0002 (lexical/syntax family) so parser-recovery tooling needs no UI knowledge.
 
 ---
 
@@ -1852,7 +1856,7 @@ Each item: the question, why it cannot be decided here, and what resolves it. It
 | **OQ-UI-7** | How do asynchronous handlers and asynchronous loading work? (`async` closures, instance `TaskScope`, UI-thread dispatch of completions, cancellation on unmount) | Needs: `!Send` state access rules, the `platform` dispatcher (9G), a scope that outlives a handler (E0602), and async codegen in Backend 0 (E0801). None exists. | 9B's state model + 9G's dispatcher + the Phase 8 async roadmap; this document reserves `E0601` behaviour and the shape sketched in §7.4. **Most consequential open item for applications.** |
 | **OQ-UI-8** | Should closure-valued properties that build nodes (render-props, item templates) be supported? | Requires closures returning `ui::Node` passed to *user* components, i.e. user-declared callable parameters (OQ-UI-15) and a `view` expression (OQ-UI-9). | Resolution of OQ-UI-9 and OQ-UI-15. |
 | **OQ-UI-9** | Should a `view { … }` *expression* exist in ordinary functions and closures, so helpers can build nodes without being components? | Elements need a context (`__ctx`) for identity; a helper without one has no slot path. Could be solved by passing `Context` explicitly (OQ-UI-5) or by making helper functions components with the `= node` short form (already possible). | Experience from writing the §10 examples suggests the short form suffices; revisit after 9A fixtures exist. |
-| **OQ-UI-10** | Which diagnostic code block is allocated to UI (proposed E1010–E1099, W1001–W1099)? Are any W-codes errors under `--deny-warnings`? **9A.1-blocking** | `diag_codes.rs` is a closed registry; assigning codes is a repository decision with downstream doc/tooling impact. | 9A.1 adds the block to `diag_codes.rs` and `ERROR_SEMANTICS.md`. |
+| ~~OQ-UI-10~~ **RESOLVED** (2026-12-17) | Diagnostic code block. | — | **Decision:** family E1000–E1099 for UI errors, W1001–W1099 for UI warnings; nine errors assigned E1010–E1018, E1019 reserved for the next UI error, E1020–E1099 reserved (§11.3). W-codes follow the ordinary lint policy (`--deny-warnings` promotes them, as any W-code). Registration in `diag_codes.rs`/`ERROR_SEMANTICS.md` is 9A.1.1's first task. Preserves MVP 5 (stable, documented diagnostics): dedicated family, no reuse, schema unchanged. |
 | **OQ-UI-11** | How is UI-2027 gated: a `mobile`/`ui` profile in the manifest (`profile = "mobile"`), a `[features] ui = true` flag, or availability of the `ui` package? And where is the conformance level registered in LANGUAGE_SPEC §2.2? **9A.1-blocking** | Touches PROJECT_MANIFEST and LANGUAGE_SPEC, which this session may not edit. | 9A.1 edits LANGUAGE_SPEC §2.2 and PROJECT_MANIFEST (documented as a spec extension, not a contradiction fix). |
 | **OQ-UI-12** | Should `on update` receive previous props/state (an `UpdateInfo` argument) instead of requiring a "shadow" state slot? | The idiom works but is verbose; a payload needs `Clone` on props or a snapshot mechanism that 9B owns. | 9B after implementing the §8.3 idiom in at least two real components. |
 | **OQ-UI-13** | Should `on mount` be allowed to return a cleanup closure (React-style) in addition to RAII guards in state? | RAII is consistent with MEMORY_MODEL and needs nothing new; a returned closure is an escaping callable, which is possible (§9.5) but duplicates `on unmount`. | 9B's subscription API design; if guards cover timers/subscriptions, close as "RAII only". |
