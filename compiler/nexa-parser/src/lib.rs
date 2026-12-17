@@ -745,13 +745,17 @@ impl Parser {
     }
 
     // =================================================================
-    // UI component parsing (Phase 09 — 9A.1.1)
+    // UI component parsing (Phase 09 — 9A.1.1 Compact, 9A.1.2 Pro)
     // =================================================================
+    //
+    // Both surfaces share these parse functions and the shared AST. The
+    // Pro-specific rules of `UI_LANGUAGE.md` §3.1/§3.2 are enforced only when
+    // `self.surface.pro()`; Compact (and Mixed) behavior is unchanged.
 
     /// Parse a component declaration.
     ///
     /// `component Name<T: Bound>(props...) [where ...] { body }`
-    /// or `component Name(...) = view_node`
+    /// or (Compact only) `component Name(...) = view_node`
     fn parse_component(&mut self) -> ComponentDecl {
         debug_assert!(self.at_name("component"));
         self.bump(); // consume contextual `component`
@@ -762,6 +766,14 @@ impl Parser {
         self.expect(TokenKind::RParen, "expected `)` after component properties");
         let where_clause = self.parse_where_clause();
         let body = if self.take_if(TokenKind::Eq).is_some() {
+            if self.surface.pro() {
+                // §3.1: Pro has no `= view_node` short form; a braced body
+                // with a `view` member is required.
+                self.error_here(
+                    "E0002",
+                    "Pro components require a braced body with a `view` member; the `= view_node` short form is Compact-only",
+                );
+            }
             ComponentBody::Short(self.parse_view_node())
         } else {
             ComponentBody::Full(self.parse_component_body())
@@ -829,6 +841,11 @@ impl Parser {
                 members.push(ComponentMember::State(self.parse_state_decl()));
             } else if self.at(TokenKind::Let) {
                 members.push(ComponentMember::Let(self.parse_let_statement()));
+                if self.surface.pro() {
+                    // Pro member terminator rule (§3.1): `let` members end
+                    // with `;`, as Pro `let_stmt` does.
+                    self.require_statement_separator();
+                }
             } else if self.at_name("on") {
                 members.push(ComponentMember::Hook(self.parse_hook_decl()));
             } else {
@@ -840,7 +857,11 @@ impl Parser {
                 // Skip the offending token.
                 self.bump();
             }
-            self.skip_separators();
+            if self.surface.pro() {
+                self.skip_newlines();
+            } else {
+                self.skip_separators();
+            }
         }
         // Parse the view member.
         let view = self.parse_view_member();
@@ -856,6 +877,9 @@ impl Parser {
     }
 
     /// Parse a `state` declaration.
+    ///
+    /// Compact: `state NAME [: type] = expr`
+    /// Pro:     `state NAME : type = expr ;`   (§3.1/§3.2)
     fn parse_state_decl(&mut self) -> StateDecl {
         debug_assert!(self.at_name("state"));
         let start = self.current_span().start.0;
@@ -864,11 +888,27 @@ impl Parser {
         let ty = if self.take_if(TokenKind::Colon).is_some() {
             Some(self.parse_type_or_error("expected state type"))
         } else {
+            if self.surface.pro() {
+                // §3.1: Pro requires an explicit state type.
+                self.error_here("E0002", "Pro state declarations require an explicit `: type`");
+            }
             None
         };
         self.expect(TokenKind::Eq, "expected `=` in state declaration");
         let initializer = self.parse_expr();
-        let end = initializer.span.end.0;
+        let mut end = initializer.span.end.0;
+        if self.surface.pro() {
+            // §3.1: `state` members are terminated by `;` in Pro.
+            if self.take_if(TokenKind::Semi).is_some() {
+                end = self.previous_end(end);
+            } else {
+                self.error_at(
+                    initializer.span,
+                    "E0002",
+                    "Pro state declarations require a trailing `;`",
+                );
+            }
+        }
         StateDecl {
             id: self.id(),
             span: Span::new(self.file, start, end),
@@ -931,8 +971,23 @@ impl Parser {
         self.skip_separators();
         let mut entries = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            let before = self.position;
             entries.push(self.parse_view_entry());
-            self.skip_separators();
+            if self.surface.pro() {
+                // §3.2: every view entry is terminated by `;` in Pro (the
+                // Pro replacement for the Compact separator rule 4).
+                if self.take_if(TokenKind::Semi).is_none() {
+                    self.error_here("E0002", "Pro view entries require a trailing `;`");
+                }
+                self.skip_newlines();
+                if self.position == before {
+                    // Always make progress on malformed Pro input.
+                    self.bump();
+                    self.recovered = true;
+                }
+            } else {
+                self.skip_separators();
+            }
         }
         let close = self.expect(TokenKind::RBrace, "expected `}` to close view block");
         let end = close.span.end.0;
@@ -1024,6 +1079,11 @@ impl Parser {
         let (value, shorthand) = if self.take_if(TokenKind::Colon).is_some() {
             (self.parse_expr(), false)
         } else {
+            if self.surface.pro() {
+                // §3.1 / §3.2 and invalid example X-25: Pro property
+                // arguments require `name: expr`; there is no shorthand.
+                self.error_here("E0002", "Pro property arguments require `name: expr`");
+            }
             // Shorthand: `name` ≡ `name: name`.
             let expr = Expr {
                 id: self.id(),
