@@ -192,7 +192,7 @@ Disambiguation rules (normative):
 - A property named `children` is reserved (§2.4).
 - Generic parameters and `where` clauses are the Core productions; bounds are checked exactly as for functions (E0210 on violation). Generic argument inference at element sites follows call-site inference; explicit arguments use the path form `Name::<T>( … )`.
 - There is no return type annotation in either surface: the result type of a component is always `ui::Node` (P1).
-- Properties are immutable bindings inside the body (as Core parameters are). A `take` property may be moved at most once (E0401 otherwise); a `borrow` property cannot be stored in state, nodes or escaping closures (E0412/E0201 as in Core).
+- Properties are immutable bindings inside the body (as Core parameters are). A `take` property may be moved at most once (E0401 otherwise); a `borrow` property cannot be stored in state, nodes or escaping closures (E0412/E0201 as in Core; hook bodies are excepted — §2.8).
 - **Optional properties.** There are no default values (Core has no default arguments; OQ-UI-2). A property whose declared type is `Option<T>` is *optional at element sites*: omission passes `None` (§4.2 rule O1). This is the only optionality mechanism.
 
 ### 2.4 Children (Decided)
@@ -219,7 +219,7 @@ Button(label: "+", on_click: increment)
 
 The named spelling relies on Compact's inferred `let`; in Pro every `let` carries an explicit type and closure types are anonymous, so a *capturing* named handler has no Pro spelling today (OQ-UI-17) — Pro examples inline their handlers, and a non-capturing named handler can be typed `fn(ClickEvent) -> ()`.
 
-Rules: a handler closure MUST be repeatably callable (shared or mutable captures; a closure that *consumes* a capture is one-shot and rejected — E1017); it MUST capture by `move` if it captures anything that would otherwise be borrowed (Core ADR-0004 rule 6; violation is the existing E0412); it runs after the render that created it has completed, on the UI thread (§7.5). `State<T>` handles are `Copy`, so capturing them by `move` leaves the outer binding usable. Closure parameter types may be omitted in Compact only where an expected handler type supplies them (the property position does; a bare `let` does not).
+Rules: a handler closure MUST be repeatably callable (shared or mutable captures; a closure that *consumes* a capture is one-shot and rejected — E1017); it MUST capture by `move` if it captures anything that would otherwise be borrowed (Core ADR-0004 rule 6; violation is the existing E0412); it runs after the render that created it has completed, on the UI thread (§7.5). `State<T>` handles are `Copy`, so capturing them by `move` leaves the outer binding usable. Closure parameter types may be omitted in Compact only where an expected handler type supplies them (the property position does; a bare `let` does not). These capture checks are rule H as it applies to element `on_*` handlers; hook bodies (§2.8) are `move` frames but are exempt from them (V-13's `on update` reads a `borrow` property directly).
 
 ### 2.7 Binding expressions (Decided)
 
@@ -231,7 +231,7 @@ There is **no binding mini-language**. A property value is any Core `expr`, eval
 
 ### 2.8 Lifecycle hooks (Decided)
 
-`on mount block`, `on update block`, `on unmount block` — at most one of each per component (E1016 *invalid component member*). The block is an ordinary Core `block` of type `()`, lowered to a `move` closure stored on the instance (§8). Hooks capture by `move`; a `borrow` property therefore cannot be used inside a hook without first copying it into an owned value (ordinary E0412). Timing and ordering are in §8.
+`on mount block`, `on update block`, `on unmount block` — at most one of each per component (E1016 *invalid component member*). The block is an ordinary Core `block` of type `()`, lowered to a `move` closure stored on the instance (§8). Hooks are `move` frames: Core move-capture rules apply. Hook bodies are exempt from rule H's handler capture checks — the view-capture restriction (E0412), the borrow-param move-out check (E0410), and the repeatability check (E1017) apply only to element `on_*` handlers (§7.3); a `borrow` property may therefore be read directly inside a hook (V-13). *Editorial correction:* earlier wording said a `borrow` property could not be used inside a hook without first copying it (ordinary E0412); V-13 (§10) is normative and direct reads are valid. Timing and ordering are in §8.
 
 ### 2.9 View block and elements (Decided)
 
@@ -1047,7 +1047,7 @@ create ─► [state initialisers] ─► first render ─► commit ─► on m
 | Inside a hook you may… | Notes |
 |---|---|
 | read and write state slots (`get`/`set`/`update`/…) | writes mark the instance dirty for the next frame (§8.5) |
-| read `take`/owned props captured by `move` (copied or cloned at hook creation) | `borrow` props cannot be captured — copy them into an owned value in a member `let` first (§2.8) |
+| read `take`/owned props captured by `move` (copied or cloned at hook creation), and read `borrow` props directly (V-13) | hooks are `move` frames but exempt from rule H's handler capture checks (E0410/E0412/E1017) — those apply only to element `on_*` handlers (§2.8, §7.3) |
 | call ordinary functions, do I/O, log, start timers/subscriptions whose guard is stored in a slot | blocking I/O stalls the frame; discouraged |
 | call `Handler<E>` props | e.g. notify a parent on mount |
 | start asynchronous work with `ui::spawn(async move { … })` | the task belongs to the instance scope and is cancelled on unmount (§7.4) |
@@ -1337,7 +1337,7 @@ Core-2027 lets a closure be *called* through its own type and lets only **non-ca
 |---|---|---|---|
 | `once` | any capture mode, including `move` of non-`Copy` values | called at most once by the builtin, synchronously | `ui::__state_slot` initialiser thunk |
 | `sync` | borrowed/copied captures allowed; `move` optional | may be called any number of times, synchronously, before the builtin returns | `State::with`, `State::update` |
-| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1017 | stored and called later, any number of times, on the UI thread | `Handler::new`, `Handler::new_async` (closure returning `Future<()>`, §7.4), `ui::__hook_*`, `Timer::every_ms` (9B) |
+| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1017 — all three for `Handler::new`/`Handler::new_async`; `ui::__hook_*` takes only the move requirement (hooks are exempt from the view-capture and repeatability checks, §2.8 / V-13) | stored and called later, any number of times, on the UI thread | `Handler::new`, `Handler::new_async` (closure returning `Future<()>`, §7.4), `ui::__hook_*`, `Timer::every_ms` (9B) |
 | `root` | a component item path with no required properties | called by the runtime | `ui::run` (Provisional) |
 
 User-defined functions **cannot** declare callable parameters in UI-2027. Lowering passes the closure value unchanged (`HirExprKind::Closure` with its captures, as today); the callee is a builtin whose runtime implementation calls it through `HirCallKind::Indirect` (sync/once) or stores it erased (escaping). How Backend 0 represents an erased escaping closure remains OQ-UI-16.
@@ -1375,7 +1375,7 @@ User-defined functions **cannot** declare callable parameters in UI-2027. Loweri
 | `?` in a view or render expression | no `Result`/`Option` return context | E0201 |
 | `component` item in a profile that does not provide the `ui` module | parsed and checked normally; **emission** of the package reports the ordinary unavailable-API diagnostic at the first linked component (§1.5) | E0801 |
 
-**Ownership/CFG pass.** Operates on the desugared shape: element arguments are evaluated in written order (moves of `take` arguments happen there), children blocks are nested blocks, `for` is a Core loop whose body cannot `break`, handler and hook closures are `move` closures, the state initialiser is a once-closure. Diagnostics: E0401 (e.g. `{ children }` twice, `take` prop moved twice), E0402, E0410/E0411/E0412 (views escaping into handlers/hooks/state), E0403 (assignment to a `state` binding or to a property).
+**Ownership/CFG pass.** Operates on the desugared shape: element arguments are evaluated in written order (moves of `take` arguments happen there), children blocks are nested blocks, `for` is a Core loop whose body cannot `break`, handler and hook closures are `move` closures, the state initialiser is a once-closure. Diagnostics: E0401 (e.g. `{ children }` twice, `take` prop moved twice), E0402, E0410/E0411/E0412 (views escaping into handlers or state; hook bodies are exempt from the handler view-capture check — §2.8), E0403 (assignment to a `state` binding or to a property).
 
 **Lints.** **W1001** unkeyed `for` directly instantiating a stateful component; **W1002** (optional) direct `set`/`update`/`replace` call in a render expression; W0201 (existing) ignored `Result` inside handlers.
 
