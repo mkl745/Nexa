@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 
 use nexa_ast::{
-    ComponentBody, Element, ViewArmBody, ViewBlock, ViewElseBranch, ViewEmbed, ViewEntry,
-    ViewFor, ViewIf, ViewMatch, ViewNode,
+    ComponentBody, Element, HookDecl, HookKind, StateDecl, ViewArmBody, ViewBlock,
+    ViewElseBranch, ViewEmbed, ViewEntry, ViewFor, ViewIf, ViewMatch, ViewNode,
 };
 
 use crate::Analyzer;
@@ -84,11 +84,40 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
         }
 
+        // Duplicate hook kind (E1016).
+        let mut seen_hooks: Vec<HookKind> = Vec::new();
+        let hook_decls: Vec<HookDecl> = match &component.body {
+            ComponentBody::Full(full) => full
+                .members
+                .iter()
+                .filter_map(|member| match member {
+                    nexa_ast::ComponentMember::Hook(hook) => Some(hook.clone()),
+                    _ => None,
+                })
+                .collect(),
+            ComponentBody::Short(_) => Vec::new(),
+        };
+        for hook in &hook_decls {
+            if seen_hooks.contains(&hook.kind) {
+                self.emit(
+                    codes::E1016,
+                    nexa_diag::Stage::Type,
+                    hook.span,
+                    format!("duplicate `{}` hook", hook_label(hook.kind)),
+                    vec![],
+                    vec!["each hook kind may appear at most once per component".to_string()],
+                );
+            } else {
+                seen_hooks.push(hook.kind);
+            }
+        }
+
         if let ComponentBody::Full(full) = &component.body {
             for member in &full.members {
                 match member {
+                    nexa_ast::ComponentMember::State(state) => self.check_state_decl(state),
                     nexa_ast::ComponentMember::Let(stmt) => self.check_stmt(stmt),
-                    _ => {}
+                    nexa_ast::ComponentMember::Hook(hook) => self.check_hook_body(hook),
                 }
             }
             self.check_view_block(&full.view);
@@ -97,6 +126,105 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         }
 
         self.current_component = None;
+    }
+
+    /// `state name [: T] = init` — type/init check, owned-type rule
+    /// (E1018), and the `ui::State<T>` slot binding (§7.1/§9.6).
+    fn check_state_decl(&mut self, state: &StateDecl) {
+        let expected = state.ty.as_ref().map(|t| {
+            let module = self.module;
+            self.resolve_type_in(t, module, self.scope, 0)
+        });
+        let slot_ty = match expected {
+            Some(ty) => {
+                let init_ty = self.check_expr(&state.initializer, Some(ty));
+                self.unify(ty, init_ty, state.initializer.span, "state initializer");
+                ty
+            }
+            None => {
+                let init_ty = self.check_expr(&state.initializer, None);
+                // Reading through a borrow of a `Copy` value copies it
+                // (`state count = start` with `start: borrow I32`).
+                let derefed = super::auto_deref_ty(&mut self.analyzer.model.types, init_ty);
+                if self.analyzer.model.types.is_view(init_ty)
+                    && derefed != init_ty
+                    && crate::ownership::is_copy(self.analyzer, derefed)
+                {
+                    derefed
+                } else {
+                    self.default_ty(init_ty, state.span)
+                }
+            }
+        };
+        // Owned-type rule: views (`borrow str`, `borrow Vec<_>`, ...) cannot
+        // be stored in state (E1018).
+        let form = self.analyzer.model.types.deep_resolved(slot_ty);
+        if matches!(form, Ty::Reference(_, _)) || self.analyzer.model.types.is_view(slot_ty) {
+            let shown = self.analyzer.model.types.display(slot_ty);
+            self.emit(
+                codes::E1018,
+                nexa_diag::Stage::Type,
+                state.ty.as_ref().map(|t| t.span).unwrap_or(state.span),
+                format!(
+                    "state type must be an owned type; `{shown}` is a view (hint: `String::from(...)`)"
+                ),
+                vec![],
+                vec![],
+            );
+        }
+        // Bind the slot as an immutable `ui::State<T>` local.
+        let state_ty = self
+            .analyzer
+            .model
+            .types
+            .intern(Ty::Struct(crate::builtins::DEF_UI_STATE, vec![slot_ty]));
+        let pattern = nexa_ast::Pattern {
+            span: state.span,
+            kind: nexa_ast::PatternKind::Binding {
+                name: state.name.clone(),
+                mutable: false,
+            },
+        };
+        let scope = self.scope;
+        self.declare_pattern(&pattern, state_ty, scope, false, false);
+        let symbol = self
+            .analyzer
+            .model
+            .symbols
+            .lookup_scope(scope, &state.name);
+        if let Some(symbol) = symbol {
+            if let Some(info) = self.analyzer.model.components.get_mut(&self.fn_symbol) {
+                info.slots.push((state.name.clone(), slot_ty));
+            }
+            let _ = symbol;
+        }
+    }
+
+    /// Lifecycle hook body: an ordinary Core block checked as a `move`
+    /// closure frame (§8), but not subject to the rule-H handler capture
+    /// checks — V-13's `on update` reads borrow properties directly.
+    fn check_hook_body(&mut self, hook: &HookDecl) {
+        let saved_scope = self.scope;
+        let saved_render_ctx = self.render_ctx;
+        // Hooks are user code, not render context: `ui::spawn` is legal.
+        self.render_ctx = false;
+        let hook_scope = self
+            .analyzer
+            .model
+            .symbols
+            .new_scope(Some(self.scope), ScopeKind::Closure);
+        self.scope = hook_scope;
+        self.closure_frames.push(BTreeSet::new());
+        self.capture_frames.push(BTreeSet::new());
+        let (ty, _, _) = self.check_block(&hook.body, None);
+        let unit = self.analyzer.model.types.intern(Ty::Unit);
+        self.unify(unit, ty, hook.span, "hook body");
+        self.closure_frames.pop();
+        let captures = self.capture_frames.pop().unwrap_or_default();
+        // Hooks are lowered to `move` closures (§8).
+        self.apply_captures(&captures, true, hook.span);
+        self.scope = saved_scope;
+        self.render_ctx = saved_render_ctx;
     }
 
     // -- view blocks --------------------------------------------------------
@@ -654,9 +782,9 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         }
     }
 
-    /// Types the handler closure against `|E| -> _` so omitted Compact
-    /// parameter types are inferred from `E` (rule-H body checks arrive
-    /// with the state/hook/handler step).
+    /// Rule H (§7.3): the handler closure is `|E| -> ()` (or async
+    /// `|E| -> Future<()>`), typed against the expected closure shape so
+    /// omitted Compact parameter types are inferred from `E`.
     fn check_handler_arg(&mut self, arg: &nexa_ast::Expr, event: TyId) {
         let ret_fresh = self.analyzer.model.types.fresh_infer();
         let (_cid, expected) = self
@@ -664,7 +792,35 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             .model
             .types
             .new_closure(vec![event], ret_fresh);
+        self.pending_handler_check = Some((arg.span, event));
         self.check_expr(arg, Some(expected));
+        // The body must return `()` or `Future<()>` (§7.4).
+        let ret = self.analyzer.model.types.deep_resolved(ret_fresh);
+        let ok = match ret {
+            Ty::Unit => true,
+            Ty::Future(inner) => {
+                matches!(self.analyzer.model.types.deep_resolved(inner), Ty::Unit)
+            }
+            _ => false,
+        };
+        if !ok {
+            let act = self.analyzer.model.types.display(ret_fresh);
+            self.emit(
+                codes::E0201,
+                nexa_diag::Stage::Type,
+                arg.span,
+                format!("handler must return `()` or `Future<()>`, found `{act}`"),
+                vec![],
+                vec![],
+            );
+        }
     }
 }
 
+fn hook_label(kind: HookKind) -> &'static str {
+    match kind {
+        HookKind::Mount => "on mount",
+        HookKind::Update => "on update",
+        HookKind::Unmount => "on unmount",
+    }
+}
