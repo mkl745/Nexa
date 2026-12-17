@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use nexa_net::{NetConfig, NetStack, TcpStream, Transport};
 use nexa_tls::{
-    ClientConfig, ServerConfig, TlsAcceptor, TlsConnector, TlsError, TlsVersion, VerifyMode,
-    is_available,
+    ClientConfig, ServerConfig, TlsAcceptor, TlsConnector, TlsError, TlsVersion, is_available,
 };
 
 /// A throwaway certificate/key pair for `localhost`.
@@ -130,7 +129,8 @@ fn openssl_is_linked_in_this_build() {
 #[test]
 fn handshake_succeeds_and_data_flows_both_ways() {
     let certs = TestCerts::generate("basic");
-    let acceptor = TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
+    let acceptor =
+        TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
     let listener = stack().bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr();
     let server = echo_server(acceptor, listener);
@@ -156,9 +156,10 @@ fn handshake_succeeds_and_data_flows_both_ways() {
 #[test]
 fn client_verifies_the_server_against_an_explicit_ca() {
     let certs = TestCerts::generate("verify");
-    let acceptor =
-        TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key()).with_min_version(TlsVersion::Tls13))
-            .expect("acceptor");
+    let acceptor = TlsAcceptor::new(
+        ServerConfig::new(certs.cert(), certs.key()).with_min_version(TlsVersion::Tls13),
+    )
+    .expect("acceptor");
     let listener = stack().bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr();
     let server = echo_server(acceptor, listener);
@@ -178,13 +179,17 @@ fn client_verifies_the_server_against_an_explicit_ca() {
     assert_eq!(&reply, b"ping");
     drop(tls); // let the echo loop see EOF before joining
     let (version, _, _) = server.join().expect("server thread");
-    assert_eq!(version, "TLSv1.3", "the configured minimum must be honoured");
+    assert_eq!(
+        version, "TLSv1.3",
+        "the configured minimum must be honoured"
+    );
 }
 
 #[test]
 fn verification_against_an_untrusted_certificate_fails() {
     let certs = TestCerts::generate("untrusted");
-    let acceptor = TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
+    let acceptor =
+        TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
     let listener = stack().bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr();
     let server = std::thread::spawn(move || {
@@ -218,7 +223,10 @@ fn a_key_that_does_not_match_the_certificate_is_rejected() {
     let config = ServerConfig::new(first.cert(), second.key());
     match TlsAcceptor::new(config) {
         Err(TlsError::Configuration(message)) => {
-            assert!(message.contains("certificate/key"), "unexpected message: {message}");
+            assert!(
+                message.contains("certificate/key"),
+                "unexpected message: {message}"
+            );
         }
         Err(other) => panic!("unexpected error: {other}"),
         Ok(_) => panic!("mismatched key must be rejected"),
@@ -228,7 +236,8 @@ fn a_key_that_does_not_match_the_certificate_is_rejected() {
 #[test]
 fn large_payload_survives_tls_record_splitting() {
     let certs = TestCerts::generate("large");
-    let acceptor = TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
+    let acceptor =
+        TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
     let listener = stack().bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr();
     let server = echo_server(acceptor, listener);
@@ -248,7 +257,10 @@ fn large_payload_survives_tls_record_splitting() {
         echoed
     });
     let echoed = writer.join().expect("writer thread");
-    assert_eq!(echoed, payload, "TLS must preserve the stream byte for byte");
+    assert_eq!(
+        echoed, payload,
+        "TLS must preserve the stream byte for byte"
+    );
     let (_, _, bytes) = server.join().expect("server thread");
     assert_eq!(bytes, payload.len());
 }
@@ -256,7 +268,8 @@ fn large_payload_survives_tls_record_splitting() {
 #[test]
 fn operating_on_a_stream_after_peer_close_returns_zero_bytes() {
     let certs = TestCerts::generate("eof");
-    let acceptor = TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
+    let acceptor =
+        TlsAcceptor::new(ServerConfig::new(certs.cert(), certs.key())).expect("acceptor");
     let short = NetStack::new(NetConfig::default().with_timeouts(
         Duration::from_millis(500),
         Duration::from_millis(200),
@@ -292,6 +305,9 @@ fn operating_on_a_stream_after_peer_close_returns_zero_bytes() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(closed, "the stream must report EOF or an error after the peer closes");
+    assert!(
+        closed,
+        "the stream must report EOF or an error after the peer closes"
+    );
     let _ = server.join();
 }

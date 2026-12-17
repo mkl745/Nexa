@@ -262,7 +262,9 @@ mod imp {
         // SAFETY: as above.
         unsafe { sys::ERR_error_string_n(code, buf.as_mut_ptr(), buf.len()) };
         // SAFETY: `ERR_error_string_n` NUL-terminates within the buffer.
-        unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn cstring(path: &Path) -> TlsResult<CString> {
@@ -314,7 +316,10 @@ mod imp {
         // SAFETY: valid method pointer; the context is owned by `Ctx`.
         let raw = unsafe { sys::SSL_CTX_new(method) };
         if raw.is_null() {
-            return Err(TlsError::Configuration(format!("SSL_CTX_new: {}", last_error())));
+            return Err(TlsError::Configuration(format!(
+                "SSL_CTX_new: {}",
+                last_error()
+            )));
         }
         let ctx = Arc::new(Ctx(raw));
 
@@ -347,9 +352,8 @@ mod imp {
             })?;
             let ca_c = cstring(ca)?;
             // SAFETY: live context, valid path, NUL-terminated.
-            let loaded = unsafe {
-                sys::SSL_CTX_load_verify_locations(raw, ca_c.as_ptr(), ptr::null())
-            };
+            let loaded =
+                unsafe { sys::SSL_CTX_load_verify_locations(raw, ca_c.as_ptr(), ptr::null()) };
             if loaded != 1 {
                 return Err(TlsError::Configuration(format!(
                     "load client CA {}: {}",
@@ -373,7 +377,10 @@ mod imp {
         // SAFETY: valid method pointer; owned by `Ctx`.
         let raw = unsafe { sys::SSL_CTX_new(method) };
         if raw.is_null() {
-            return Err(TlsError::Configuration(format!("SSL_CTX_new: {}", last_error())));
+            return Err(TlsError::Configuration(format!(
+                "SSL_CTX_new: {}",
+                last_error()
+            )));
         }
         let ctx = Arc::new(Ctx(raw));
 
@@ -481,7 +488,9 @@ impl TlsConnector {
     /// Builds a client context.
     pub fn new(config: ClientConfig) -> TlsResult<TlsConnector> {
         if config.server_name.is_empty() {
-            return Err(TlsError::Configuration("server_name must not be empty".into()));
+            return Err(TlsError::Configuration(
+                "server_name must not be empty".into(),
+            ));
         }
         let ctx = imp::client_ctx(&config)?;
         Ok(TlsConnector { ctx, config })
@@ -538,7 +547,11 @@ impl TlsStream {
         // the resulting struct and dropped after `ssl`.
         let ok = unsafe {
             sys::SSL_set_fd(ssl, fd) == 1
-                && if server { sys::SSL_accept(ssl) } else { sys::SSL_connect(ssl) } == 1
+                && if server {
+                    sys::SSL_accept(ssl)
+                } else {
+                    sys::SSL_connect(ssl)
+                } == 1
         };
         if !ok {
             let detail = unsafe { Self::error_for(ssl, -1) };
@@ -548,7 +561,9 @@ impl TlsStream {
         // SAFETY: live SSL object; strings are owned by OpenSSL.
         let (version, cipher) = unsafe {
             (
-                CStr::from_ptr(sys::SSL_get_version(ssl)).to_string_lossy().into_owned(),
+                CStr::from_ptr(sys::SSL_get_version(ssl))
+                    .to_string_lossy()
+                    .into_owned(),
                 {
                     let cipher = sys::SSL_get_current_cipher(ssl);
                     if cipher.is_null() {
@@ -564,7 +579,11 @@ impl TlsStream {
                 },
             )
         };
-        Ok(TlsStream { ssl, tcp, info: HandshakeInfo { version, cipher } })
+        Ok(TlsStream {
+            ssl,
+            tcp,
+            info: HandshakeInfo { version, cipher },
+        })
     }
 
     fn handshake_client(
@@ -620,7 +639,9 @@ impl TlsStream {
         // SAFETY: strings owned by OpenSSL.
         let (version, cipher) = unsafe {
             (
-                CStr::from_ptr(sys::SSL_get_version(ssl)).to_string_lossy().into_owned(),
+                CStr::from_ptr(sys::SSL_get_version(ssl))
+                    .to_string_lossy()
+                    .into_owned(),
                 {
                     let cipher = sys::SSL_get_current_cipher(ssl);
                     if cipher.is_null() {
@@ -636,7 +657,11 @@ impl TlsStream {
                 },
             )
         };
-        Ok(TlsStream { ssl, tcp, info: HandshakeInfo { version, cipher } })
+        Ok(TlsStream {
+            ssl,
+            tcp,
+            info: HandshakeInfo { version, cipher },
+        })
     }
 
     /// Maps an OpenSSL return code to a message.
@@ -678,7 +703,9 @@ fn imp_last_error() -> String {
     // SAFETY: valid buffer + length.
     unsafe { sys::ERR_error_string_n(code, buf.as_mut_ptr(), buf.len()) };
     // SAFETY: NUL-terminated within `buf`.
-    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(nexa_tls_available)]

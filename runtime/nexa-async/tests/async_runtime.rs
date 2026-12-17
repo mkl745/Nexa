@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use nexa_async::{
-    AsyncConfig, AsyncRuntime, BlockingConfig, JoinError, Mutex, Notify, RecvError,
-    Semaphore, channel, current_task, sleep, unbounded,
+    AsyncConfig, AsyncRuntime, BlockingConfig, JoinError, Mutex, Notify, RecvError, Semaphore,
+    channel, current_task, sleep, unbounded,
 };
 use nexa_runtime_core::{ResourceClass, ResourceLimits, ResourceRegistry};
 
 fn rt(workers: usize) -> AsyncRuntime {
     AsyncRuntime::new(
-        AsyncConfig::default().with_workers(workers).with_name("test"),
+        AsyncConfig::default()
+            .with_workers(workers)
+            .with_name("test"),
     )
     .expect("runtime")
 }
@@ -31,7 +33,9 @@ fn spawn_and_join_returns_the_value() {
 #[test]
 fn many_tasks_run_to_completion_on_all_workers() {
     let rt = rt(4);
-    let handles: Vec<_> = (0..200u64).map(|i| rt.spawn(async move { i * 2 }).unwrap()).collect();
+    let handles: Vec<_> = (0..200u64)
+        .map(|i| rt.spawn(async move { i * 2 }).unwrap())
+        .collect();
     let sum: u64 = handles.into_iter().map(|h| rt.block_on(h).unwrap()).sum();
     assert_eq!(sum, (0..200u64).map(|i| i * 2).sum::<u64>());
     let stats = rt.stats();
@@ -108,12 +112,26 @@ fn cancellation_token_is_observable_inside_a_task() {
 #[test]
 fn timeout_reports_elapsed_without_cancelling_the_task() {
     let rt = rt(2);
-    let handle = rt.spawn(async { sleep(Duration::from_millis(120)).await; 5 }).unwrap();
-    let err = rt.block_on(rt.timeout(Duration::from_millis(20), handle)).unwrap_err();
+    let handle = rt
+        .spawn(async {
+            sleep(Duration::from_millis(120)).await;
+            5
+        })
+        .unwrap();
+    let err = rt
+        .block_on(rt.timeout(Duration::from_millis(20), handle))
+        .unwrap_err();
     assert_eq!(err.to_string(), "deadline elapsed");
 
-    let handle = rt.spawn(async { sleep(Duration::from_millis(30)).await; 5 }).unwrap();
-    let joined = rt.block_on(rt.timeout(Duration::from_secs(2), handle)).expect("within deadline");
+    let handle = rt
+        .spawn(async {
+            sleep(Duration::from_millis(30)).await;
+            5
+        })
+        .unwrap();
+    let joined = rt
+        .block_on(rt.timeout(Duration::from_secs(2), handle))
+        .expect("within deadline");
     assert_eq!(joined.unwrap(), 5);
     rt.shutdown(Duration::from_millis(100));
 }
@@ -123,7 +141,11 @@ fn sleep_respects_its_deadline() {
     let rt = rt(1);
     let start = Instant::now();
     rt.block_on(sleep(Duration::from_millis(40)));
-    assert!(start.elapsed() >= Duration::from_millis(38), "woke early: {:?}", start.elapsed());
+    assert!(
+        start.elapsed() >= Duration::from_millis(38),
+        "woke early: {:?}",
+        start.elapsed()
+    );
     rt.shutdown(Duration::from_millis(50));
 }
 
@@ -146,7 +168,11 @@ fn bounded_channel_applies_backpressure() {
 
     rt.block_on(sleep(Duration::from_millis(40)));
     // Capacity is 1: the writer must be parked on its second send.
-    assert_eq!(*sent.lock().unwrap(), vec![0], "writer should be blocked by capacity 1");
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![0],
+        "writer should be blocked by capacity 1"
+    );
 
     let mut received = Vec::new();
     let reader = rt
@@ -236,7 +262,10 @@ fn semaphore_bounds_concurrency() {
     for handle in handles {
         rt.block_on(handle).unwrap();
     }
-    assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= 2, "semaphore over-admitted");
+    assert!(
+        peak.load(std::sync::atomic::Ordering::SeqCst) <= 2,
+        "semaphore over-admitted"
+    );
     assert_eq!(sem.available_permits(), 2);
     rt.shutdown(Duration::from_millis(200));
 }
@@ -308,7 +337,10 @@ fn join_cycle_is_detected_instead_of_hanging() {
         }
     }
     assert_eq!(outcomes.len(), 2, "both joiners must finish: {outcomes:?}");
-    assert!(outcomes.iter().any(|(_, err)| *err), "one side must observe the cycle: {outcomes:?}");
+    assert!(
+        outcomes.iter().any(|(_, err)| *err),
+        "one side must observe the cycle: {outcomes:?}"
+    );
     let report = rt.shutdown(Duration::from_millis(200));
     assert!(report.is_clean(), "{report:?}");
 }
@@ -319,16 +351,27 @@ fn blocking_pool_work_does_not_stall_timers_or_tasks() {
     let started = Instant::now();
     let blocking = rt
         .spawn_blocking(|| {
-            let thread = std::thread::current().name().unwrap_or("<unnamed>").to_string();
+            let thread = std::thread::current()
+                .name()
+                .unwrap_or("<unnamed>")
+                .to_string();
             std::thread::sleep(Duration::from_millis(150));
             thread
         })
         .unwrap();
 
     // A normal task must make progress while the blocking job is running.
-    let quick = rt.spawn(async { sleep(Duration::from_millis(20)).await; 1 }).unwrap();
+    let quick = rt
+        .spawn(async {
+            sleep(Duration::from_millis(20)).await;
+            1
+        })
+        .unwrap();
     assert_eq!(rt.block_on(quick).unwrap(), 1);
-    assert!(started.elapsed() < Duration::from_millis(140), "worker was stalled by blocking work");
+    assert!(
+        started.elapsed() < Duration::from_millis(140),
+        "worker was stalled by blocking work"
+    );
 
     let thread_name = rt.block_on(blocking).unwrap();
     assert!(thread_name.contains("blocking"), "ran on {thread_name}");
@@ -346,27 +389,36 @@ fn blocking_pool_panics_become_join_errors() {
 
 #[test]
 fn blocking_pool_backpressure_is_reported() {
-    let config = AsyncConfig::default().with_workers(1).with_blocking(BlockingConfig {
-        max_threads: 1,
-        max_queued: 1,
-        idle_timeout: Duration::from_secs(10),
-    });
+    let config = AsyncConfig::default()
+        .with_workers(1)
+        .with_blocking(BlockingConfig {
+            max_threads: 1,
+            max_queued: 1,
+            idle_timeout: Duration::from_secs(10),
+        });
     // A short submit timeout so overload is reported instead of waiting for a
     // slot to free up mid-test.
     let rt = AsyncRuntime::new(config.with_submit_timeout(Duration::from_millis(20))).unwrap();
-    let first = rt.spawn_blocking(|| std::thread::sleep(Duration::from_millis(300))).unwrap();
+    let first = rt
+        .spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+        .unwrap();
     // Wait until the single thread has picked the job up, otherwise the second
     // job may simply take the free queue slot (a legitimate scheduling order).
     let deadline = Instant::now() + Duration::from_secs(2);
     while rt.stats().blocking.threads < 1 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let second = rt.spawn_blocking(|| std::thread::sleep(Duration::from_millis(300))).unwrap();
+    let second = rt
+        .spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while rt.stats().blocking.queued < 1 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(rt.stats().blocking.queued >= 1, "second job should be queued");
+    assert!(
+        rt.stats().blocking.queued >= 1,
+        "second job should be queued"
+    );
     let err = rt.spawn_blocking(|| ()).unwrap_err();
     assert_eq!(err.kind(), nexa_runtime_core::ErrorKind::ResourceLimit);
     assert!(err.message().contains("blocking queue full"), "{err}");
@@ -444,8 +496,12 @@ fn shutdown_then_spawn_is_refused() {
 #[test]
 fn task_guards_are_released_so_the_ledger_returns_to_zero() {
     let ledger = ResourceRegistry::new(ResourceLimits::default().with_max_live(3)).into_shared();
-    let rt = AsyncRuntime::new(AsyncConfig::default().with_workers(2).with_ledger(Arc::clone(&ledger)))
-        .unwrap();
+    let rt = AsyncRuntime::new(
+        AsyncConfig::default()
+            .with_workers(2)
+            .with_ledger(Arc::clone(&ledger)),
+    )
+    .unwrap();
     let mut handles = Vec::new();
     for _ in 0..3 {
         handles.push(rt.spawn(async { pending::<()>().await }).unwrap());
@@ -468,7 +524,10 @@ fn task_guards_are_released_so_the_ledger_returns_to_zero() {
     assert_eq!(rt.block_on(handle).unwrap(), 1);
     let report = rt.shutdown(Duration::from_millis(100));
     assert!(report.is_clean(), "{report:?}");
-    assert!(ledger.is_clean(), "ledger must be empty after the last task finished");
+    assert!(
+        ledger.is_clean(),
+        "ledger must be empty after the last task finished"
+    );
 }
 
 #[test]
@@ -483,7 +542,12 @@ fn current_task_is_visible_while_polling() {
 #[test]
 fn stats_record_polls_and_queue_shape() {
     let rt = rt(2);
-    let handles: Vec<_> = (0..20).map(|_| rt.spawn(async { sleep(Duration::from_millis(1)).await }).unwrap()).collect();
+    let handles: Vec<_> = (0..20)
+        .map(|_| {
+            rt.spawn(async { sleep(Duration::from_millis(1)).await })
+                .unwrap()
+        })
+        .collect();
     for handle in handles {
         rt.block_on(handle).unwrap();
     }
@@ -494,7 +558,10 @@ fn stats_record_polls_and_queue_shape() {
     let stats = rt.stats();
     assert_eq!(stats.spawned, 20);
     assert_eq!(stats.completed, 20);
-    assert!(stats.polls >= 20, "each task polls at least once: {stats:?}");
+    assert!(
+        stats.polls >= 20,
+        "each task polls at least once: {stats:?}"
+    );
     assert!(stats.queue_peak >= 1);
     assert_eq!(stats.live, 0);
     let rendered = stats.render();

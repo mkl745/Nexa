@@ -43,7 +43,10 @@ impl PartialOrd for Entry {
 impl Ord for Entry {
     fn cmp(&self, other: &Self) -> Ordering {
         // Reversed so `BinaryHeap` (a max-heap) yields the earliest deadline.
-        other.at.cmp(&self.at).then_with(|| other.seq.cmp(&self.seq))
+        other
+            .at
+            .cmp(&self.at)
+            .then_with(|| other.seq.cmp(&self.seq))
     }
 }
 
@@ -80,7 +83,10 @@ impl Timer {
         let handle = std::thread::Builder::new()
             .name(format!("{name}-timer"))
             .spawn(move || drive(driver_inner))?;
-        Ok(Timer { inner, driver: Mutex::new(Some(handle)) })
+        Ok(Timer {
+            inner,
+            driver: Mutex::new(Some(handle)),
+        })
     }
 
     /// A future that completes no earlier than `duration` from now.
@@ -151,7 +157,9 @@ fn drive(inner: Arc<TimerInner>) {
                         }
                         due
                     };
-                    inner.fired.fetch_add(due.len() as u64, AtomicOrdering::Relaxed);
+                    inner
+                        .fired
+                        .fetch_add(due.len() as u64, AtomicOrdering::Relaxed);
                     for entry in due {
                         entry.waker.wake();
                     }
@@ -175,7 +183,12 @@ pub struct Sleep {
 
 impl Sleep {
     fn new(inner: Arc<TimerInner>, deadline: Instant) -> Self {
-        Sleep { inner, deadline, registered: false, done: false }
+        Sleep {
+            inner,
+            deadline,
+            registered: false,
+            done: false,
+        }
     }
 
     /// Deadline this sleep is waiting for.
@@ -205,7 +218,11 @@ impl Future for Sleep {
         {
             let mut heap = lock(&self.inner.heap);
             let seq = self.inner.next_seq.fetch_add(1, AtomicOrdering::Relaxed);
-            heap.push(Entry { at: self.deadline, seq, waker: cx.waker().clone() });
+            heap.push(Entry {
+                at: self.deadline,
+                seq,
+                waker: cx.waker().clone(),
+            });
         }
         if self.registered {
             self.inner.abandoned.fetch_add(1, AtomicOrdering::Relaxed);

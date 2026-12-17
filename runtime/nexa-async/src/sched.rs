@@ -32,8 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use nexa_runtime_core::{ResourceClass, ResourceGuard, ResourceRegistry};
 use nexa_runtime_core::resource::lock;
+use nexa_runtime_core::{ResourceClass, ResourceGuard, ResourceRegistry};
 
 use crate::cancel::CancellationToken;
 use crate::deadlock::{self, TaskId};
@@ -385,10 +385,7 @@ pub(crate) fn worker_loop(sched: Arc<Sched>) {
 }
 
 /// Stops the scheduler and joins the given worker handles.
-pub(crate) fn stop_workers(
-    sched: &Arc<Sched>,
-    workers: &Mutex<Vec<std::thread::JoinHandle<()>>>,
-) {
+pub(crate) fn stop_workers(sched: &Arc<Sched>, workers: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
     sched.stop();
     let handles = std::mem::take(&mut *lock(workers));
     for handle in handles {

@@ -64,7 +64,11 @@ impl WakerList {
     pub(crate) fn wake_one(&self) {
         let waker = {
             let mut list = lock(&self.inner);
-            if list.is_empty() { None } else { Some(list.remove(0)) }
+            if list.is_empty() {
+                None
+            } else {
+                Some(list.remove(0))
+            }
         };
         if let Some(waker) = waker {
             waker.wake();
@@ -92,7 +96,10 @@ pub(crate) struct Completion<T> {
 
 impl<T> Completion<T> {
     pub(crate) fn new() -> Self {
-        Completion { state: Mutex::new(None), wakers: WakerList::new() }
+        Completion {
+            state: Mutex::new(None),
+            wakers: WakerList::new(),
+        }
     }
 
     /// Stores `value` if the cell is empty. Returns false when already filled.
@@ -133,7 +140,9 @@ impl<T> Completion<T> {
 
 impl<T: fmt::Debug> fmt::Debug for Completion<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Completion").field("complete", &self.is_complete()).finish()
+        f.debug_struct("Completion")
+            .field("complete", &self.is_complete())
+            .finish()
     }
 }
 

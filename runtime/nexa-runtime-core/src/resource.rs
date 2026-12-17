@@ -366,7 +366,13 @@ impl ResourceGuard {
     /// ledger (e.g. sockets created outside a runtime). It counts nothing; the
     /// owner is then responsible for its own accounting (`ConnectionStats`).
     pub fn detached(class: ResourceClass) -> ResourceGuard {
-        ResourceGuard { registry: None, class, bytes: 0, id: 0, released: false }
+        ResourceGuard {
+            registry: None,
+            class,
+            bytes: 0,
+            id: 0,
+            released: false,
+        }
     }
 
     /// True when this guard is not backed by a registry.

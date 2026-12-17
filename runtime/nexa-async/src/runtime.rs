@@ -7,8 +7,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use nexa_runtime_core::{ErrorKind, ResourceRegistry, RuntimeError};
 use nexa_runtime_core::resource::lock;
+use nexa_runtime_core::{ErrorKind, ResourceRegistry, RuntimeError};
 
 use crate::blocking::{BlockingConfig, BlockingMetrics, BlockingPool};
 use crate::cancel::CancellationToken;
@@ -37,7 +37,9 @@ pub struct AsyncConfig {
 
 impl Default for AsyncConfig {
     fn default() -> Self {
-        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
         AsyncConfig {
             name: "nexa-async".to_string(),
             workers: workers.clamp(1, 64),
@@ -291,7 +293,9 @@ impl AsyncRuntime {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.inner.blocking.spawn(f, self.inner.config.submit_timeout)
+        self.inner
+            .blocking
+            .spawn(f, self.inner.config.submit_timeout)
     }
 
     /// A future that resolves after `duration`.
@@ -300,7 +304,11 @@ impl AsyncRuntime {
     }
 
     /// Runs `future` with a deadline.
-    pub async fn timeout<F: Future>(&self, duration: Duration, future: F) -> Result<F::Output, Elapsed> {
+    pub async fn timeout<F: Future>(
+        &self,
+        duration: Duration,
+        future: F,
+    ) -> Result<F::Output, Elapsed> {
         let mut sleep = std::pin::pin!(self.sleep(duration));
         let mut future = std::pin::pin!(future);
         std::future::poll_fn(move |cx| {
@@ -429,7 +437,12 @@ impl AsyncRuntime {
         self.inner.timer.shutdown();
         let blocking_before = self.inner.blocking.metrics().completed;
         self.inner.blocking.shutdown(grace);
-        let blocking_completed = self.inner.blocking.metrics().completed.saturating_sub(blocking_before);
+        let blocking_completed = self
+            .inner
+            .blocking
+            .metrics()
+            .completed
+            .saturating_sub(blocking_before);
 
         let metrics = &self.inner.sched.metrics;
         let report = AsyncShutdownReport {
@@ -482,7 +495,12 @@ where
         cancel,
         Arc::downgrade(&(Arc::clone(&task) as Arc<dyn crate::task::Abortable>)),
     );
-    let handle = JoinHandle { id, completion, control: Some(control), wait_edge: None };
+    let handle = JoinHandle {
+        id,
+        completion,
+        control: Some(control),
+        wait_edge: None,
+    };
     Ok((handle, task))
 }
 

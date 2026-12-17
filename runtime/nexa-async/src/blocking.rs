@@ -14,8 +14,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle as ThreadHandle;
 use std::time::{Duration, Instant};
 
-use nexa_runtime_core::{ErrorKind, RuntimeError};
 use nexa_runtime_core::resource::lock;
+use nexa_runtime_core::{ErrorKind, RuntimeError};
 
 use crate::deadlock::TaskId;
 use crate::task::{JoinError, JoinHandle, TaskCompletion};
@@ -108,7 +108,10 @@ impl BlockingPool {
         T: Send + 'static,
     {
         if self.inner.closed.load(Ordering::Acquire) {
-            return Err(RuntimeError::new(ErrorKind::Lifecycle, "blocking pool is shut down"));
+            return Err(RuntimeError::new(
+                ErrorKind::Lifecycle,
+                "blocking pool is shut down",
+            ));
         }
 
         let completion: TaskCompletion<T> = Arc::new(Completion::new());
@@ -121,7 +124,8 @@ impl BlockingPool {
                     job_completion.complete(Ok(value));
                 }
                 Err(payload) => {
-                    job_completion.complete(Err(JoinError::Panicked(crate::panic_message(&*payload))));
+                    job_completion
+                        .complete(Err(JoinError::Panicked(crate::panic_message(&*payload))));
                 }
             }
             inner.completed.fetch_add(1, Ordering::Relaxed);
@@ -177,12 +181,20 @@ impl BlockingPool {
         if threads >= self.inner.config.max_threads {
             return;
         }
-        if self.inner.threads.compare_exchange(threads, threads + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if self
+            .inner
+            .threads
+            .compare_exchange(threads, threads + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return;
         }
         let inner = Arc::clone(&self.inner);
         let name = format!("{}-blocking", self.inner.name);
-        match std::thread::Builder::new().name(name).spawn(move || worker_loop(inner)) {
+        match std::thread::Builder::new()
+            .name(name)
+            .spawn(move || worker_loop(inner))
+        {
             Ok(handle) => lock(&self.workers).push(handle),
             Err(_) => {
                 // Could not start a thread: undo the accounting so a later
@@ -215,7 +227,8 @@ impl BlockingPool {
         self.inner.closed.store(true, Ordering::Release);
         self.inner.signal.notify_all();
         let deadline = Instant::now() + grace;
-        while (!lock(&self.inner.queue).is_empty() || self.inner.threads.load(Ordering::Relaxed) > 0)
+        while (!lock(&self.inner.queue).is_empty()
+            || self.inner.threads.load(Ordering::Relaxed) > 0)
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(1));

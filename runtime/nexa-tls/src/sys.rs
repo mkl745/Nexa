@@ -55,9 +55,12 @@ pub const SSL_CTRL_SET_MIN_PROTO_VERSION: c_int = 123;
 /// `SSL_ctrl` command to set the SNI hostname.
 pub const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 /// SNI name type "host_name".
+// The identifiers in this module intentionally mirror the OpenSSL C names.
+#[allow(non_upper_case_globals)]
 pub const TLSEXT_NAMETYPE_host_name: c_long = 0;
 
 pub type SSL_CTX = c_void;
+#[allow(clippy::upper_case_acronyms)]
 pub type SSL = c_void;
 pub type SSL_METHOD = c_void;
 

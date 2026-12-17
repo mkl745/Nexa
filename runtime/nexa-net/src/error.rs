@@ -79,7 +79,11 @@ pub struct NetError {
 impl NetError {
     /// Builds an error from a classification and message.
     pub fn new(kind: NetErrorKind, message: impl Into<String>) -> Self {
-        NetError { kind, message: message.into(), source: None }
+        NetError {
+            kind,
+            message: message.into(),
+            source: None,
+        }
     }
 
     /// Wraps an `io::Error`.
@@ -115,7 +119,9 @@ impl fmt::Display for NetError {
 
 impl std::error::Error for NetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source.as_ref().map(|e| e as &(dyn std::error::Error + 'static))
+        self.source
+            .as_ref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
     }
 }
 
@@ -153,7 +159,10 @@ mod tests {
             NetErrorKind::from_io(io::ErrorKind::UnexpectedEof),
             NetErrorKind::Closed
         );
-        assert_eq!(NetErrorKind::from_io(io::ErrorKind::Other), NetErrorKind::Other);
+        assert_eq!(
+            NetErrorKind::from_io(io::ErrorKind::Other),
+            NetErrorKind::Other
+        );
     }
 
     #[test]

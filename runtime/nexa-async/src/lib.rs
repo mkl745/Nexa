@@ -69,7 +69,7 @@ pub mod wakers;
 
 pub use blocking::{BlockingConfig, BlockingMetrics, BlockingPool};
 pub use cancel::CancellationToken;
-pub use chan::{RecvError, Receiver, SendError, Sender, channel, oneshot, unbounded};
+pub use chan::{Receiver, RecvError, SendError, Sender, channel, oneshot, unbounded};
 pub use deadlock::{Deadlock, TaskId, current_task};
 pub use runtime::{AsyncConfig, AsyncRuntime, AsyncShutdownReport, AsyncStats, Elapsed};
 pub use scope::{ScopeReport, TaskScope};

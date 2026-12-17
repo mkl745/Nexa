@@ -5,9 +5,7 @@ use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nexa_net::{
-    NetConfig, NetErrorKind, NetStack, Transport, UdpSocket,
-};
+use nexa_net::{NetConfig, NetErrorKind, NetStack, Transport, UdpSocket};
 use nexa_runtime_core::{ResourceClass, ResourceLimits, ResourceRegistry};
 
 fn stack() -> NetStack {
@@ -61,7 +59,11 @@ fn tcp_roundtrip_and_accounting() {
     while stack.stats().live > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(stack.stats().live, 0, "connections must be released on drop");
+    assert_eq!(
+        stack.stats().live,
+        0,
+        "connections must be released on drop"
+    );
 }
 
 #[test]
@@ -72,7 +74,9 @@ fn connection_refused_is_classified() {
     let addr = listener_addr(&probe);
     drop(probe);
 
-    let err = stack.connect_one(addr, Duration::from_millis(200)).unwrap_err();
+    let err = stack
+        .connect_one(addr, Duration::from_millis(200))
+        .unwrap_err();
     assert_eq!(err.kind(), NetErrorKind::ConnectionRefused, "{err}");
 }
 
@@ -98,19 +102,26 @@ fn read_timeout_is_enforced() {
     let err = client.read(&mut buf).unwrap_err();
     let elapsed = start.elapsed();
     assert!(
-        matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
         "unexpected error: {err:?}"
     );
-    assert!(elapsed >= Duration::from_millis(70), "timed out too early: {elapsed:?}");
-    assert!(elapsed < Duration::from_millis(400), "timeout not applied: {elapsed:?}");
+    assert!(
+        elapsed >= Duration::from_millis(70),
+        "timed out too early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "timeout not applied: {elapsed:?}"
+    );
     let _ = server.join();
 }
 
 #[test]
 fn connection_limit_is_enforced() {
-    let stack = NetStack::new(
-        NetConfig::default().with_max_connections(2),
-    );
+    let stack = NetStack::new(NetConfig::default().with_max_connections(2));
     let listener = stack.bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr();
     let _first = stack.connect(addr).expect("first");
@@ -131,7 +142,11 @@ fn ledger_counts_sockets_and_returns_to_zero() {
         let _client = stack.connect(addr).expect("connect");
         assert!(ledger.snapshot().class(ResourceClass::Socket).live >= 2);
     }
-    assert_eq!(ledger.snapshot().class(ResourceClass::Socket).live, 1, "listener still bound");
+    assert_eq!(
+        ledger.snapshot().class(ResourceClass::Socket).live,
+        1,
+        "listener still bound"
+    );
     drop(listener);
     assert_eq!(ledger.snapshot().class(ResourceClass::Socket).live, 0);
     assert!(ledger.is_clean());
@@ -151,7 +166,9 @@ fn try_accept_polls_without_blocking_forever() {
     let stack = stack();
     let listener = stack.bind("127.0.0.1:0").expect("bind");
     let start = Instant::now();
-    let none = listener.try_accept(Duration::from_millis(10)).expect("poll");
+    let none = listener
+        .try_accept(Duration::from_millis(10))
+        .expect("poll");
     assert!(none.is_none());
     assert!(start.elapsed() < Duration::from_secs(1));
 }
@@ -171,7 +188,9 @@ fn udp_roundtrip_and_timeout() {
     assert_eq!(&buf[..len], b"pong");
 
     // Nothing else is pending: the deadline fires.
-    client.set_read_timeout(Some(Duration::from_millis(50))).expect("timeout");
+    client
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("timeout");
     let err = client.recv_from(&mut buf).unwrap_err();
     assert!(UdpSocket::is_timeout(&err), "{err}");
 }

@@ -53,7 +53,11 @@ impl<T> Mutex<T> {
     /// Returns `Err` with a formatted cycle path when the wait would close a
     /// deadlock cycle; the caller must then give up rather than park.
     pub fn lock(&self) -> LockFuture<'_, T> {
-        LockFuture { mutex: self, edge: None, reported: false }
+        LockFuture {
+            mutex: self,
+            edge: None,
+            reported: false,
+        }
     }
 
     /// Takes the lock if it is free.
@@ -62,7 +66,10 @@ impl<T> Mutex<T> {
         let value = slot.take()?;
         let owner = deadlock::current_task().map(|t| t.get()).unwrap_or(1);
         self.waiters.owner.store(owner, Ordering::Release);
-        Some(MutexGuard { mutex: self, value: Some(value) })
+        Some(MutexGuard {
+            mutex: self,
+            value: Some(value),
+        })
     }
 
     /// Id of the task holding the lock (0 when free).
@@ -95,7 +102,10 @@ impl<'a, T> Future for LockFuture<'a, T> {
                 let owner = deadlock::current_task().map(|t| t.get()).unwrap_or(1);
                 this.mutex.waiters.owner.store(owner, Ordering::Release);
                 this.edge = None;
-                return Poll::Ready(Ok(MutexGuard { mutex: this.mutex, value: Some(value) }));
+                return Poll::Ready(Ok(MutexGuard {
+                    mutex: this.mutex,
+                    value: Some(value),
+                }));
             }
         }
 
@@ -138,7 +148,11 @@ pub struct DeadlockReport {
 
 impl fmt::Display for DeadlockReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "deadlock detected waiting for {}: {}", self.what, self.path)
+        write!(
+            f,
+            "deadlock detected waiting for {}: {}",
+            self.what, self.path
+        )
     }
 }
 
@@ -276,7 +290,9 @@ impl<'a> Future for AcquirePermit<'a> {
         }
         if state.available > 0 {
             state.available -= 1;
-            return Poll::Ready(Ok(SemaphorePermit { semaphore: self.semaphore }));
+            return Poll::Ready(Ok(SemaphorePermit {
+                semaphore: self.semaphore,
+            }));
         }
         // FIFO: waiters are woken in registration order by `add_permits`.
         state.waiters.push_back(cx.waker().clone());

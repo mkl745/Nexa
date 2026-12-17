@@ -2,7 +2,9 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream, ToSocketAddrs};
+use std::net::{
+    Shutdown, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream, ToSocketAddrs,
+};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -132,7 +134,12 @@ impl NetStack {
     /// New stack that also counts sockets in the runtime resource ledger, so
     /// `max_live` limits are enforced for `Socket` class entries.
     pub fn with_ledger(config: NetConfig, ledger: Arc<ResourceRegistry>) -> NetStack {
-        NetStack { config, ledger: Some(ledger), tracker: Arc::new(Tracker::default()), shutting_down: Arc::new(AtomicBool::new(false)) }
+        NetStack {
+            config,
+            ledger: Some(ledger),
+            tracker: Arc::new(Tracker::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Configuration in use.
@@ -180,8 +187,15 @@ impl NetStack {
     pub fn bind(&self, addr: impl ToSocketAddrs) -> NetResult<TcpListener> {
         let guard = self.acquire("listener")?;
         let listener = StdTcpListener::bind(addr).map_err(|err| NetError::io("bind", err))?;
-        let local = listener.local_addr().map_err(|err| NetError::io("local_addr", err))?;
-        Ok(TcpListener { inner: listener, local, stack: self.clone(), guard })
+        let local = listener
+            .local_addr()
+            .map_err(|err| NetError::io("local_addr", err))?;
+        Ok(TcpListener {
+            inner: listener,
+            local,
+            stack: self.clone(),
+            guard,
+        })
     }
 
     /// Dials a TCP connection with the configured connect deadline.
@@ -193,7 +207,10 @@ impl NetStack {
     pub fn connect_one(&self, addr: impl ToSocketAddrs, timeout: Duration) -> NetResult<TcpStream> {
         let guard = self.acquire("outbound connection")?;
         let mut last_error = None;
-        for candidate in addr.to_socket_addrs().map_err(|err| NetError::io("resolve", err))? {
+        for candidate in addr
+            .to_socket_addrs()
+            .map_err(|err| NetError::io("resolve", err))?
+        {
             match StdTcpStream::connect_timeout(&candidate, timeout) {
                 Ok(stream) => {
                     return self.wrap(stream, guard);
@@ -218,8 +235,12 @@ impl NetStack {
         stream
             .set_write_timeout(Some(self.config.write_timeout))
             .map_err(|err| NetError::io("set_write_timeout", err))?;
-        let peer = stream.peer_addr().map_err(|err| NetError::io("peer_addr", err))?;
-        let local = stream.local_addr().map_err(|err| NetError::io("local_addr", err))?;
+        let peer = stream
+            .peer_addr()
+            .map_err(|err| NetError::io("peer_addr", err))?;
+        let local = stream
+            .local_addr()
+            .map_err(|err| NetError::io("local_addr", err))?;
         self.tracker.opened.fetch_add(1, Ordering::Relaxed);
         self.tracker.live.fetch_add(1, Ordering::Relaxed);
         Ok(TcpStream {
@@ -261,10 +282,16 @@ impl TcpListener {
     /// which lets an accept loop observe shutdown without a wakeup connection.
     pub fn accept(&self) -> NetResult<TcpStream> {
         if self.stack.is_shutting_down() {
-            return Err(NetError::new(NetErrorKind::ShuttingDown, "listener is shutting down"));
+            return Err(NetError::new(
+                NetErrorKind::ShuttingDown,
+                "listener is shutting down",
+            ));
         }
         let guard = self.stack.acquire("accepted connection")?;
-        let (stream, _peer) = self.inner.accept().map_err(|err| NetError::io("accept", err))?;
+        let (stream, _peer) = self
+            .inner
+            .accept()
+            .map_err(|err| NetError::io("accept", err))?;
         self.stack.wrap(stream, guard)
     }
 
@@ -272,7 +299,10 @@ impl TcpListener {
     /// nothing is pending. Used by poll-style accept loops.
     pub fn try_accept(&self, poll: Duration) -> NetResult<Option<TcpStream>> {
         if self.stack.is_shutting_down() {
-            return Err(NetError::new(NetErrorKind::ShuttingDown, "listener is shutting down"));
+            return Err(NetError::new(
+                NetErrorKind::ShuttingDown,
+                "listener is shutting down",
+            ));
         }
         self.inner
             .set_nonblocking(true)
@@ -368,7 +398,9 @@ impl Read for TcpStream {
         match self.inner.read(buf) {
             Ok(n) => {
                 self.read_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                self.tracker.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
+                self.tracker
+                    .bytes_read
+                    .fetch_add(n as u64, Ordering::Relaxed);
                 Ok(n)
             }
             Err(err) => Err(err),
@@ -381,7 +413,9 @@ impl Write for TcpStream {
         match self.inner.write(buf) {
             Ok(n) => {
                 self.written_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                self.tracker.bytes_written.fetch_add(n as u64, Ordering::Relaxed);
+                self.tracker
+                    .bytes_written
+                    .fetch_add(n as u64, Ordering::Relaxed);
                 Ok(n)
             }
             Err(err) => Err(err),
@@ -439,6 +473,24 @@ impl Transport for TcpStream {
     fn set_timeouts(&self, read: Option<Duration>, write: Option<Duration>) {
         let _ = self.set_read_timeout(read);
         let _ = self.set_write_timeout(write);
+    }
+}
+
+impl Transport for Box<dyn Transport> {
+    fn peer_addr(&self) -> SocketAddr {
+        (**self).peer_addr()
+    }
+
+    fn kind(&self) -> &'static str {
+        (**self).kind()
+    }
+
+    fn shutdown_write(&self) {
+        (**self).shutdown_write()
+    }
+
+    fn set_timeouts(&self, read: Option<Duration>, write: Option<Duration>) {
+        (**self).set_timeouts(read, write)
     }
 }
 

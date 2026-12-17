@@ -140,14 +140,26 @@ impl CancellationToken {
 
     /// Parent token, if this token is not a root.
     pub fn parent(&self) -> Option<CancellationToken> {
-        self.node.parent.as_ref().map(|node| CancellationToken { node: Arc::clone(node) })
+        self.node.parent.as_ref().map(|node| CancellationToken {
+            node: Arc::clone(node),
+        })
     }
 
     /// Number of live descendants (diagnostics; walks the tree).
     pub fn descendant_count(&self) -> usize {
-        let children: Vec<Arc<Node>> =
-            lock(&self.node.children).iter().filter_map(Weak::upgrade).collect();
-        children.iter().map(|c| 1 + CancellationToken { node: Arc::clone(c) }.descendant_count()).sum()
+        let children: Vec<Arc<Node>> = lock(&self.node.children)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        children
+            .iter()
+            .map(|c| {
+                1 + CancellationToken {
+                    node: Arc::clone(c),
+                }
+                .descendant_count()
+            })
+            .sum()
     }
 }
 
@@ -168,7 +180,11 @@ impl Future for Cancelled<'_> {
             // Re-check: cancellation may have landed between the check and the
             // registration (the canceller drains the waker list, so a wake is
             // never lost, but re-checking keeps the fast path single-lock).
-            if self.token.is_cancelled() { Poll::Ready(()) } else { Poll::Pending }
+            if self.token.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
         }
     }
 }

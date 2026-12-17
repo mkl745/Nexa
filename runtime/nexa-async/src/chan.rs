@@ -82,13 +82,17 @@ impl<T> Clone for Sender<T> {
             let mut state = lock(&self.shared.state);
             state.senders += 1;
         }
-        Sender { shared: Arc::clone(&self.shared) }
+        Sender {
+            shared: Arc::clone(&self.shared),
+        }
     }
 }
 
 impl<T> fmt::Debug for Sender<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sender").field("capacity", &self.shared.capacity).finish()
+        f.debug_struct("Sender")
+            .field("capacity", &self.shared.capacity)
+            .finish()
     }
 }
 
@@ -124,7 +128,11 @@ impl<T> Sender<T> {
 
     /// Queues `value`, parking while the bounded queue is full.
     pub fn send(&self, value: T) -> SendFuture<'_, T> {
-        SendFuture { sender: self, value: Some(value), edge: None }
+        SendFuture {
+            sender: self,
+            value: Some(value),
+            edge: None,
+        }
     }
 
     /// Queues `value` without waiting.
@@ -183,7 +191,11 @@ impl<T> Future for SendFuture<'_, T> {
             let value = this.value.take().expect("value present");
             return Poll::Ready(Err(SendError::Closed(value)));
         }
-        let full = this.sender.shared.capacity.is_some_and(|cap| state.queue.len() >= cap);
+        let full = this
+            .sender
+            .shared
+            .capacity
+            .is_some_and(|cap| state.queue.len() >= cap);
         if !full {
             let value = this.value.take().expect("value present");
             state.queue.push_back(Some(value));
@@ -205,7 +217,9 @@ pub struct Receiver<T> {
 
 impl<T> fmt::Debug for Receiver<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Receiver").field("capacity", &self.shared.capacity).finish()
+        f.debug_struct("Receiver")
+            .field("capacity", &self.shared.capacity)
+            .finish()
     }
 }
 
@@ -216,7 +230,9 @@ impl<T> Drop for Receiver<T> {
             state.receiver_alive = false;
             // Dropping queued values releases their resources now rather than
             // at sender-drop time.
-            self.shared.dropped.fetch_add(state.queue.len(), Ordering::Relaxed);
+            self.shared
+                .dropped
+                .fetch_add(state.queue.len(), Ordering::Relaxed);
             state.queue.clear();
         }
         self.shared.closed.store(true, Ordering::Release);
@@ -241,7 +257,11 @@ impl<T> Receiver<T> {
             }
             Some(None) => Err(RecvError::Closed),
             None => {
-                if state.senders == 0 { Err(RecvError::Closed) } else { Err(RecvError::Timeout) }
+                if state.senders == 0 {
+                    Err(RecvError::Closed)
+                } else {
+                    Err(RecvError::Timeout)
+                }
             }
         }
     }
@@ -324,7 +344,12 @@ fn build<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
         closed: AtomicBool::new(false),
         dropped: AtomicUsize::new(0),
     });
-    (Sender { shared: Arc::clone(&shared) }, Receiver { shared })
+    (
+        Sender {
+            shared: Arc::clone(&shared),
+        },
+        Receiver { shared },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -414,8 +439,17 @@ impl<T> Future for OneShotReceiver<T> {
 
 /// Creates a oneshot pair.
 pub fn oneshot<T>() -> (OneShotSender<T>, OneShotReceiver<T>) {
-    let state = Arc::new(StdMutex::new(OneState { value: None, sender_alive: true, waker: None }));
-    (OneShotSender { state: Arc::clone(&state) }, OneShotReceiver { state })
+    let state = Arc::new(StdMutex::new(OneState {
+        value: None,
+        sender_alive: true,
+        waker: None,
+    }));
+    (
+        OneShotSender {
+            state: Arc::clone(&state),
+        },
+        OneShotReceiver { state },
+    )
 }
 
 #[cfg(test)]

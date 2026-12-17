@@ -118,7 +118,9 @@ impl<T> JoinHandle<T> {
 
     /// True once cancellation was requested.
     pub fn is_aborted(&self) -> bool {
-        self.control.as_ref().is_some_and(|c| c.cancel.is_cancelled())
+        self.control
+            .as_ref()
+            .is_some_and(|c| c.cancel.is_cancelled())
     }
 
     /// True once the result is available.
@@ -130,7 +132,6 @@ impl<T> JoinHandle<T> {
     pub fn cancellation(&self) -> Option<CancellationToken> {
         self.control.as_ref().map(|c| c.cancel.clone())
     }
-
 }
 
 impl<T> Future for JoinHandle<T> {
@@ -171,5 +172,9 @@ pub(crate) fn control_for(
     cancel: CancellationToken,
     task: Weak<dyn Abortable>,
 ) -> Arc<TaskControl> {
-    Arc::new(TaskControl { id, cancel, task: Mutex::new(task) })
+    Arc::new(TaskControl {
+        id,
+        cancel,
+        task: Mutex::new(task),
+    })
 }

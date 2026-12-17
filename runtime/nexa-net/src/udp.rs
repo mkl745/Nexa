@@ -29,33 +29,45 @@ impl UdpSocket {
 
     /// Local address.
     pub fn local_addr(&self) -> NetResult<SocketAddr> {
-        self.inner.local_addr().map_err(|err| NetError::io("udp local_addr", err))
+        self.inner
+            .local_addr()
+            .map_err(|err| NetError::io("udp local_addr", err))
     }
 
     /// Sends one datagram.
     pub fn send_to(&self, buf: &[u8], target: SocketAddr) -> NetResult<usize> {
-        self.inner.send_to(buf, target).map_err(|err| NetError::io("udp send_to", err))
+        self.inner
+            .send_to(buf, target)
+            .map_err(|err| NetError::io("udp send_to", err))
     }
 
     /// Receives one datagram, returning the payload length and the sender.
     pub fn recv_from(&self, buf: &mut [u8]) -> NetResult<(usize, SocketAddr)> {
-        self.inner.recv_from(buf).map_err(|err| NetError::io("udp recv_from", err))
+        self.inner
+            .recv_from(buf)
+            .map_err(|err| NetError::io("udp recv_from", err))
     }
 
     /// Connects the socket so `send`/`recv` need no address (and the kernel
     /// filters datagrams from other peers).
     pub fn connect(&self, addr: SocketAddr) -> NetResult<()> {
-        self.inner.connect(addr).map_err(|err| NetError::io("udp connect", err))
+        self.inner
+            .connect(addr)
+            .map_err(|err| NetError::io("udp connect", err))
     }
 
     /// Sends on a connected socket.
     pub fn send(&self, buf: &[u8]) -> NetResult<usize> {
-        self.inner.send(buf).map_err(|err| NetError::io("udp send", err))
+        self.inner
+            .send(buf)
+            .map_err(|err| NetError::io("udp send", err))
     }
 
     /// Receives on a connected socket.
     pub fn recv(&self, buf: &mut [u8]) -> NetResult<usize> {
-        self.inner.recv(buf).map_err(|err| NetError::io("udp recv", err))
+        self.inner
+            .recv(buf)
+            .map_err(|err| NetError::io("udp recv", err))
     }
 
     /// Overrides the receive deadline.

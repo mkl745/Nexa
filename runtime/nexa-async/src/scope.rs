@@ -61,7 +61,11 @@ impl std::fmt::Debug for TaskScope {
 }
 
 impl TaskScope {
-    pub(crate) fn new(inner: Arc<Inner>, parent: &CancellationToken, name: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        inner: Arc<Inner>,
+        parent: &CancellationToken,
+        name: impl Into<String>,
+    ) -> Self {
         TaskScope {
             inner,
             token: parent.child(),
@@ -112,7 +116,8 @@ impl TaskScope {
 
     /// Cancels every member (cooperative: they see it at their next poll).
     pub fn cancel(&self) {
-        self.token.cancel_with(&format!("scope `{}` cancelled", self.name));
+        self.token
+            .cancel_with(&format!("scope `{}` cancelled", self.name));
         for (weak, _) in lock(&self.tasks).iter() {
             if let Some(task) = weak.upgrade() {
                 task.request_stop();
@@ -156,7 +161,8 @@ impl Drop for TaskScope {
         // Dropping a scope is itself a structural guarantee: members are
         // cancelled and force-dropped rather than left running. Waiting would
         // be unsafe here (Drop can run on a worker thread inside a poll).
-        self.token.cancel_with(&format!("scope `{}` dropped", self.name));
+        self.token
+            .cancel_with(&format!("scope `{}` dropped", self.name));
         for (weak, _) in lock(&self.tasks).iter() {
             if let Some(task) = weak.upgrade() {
                 task.force_drop();
