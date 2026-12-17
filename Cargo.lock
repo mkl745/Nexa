@@ -169,6 +169,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-runtime-core"
+version = "0.1.0"
+
+[[package]]
 name = "nexa-sema"
 version = "0.1.0"
 dependencies = [
