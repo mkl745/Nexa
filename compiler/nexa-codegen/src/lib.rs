@@ -155,6 +155,16 @@ pub struct CodegenOptions {
     pub emit_c_path: Option<PathBuf>,
     /// Keep temporary intermediate files for inspection.
     pub keep_temps: bool,
+    /// Reproducible-build mode: when set, every path that can leak into the
+    /// artifact (temporary C file name, build directory, absolute source
+    /// paths) is normalized via `-ffile-prefix-map`, and the C compiler runs
+    /// with a normalized environment (`LC_ALL=C`, `SOURCE_DATE_EPOCH`). Two
+    /// builds of identical inputs from different working directories then
+    /// produce byte-identical artifacts.
+    pub reproducible: bool,
+    /// Value exported as `SOURCE_DATE_EPOCH` to the C compiler when
+    /// `reproducible` is set; defaults to `0` when `None`.
+    pub source_date_epoch: Option<u64>,
     /// MIR optimization statistics to embed in artifact metadata.
     pub opt_stats: OptStats,
 }
@@ -183,6 +193,8 @@ impl CodegenOptions {
             link_args: Vec::new(),
             emit_c_path: None,
             keep_temps: false,
+            reproducible: true,
+            source_date_epoch: None,
             opt_stats: OptStats::default(),
         }
     }

@@ -147,3 +147,64 @@ fn cli_json_diagnostics_on_error_and_e0801() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_package_new_check_build_run_test_and_lockfile() {
+    let dir = tmp_dir("package");
+    let project = dir.join("sample");
+    let create = Command::new(nexa_bin())
+        .args(["new", project.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let check = Command::new(nexa_bin())
+        .arg("check")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let build = Command::new(nexa_bin())
+        .args(["build", "--locked"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(String::from_utf8_lossy(&build.stderr).contains("built bin:sample"));
+    assert!(String::from_utf8_lossy(&build.stdout).is_empty());
+    let run = Command::new(nexa_bin())
+        .arg("run")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello from Nexa\n");
+    let tests = Command::new(nexa_bin())
+        .arg("test")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        tests.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tests.stderr)
+    );
+    assert!(String::from_utf8_lossy(&tests.stderr).contains("1 test(s) passed"));
+    assert!(project.join("nexa.lock").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}

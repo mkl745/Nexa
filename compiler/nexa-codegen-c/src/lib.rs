@@ -65,8 +65,23 @@ impl CodegenBackend for C11Backend {
         let toolchain =
             discover_toolchain(options.cc.as_deref(), &options.target).map_err(link_err)?;
 
+        // Reproducible builds use a fixed C file name inside a per-invocation
+        // scratch directory whose path is prefix-mapped away by the linker
+        // driver, so no PID or temp path can leak into the artifact.
+        let mut scratch_dir: Option<PathBuf> = None;
         let temp_c: PathBuf = if let Some(c_out) = &options.emit_c_path {
             c_out.clone()
+        } else if options.reproducible {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("nexa-build-{}-{seq}", std::process::id()));
+            fs::create_dir_all(&dir).map_err(|e| {
+                link_err(format!(
+                    "failed to create build scratch directory `{}`: {e}",
+                    dir.display()
+                ))
+            })?;
+            scratch_dir = Some(dir.clone());
+            dir.join("nexa_build.c")
         } else {
             let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
             std::env::temp_dir().join(format!("nexa_{}_{}.c", std::process::id(), seq))
@@ -83,6 +98,9 @@ impl CodegenBackend for C11Backend {
         let link_res = compile_c_artifact(&toolchain, &temp_c, options);
         if options.emit_c_path.is_none() && !options.keep_temps {
             let _ = fs::remove_file(&temp_c);
+            if let Some(dir) = &scratch_dir {
+                let _ = fs::remove_dir_all(dir);
+            }
         }
         let link = link_res.map_err(link_err)?;
 

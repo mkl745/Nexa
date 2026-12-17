@@ -13,6 +13,7 @@ members = [
     "compiler/nexa-mir",
     "compiler/nexa-codegen",
     "compiler/nexa-codegen-c",
+    "compiler/nexa-build",
     "compiler/nexa",
 ]
 
@@ -40,5 +41,6 @@ nexa-hir = { path = "compiler/nexa-hir" }
 nexa-mir = { path = "compiler/nexa-mir" }
 nexa-codegen = { path = "compiler/nexa-codegen" }
 nexa-codegen-c = { path = "compiler/nexa-codegen-c" }
+nexa-build = { path = "compiler/nexa-build" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }

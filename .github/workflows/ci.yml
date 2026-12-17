@@ -58,15 +58,20 @@ jobs:
           rustfmt --version
           cargo clippy --version
           rustc --version | grep -q "1.100.1"
-      - name: Build & test Cargo workspace (active once Phase 03 Cargo.toml exists)
+      - name: Build, lint, and test complete workspace
         run: |
-          if [ -f Cargo.toml ]; then
-            cargo fmt --all -- --check
-            cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
-          else
-            echo "SKIP: No Cargo.toml yet (Phase 03 has not started)."
-          fi
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Verify Phase 06 package CLI smoke flow
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cargo run -p nexa -- new "$tmp/smoke"
+          (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- check)
+          (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- build --locked)
+          (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- test)
+
 
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:

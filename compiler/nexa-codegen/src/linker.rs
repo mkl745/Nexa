@@ -167,7 +167,35 @@ pub fn discover_toolchain(
     })
 }
 
+/// Absolute form of `path` relative to the process working directory.
+fn absolutize(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+/// Directory containing `path`, canonicalized when possible (for prefix maps).
+fn parent_dir(path: &Path) -> PathBuf {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    absolutize(&dir)
+        .canonicalize()
+        .unwrap_or_else(|_| absolutize(&dir))
+}
+
 /// Compiles `c_source` into the artifact specified by `options`.
+///
+/// When [`CodegenOptions::reproducible`] is set the compiler runs with a
+/// normalized environment (`LC_ALL=C`, `LANG=C`, `SOURCE_DATE_EPOCH`) from
+/// the temporary build directory, with `-ffile-prefix-map` hiding local
+/// absolute paths, and archives are created with deterministic member
+/// metadata (`ar rcsD`).
 ///
 /// # Errors
 /// Returns a human-readable error message when `cc`, `ar`, or `strip` fails.
@@ -192,6 +220,26 @@ pub fn compile_c_artifact(
     let mut commands = Vec::new();
     let mut stderr_buf = String::new();
 
+    // Reproducible builds compile from the source's own directory with the
+    // file referenced by bare name, so the recorded `DW_AT_comp_dir` is the
+    // scratch directory (mapped to `/nexa-build`) rather than the caller's
+    // working directory.
+    let source_dir = parent_dir(c_source);
+    let source_name = c_source.file_name().map_or_else(
+        || c_source.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let (c_arg, invocation_cwd) = if options.reproducible {
+        (source_name, Some(source_dir.clone()))
+    } else {
+        (c_source.display().to_string(), None)
+    };
+    let output_arg = if options.reproducible {
+        absolutize(&options.output_path).display().to_string()
+    } else {
+        options.output_path.display().to_string()
+    };
+
     let mut base_flags: Vec<String> = vec![
         "-std=c11".into(),
         "-Wall".into(),
@@ -208,6 +256,27 @@ pub fn compile_c_artifact(
 
     if !options.target.triple.is_host() && toolchain.kind == CompilerKind::Clang {
         base_flags.push(format!("--target={}", options.target.triple.raw));
+    }
+
+    let cc_cwd: Option<PathBuf> = invocation_cwd.clone();
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    if options.reproducible {
+        base_flags.push(format!(
+            "-ffile-prefix-map={}=/nexa-build",
+            source_dir.display()
+        ));
+        if let Ok(cwd) = env::current_dir().and_then(|c| c.canonicalize().or(Ok(c))) {
+            let cwd_text = cwd.display().to_string();
+            if cwd != source_dir {
+                base_flags.push(format!("-ffile-prefix-map={cwd_text}=/nexa-source"));
+            }
+        }
+        env_pairs.push(("LC_ALL".into(), "C".into()));
+        env_pairs.push(("LANG".into(), "C".into()));
+        env_pairs.push((
+            "SOURCE_DATE_EPOCH".into(),
+            options.source_date_epoch.unwrap_or(0).to_string(),
+        ));
     }
 
     match options.opt_level {
@@ -236,16 +305,23 @@ pub fn compile_c_artifact(
     match options.artifact_kind {
         ArtifactKind::Executable => {
             let mut args = base_flags;
-            args.push(c_source.display().to_string());
+            args.push(c_arg.clone());
             args.push("-o".into());
-            args.push(options.output_path.display().to_string());
+            args.push(output_arg.clone());
             for flag in &options.target.default_link_args {
                 args.push((*flag).to_string());
             }
             for flag in &options.link_args {
                 args.push(flag.clone());
             }
-            run_cmd(&toolchain.cc, &args, &mut commands, &mut stderr_buf)?;
+            run_cmd_env(
+                &toolchain.cc,
+                &args,
+                cc_cwd.as_deref(),
+                &env_pairs,
+                &mut commands,
+                &mut stderr_buf,
+            )?;
             if options.strip {
                 run_strip(
                     toolchain,
@@ -262,10 +338,17 @@ pub fn compile_c_artifact(
                 args.push("-fPIC".into());
             }
             args.push("-c".into());
-            args.push(c_source.display().to_string());
+            args.push(c_arg.clone());
             args.push("-o".into());
-            args.push(options.output_path.display().to_string());
-            run_cmd(&toolchain.cc, &args, &mut commands, &mut stderr_buf)?;
+            args.push(output_arg.clone());
+            run_cmd_env(
+                &toolchain.cc,
+                &args,
+                cc_cwd.as_deref(),
+                &env_pairs,
+                &mut commands,
+                &mut stderr_buf,
+            )?;
         }
         ArtifactKind::StaticLib => {
             let ar = toolchain.ar.as_ref().ok_or_else(|| {
@@ -277,18 +360,56 @@ pub fn compile_c_artifact(
                 c_args.push("-fPIC".into());
             }
             c_args.push("-c".into());
-            c_args.push(c_source.display().to_string());
+            c_args.push(c_arg.clone());
             c_args.push("-o".into());
-            c_args.push(obj_path.display().to_string());
-            run_cmd(&toolchain.cc, &c_args, &mut commands, &mut stderr_buf)?;
+            c_args.push(if options.reproducible {
+                absolutize(&obj_path).display().to_string()
+            } else {
+                obj_path.display().to_string()
+            });
+            run_cmd_env(
+                &toolchain.cc,
+                &c_args,
+                cc_cwd.as_deref(),
+                &env_pairs,
+                &mut commands,
+                &mut stderr_buf,
+            )?;
             // Remove any stale archive first so deleted members don't linger.
             let _ = std::fs::remove_file(&options.output_path);
+            let archive_arg = if options.reproducible {
+                absolutize(&options.output_path).display().to_string()
+            } else {
+                options.output_path.display().to_string()
+            };
+            // `D` selects deterministic mode (fixed member mtimes/uid/gid).
+            let ar_mode = if options.reproducible { "rcsD" } else { "rcs" };
             let ar_args = vec![
-                "rcs".into(),
-                options.output_path.display().to_string(),
+                ar_mode.into(),
+                archive_arg.clone(),
                 obj_path.display().to_string(),
             ];
-            let res = run_cmd(ar, &ar_args, &mut commands, &mut stderr_buf);
+            let res = run_cmd(ar, &ar_args, &mut commands, &mut stderr_buf).or_else(|err| {
+                // Older `ar` implementations may not accept the `D` modifier;
+                // retry without it while still fixing the timestamp via env.
+                if options.reproducible && err.contains("modifier") {
+                    let mut retry_cmds = Vec::new();
+                    let fallback = vec!["rcs".into(), archive_arg, obj_path.display().to_string()];
+                    run_cmd_env(
+                        ar,
+                        &fallback,
+                        cc_cwd.as_deref(),
+                        &[("ZERO_AR_DATE".into(), "1".into())],
+                        &mut retry_cmds,
+                        &mut stderr_buf,
+                    )
+                    .map(|()| {
+                        commands.extend(retry_cmds);
+                    })
+                } else {
+                    Err(err)
+                }
+            });
             if !options.keep_temps {
                 let _ = std::fs::remove_file(&obj_path);
             }
@@ -300,16 +421,23 @@ pub fn compile_c_artifact(
                 args.push("-fPIC".into());
             }
             args.push("-shared".into());
-            args.push(c_source.display().to_string());
+            args.push(c_arg.clone());
             args.push("-o".into());
-            args.push(options.output_path.display().to_string());
+            args.push(output_arg.clone());
             for flag in &options.target.default_link_args {
                 args.push((*flag).to_string());
             }
             for flag in &options.link_args {
                 args.push(flag.clone());
             }
-            run_cmd(&toolchain.cc, &args, &mut commands, &mut stderr_buf)?;
+            run_cmd_env(
+                &toolchain.cc,
+                &args,
+                cc_cwd.as_deref(),
+                &env_pairs,
+                &mut commands,
+                &mut stderr_buf,
+            )?;
             if options.strip {
                 run_strip(
                     toolchain,
@@ -353,13 +481,31 @@ fn run_cmd(
     commands: &mut Vec<Vec<String>>,
     stderr_buf: &mut String,
 ) -> Result<(), String> {
+    run_cmd_env(program, args, None, &[], commands, stderr_buf)
+}
+
+fn run_cmd_env(
+    program: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+    env_pairs: &[(String, String)],
+    commands: &mut Vec<Vec<String>>,
+    stderr_buf: &mut String,
+) -> Result<(), String> {
     let mut cmd_vec = Vec::with_capacity(args.len() + 1);
     cmd_vec.push(program.display().to_string());
     cmd_vec.extend(args.iter().cloned());
     commands.push(cmd_vec);
 
-    let output = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    for (key, value) in env_pairs {
+        command.env(key, value);
+    }
+    let output = command
         .output()
         .map_err(|e| format!("failed to invoke `{}`: {e}", program.display()))?;
     let stderr = String::from_utf8_lossy(&output.stderr);

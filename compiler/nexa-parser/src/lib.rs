@@ -18,6 +18,10 @@ pub struct Parsed {
     pub program: Program,
     /// Lexer and parser diagnostics in source order.
     pub diagnostics: Diagnostics,
+    /// First unused [`NodeId`] after this parse; tooling that injects
+    /// synthetic nodes into `program` must allocate ids from here upward to
+    /// preserve per-program node-id uniqueness.
+    pub next_node_id: u32,
 }
 
 /// Parses UTF-8 source with the requested syntax surface.
@@ -34,6 +38,7 @@ pub fn parse_lexed(file: FileId, end: u32, surface: Surface, lexed: Lexed) -> Pa
     Parsed {
         program,
         diagnostics: parser.diagnostics,
+        next_node_id: parser.next_id,
     }
 }
 
