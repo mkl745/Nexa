@@ -158,6 +158,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-net"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-nidl"
 version = "0.1.0"
 dependencies = [
@@ -192,6 +200,13 @@ dependencies = [
 [[package]]
 name = "nexa-source"
 version = "0.1.0"
+
+[[package]]
+name = "nexa-tls"
+version = "0.1.0"
+dependencies = [
+ "nexa-net",
+]
 
 [[package]]
 name = "nexa-token"

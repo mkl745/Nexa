@@ -1,0 +1,14 @@
+[package]
+name = "nexa-net"
+description = "Nexa networking: TCP/UDP wrappers, timeouts, connection accounting, error mapping (nxr-sys)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-async = { workspace = true }

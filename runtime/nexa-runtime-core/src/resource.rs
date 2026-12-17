@@ -270,7 +270,7 @@ impl ResourceRegistry {
         drop(ledger);
 
         Ok(ResourceGuard {
-            registry: Arc::clone(self),
+            registry: Some(Arc::clone(self)),
             class,
             bytes,
             id,
@@ -352,7 +352,7 @@ impl ResourceRegistry {
 /// by another thread) — use it only when the count is released elsewhere.
 #[derive(Debug)]
 pub struct ResourceGuard {
-    registry: Arc<ResourceRegistry>,
+    registry: Option<Arc<ResourceRegistry>>,
     class: ResourceClass,
     bytes: u64,
     id: u64,
@@ -360,6 +360,20 @@ pub struct ResourceGuard {
 }
 
 impl ResourceGuard {
+    /// A guard that is not tied to any registry.
+    ///
+    /// Used by code that must produce a guard-shaped value but has no runtime
+    /// ledger (e.g. sockets created outside a runtime). It counts nothing; the
+    /// owner is then responsible for its own accounting (`ConnectionStats`).
+    pub fn detached(class: ResourceClass) -> ResourceGuard {
+        ResourceGuard { registry: None, class, bytes: 0, id: 0, released: false }
+    }
+
+    /// True when this guard is not backed by a registry.
+    pub fn is_detached(&self) -> bool {
+        self.registry.is_none()
+    }
+
     /// Class this guard counts.
     pub fn class(&self) -> ResourceClass {
         self.class
@@ -380,7 +394,9 @@ impl ResourceGuard {
         if self.released {
             return;
         }
-        self.registry.resize(self.class, self.bytes, new_bytes);
+        if let Some(registry) = &self.registry {
+            registry.resize(self.class, self.bytes, new_bytes);
+        }
         self.bytes = new_bytes;
     }
 
@@ -390,7 +406,9 @@ impl ResourceGuard {
             return;
         }
         self.released = true;
-        self.registry.release(self.class, self.bytes);
+        if let Some(registry) = &self.registry {
+            registry.release(self.class, self.bytes);
+        }
     }
 
     /// Forgets the guard without releasing the count. Only for ownership

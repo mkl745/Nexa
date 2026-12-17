@@ -21,6 +21,8 @@ members = [
     "compiler/nexa",
     "runtime/nexa-runtime-core",
     "runtime/nexa-async",
+    "runtime/nexa-net",
+    "runtime/nexa-tls",
 ]
 
 [workspace.package]
@@ -54,5 +56,7 @@ nexa-adapter = { path = "compiler/nexa-adapter" }
 nexa-build = { path = "compiler/nexa-build" }
 nexa-runtime-core = { path = "runtime/nexa-runtime-core" }
 nexa-async = { path = "runtime/nexa-async" }
+nexa-net = { path = "runtime/nexa-net" }
+nexa-tls = { path = "runtime/nexa-tls" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }
