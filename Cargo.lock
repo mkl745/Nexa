@@ -135,6 +135,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-http"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-net",
+ "nexa-runtime-core",
+ "nexa-tls",
+]
+
+[[package]]
 name = "nexa-lexer"
 version = "0.1.0"
 dependencies = [

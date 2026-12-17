@@ -1,0 +1,21 @@
+[package]
+name = "nexa-http"
+description = "Nexa backend framework: HTTP/1.1 server and client, routing, middleware, JSON, validation (nxr-server)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# TLS transport for the server and client (requires nexa-tls/OpenSSL 3).
+tls = ["dep:nexa-tls"]
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-async = { workspace = true }
+nexa-net = { workspace = true }
+nexa-tls = { workspace = true, optional = true }

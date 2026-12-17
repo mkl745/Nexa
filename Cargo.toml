@@ -23,6 +23,7 @@ members = [
     "runtime/nexa-async",
     "runtime/nexa-net",
     "runtime/nexa-tls",
+    "runtime/nexa-http",
 ]
 
 [workspace.package]
@@ -58,5 +59,6 @@ nexa-runtime-core = { path = "runtime/nexa-runtime-core" }
 nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }
 nexa-tls = { path = "runtime/nexa-tls" }
+nexa-http = { path = "runtime/nexa-http" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }
