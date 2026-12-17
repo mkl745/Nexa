@@ -1,0 +1,11 @@
+{
+  "profile": "production",
+  "http": {
+    "bind": "127.0.0.1:8080",
+    "shutdown_ms": 30000,
+    "access_log": true
+  },
+  "db": { "path": "/var/lib/nexa/notes.db", "pool_size": 4, "wal": true },
+  "log": { "level": "info", "format": "json" },
+  "modules": { "http": true, "db": true }
+}

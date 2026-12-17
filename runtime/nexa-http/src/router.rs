@@ -762,7 +762,11 @@ mod tests {
         let err = router
             .dispatch(Request::new(Method::Get, "/a"), &ctx())
             .unwrap_err();
-        assert!(err.detail.unwrap_or_default().contains("async runtime"));
+        assert!(
+            err.internal_detail
+                .unwrap_or_default()
+                .contains("async runtime")
+        );
     }
 
     #[test]

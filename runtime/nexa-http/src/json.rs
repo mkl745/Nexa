@@ -144,6 +144,12 @@ impl Value {
     }
 
     /// Object field lookup.
+    /// Builds a JSON array.
+    pub fn array(items: Vec<Value>) -> Value {
+        Value::Array(items)
+    }
+
+    /// Builds a JSON object from borrowed pairs.
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.as_object().and_then(|map| map.get(key))
     }

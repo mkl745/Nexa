@@ -32,6 +32,8 @@ unsafe extern "C" {
     fn signal(signum: i32, handler: usize) -> usize;
     /// `raise(3)`: sends `signum` to the calling process (used by tests).
     fn raise(signum: i32) -> i32;
+    /// `kill(2)`: sends `signum` to `pid` (supervisors and tests).
+    fn kill(pid: i32, signum: i32) -> i32;
 }
 
 extern "C" fn handle(signum: i32) {
@@ -80,6 +82,26 @@ pub fn raise_sigusr1() -> Result<(), RuntimeError> {
     let rc = unsafe { raise(SIGUSR1) };
     if rc != 0 {
         return Err(RuntimeError::new(ErrorKind::Io, "raise(SIGUSR1) failed"));
+    }
+    Ok(())
+}
+
+/// Sends `signum` to `pid`. Used by supervisors and by the integration tests
+/// that need a real `SIGTERM` instead of the destructive `Child::kill`.
+pub fn send_signal(pid: u32, signum: i32) -> Result<(), RuntimeError> {
+    let Ok(pid) = i32::try_from(pid) else {
+        return Err(RuntimeError::new(
+            ErrorKind::Config,
+            "pid does not fit in i32",
+        ));
+    };
+    // SAFETY: `kill` only delivers a signal; no memory is touched.
+    let rc = unsafe { kill(pid, signum) };
+    if rc != 0 {
+        return Err(RuntimeError::new(
+            ErrorKind::Io,
+            format!("kill({pid}, {signum}) failed"),
+        ));
     }
     Ok(())
 }

@@ -668,6 +668,16 @@ impl Transaction<'_> {
         self.connection.execute(sql, params)
     }
 
+    /// Runs a query inside the transaction that must return exactly one row.
+    pub fn query_one<T>(
+        &self,
+        sql: &str,
+        params: &[Param],
+        mapper: impl FnMut(&Row<'_>) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.connection.query_one(sql, params, mapper)
+    }
+
     /// Runs a query inside the transaction.
     pub fn query<T>(
         &self,

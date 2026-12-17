@@ -523,7 +523,8 @@ impl Response {
 
 /// A framework error that becomes an HTTP response.
 ///
-/// `public_message` is what the client sees; `detail` is logged and never sent.
+/// `public_message` is what the client sees as the RFC 7807 `detail` member;
+/// `internal_detail` is logged and never serialized.
 #[derive(Debug, Clone)]
 pub struct HttpError {
     /// Status code to send.
@@ -534,8 +535,10 @@ pub struct HttpError {
     pub public_message: String,
     /// Per-field validation failures.
     pub fields: Vec<FieldError>,
-    /// Internal detail (logged, not serialized).
-    pub detail: Option<String>,
+    /// Internal detail (logged, never serialized). Renamed from `detail` so it
+    /// cannot be confused with the RFC 7807 `detail` member, which carries the
+    /// public message.
+    pub internal_detail: Option<String>,
     /// Extra headers (e.g. `Allow` on 405).
     pub headers: Headers,
 }
@@ -567,7 +570,7 @@ impl HttpError {
             code: code.into(),
             public_message: message.into(),
             fields: Vec::new(),
-            detail: None,
+            internal_detail: None,
             headers: Headers::new(),
         }
     }
@@ -639,7 +642,7 @@ impl HttpError {
             "internal_error",
             "internal server error",
         );
-        error.detail = Some(detail.into());
+        error.internal_detail = Some(detail.into());
         error
     }
 
@@ -650,7 +653,7 @@ impl HttpError {
 
     /// Attaches internal detail for logs.
     pub fn with_detail(mut self, detail: impl Into<String>) -> HttpError {
-        self.detail = Some(detail.into());
+        self.internal_detail = Some(detail.into());
         self
     }
 
@@ -711,7 +714,7 @@ impl fmt::Display for HttpError {
             self.code,
             self.public_message
         )?;
-        if let Some(detail) = &self.detail {
+        if let Some(detail) = &self.internal_detail {
             write!(f, " [{detail}]")?;
         }
         Ok(())

@@ -227,6 +227,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-server"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-db",
+ "nexa-http",
+ "nexa-platform",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-source"
 version = "0.1.0"
 
