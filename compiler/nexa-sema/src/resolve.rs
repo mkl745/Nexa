@@ -470,6 +470,9 @@ impl crate::Analyzer<'_> {
                         span: item.span,
                     });
                 }
+                ItemKind::Component(_) => {
+                    // UI components are resolved in Phase 09 (9A.1.3+).
+                }
                 ItemKind::Error => {}
             }
         }

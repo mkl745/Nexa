@@ -51,8 +51,19 @@ Diagnostic code families are stable within schema major: E0001–0099 lexical/sy
 | E0603 | Send/Sync/thread-affinity violation | LocalCell on worker |
 | E0701 | unknown/invalid attribute | schema mismatch |
 | E0801 | unsupported target/profile feature | unavailable API |
+| E1010 | missing required property at element site | omitted `on_click` |
+| E1011 | unknown property at element site | misspelled `colour` |
+| E1012 | duplicate property at element site | `text` given twice |
+| E1013 | invalid property declaration | `mut` mode on component property |
+| E1014 | element head does not resolve to a component | function used as element |
+| E1015 | component used outside a view | component called as function |
+| E1016 | invalid component member or view construct | duplicate `on mount` hook |
+| E1017 | event handler is not repeatable | consumes a capture |
+| E1018 | state slot type must be owned | view/reference type in state |
 | W0201 | ignored must-use Result | discarded error |
 | W0420 | potential Shared cycle | strong back edge |
+| W1001 | unkeyed `for` instantiates a stateful component | missing `key` |
+| W1002 | direct state write in a render expression | `set` inside view |
 
 ## 5. Parser recovery and diagnostic stability
 

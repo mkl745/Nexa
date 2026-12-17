@@ -82,6 +82,30 @@ pub(crate) const E0601: &str = "E0601";
 /// Unknown or invalid attribute.
 pub(crate) const E0701: &str = "E0701";
 
+// UI language family (E1000–E1099) — Phase 09 (OQ-UI-10).
+/// Missing required property at an element site.
+pub(crate) const E1010: &str = "E1010";
+/// Unknown property at an element site (includes children block given
+/// to a component that declares no `children`).
+pub(crate) const E1011: &str = "E1011";
+/// Duplicate property at an element site.
+pub(crate) const E1012: &str = "E1012";
+/// Invalid property declaration: mode `mut`, non-binding pattern, or a
+/// `children` property that is not `take children: Vec<ui::Node>`.
+pub(crate) const E1013: &str = "E1013";
+/// Element head does not resolve to a component.
+pub(crate) const E1014: &str = "E1014";
+/// Component used outside a view (called as a function or used as a value).
+pub(crate) const E1015: &str = "E1015";
+/// Invalid component member or view construct: duplicate lifecycle hook;
+/// `break`/`continue` inside a view `for`; `ui::spawn` or other
+/// context-requiring builtin in a render expression.
+pub(crate) const E1016: &str = "E1016";
+/// Event handler is not repeatable (consumes a capture).
+pub(crate) const E1017: &str = "E1017";
+/// State slot type must be an owned type (view/reference type given).
+pub(crate) const E1018: &str = "E1018";
+
 // Warnings.
 /// Unreachable statement or code after a diverging expression.
 pub(crate) const W0101: &str = "W0101";
@@ -89,3 +113,9 @@ pub(crate) const W0101: &str = "W0101";
 pub(crate) const W0201: &str = "W0201";
 /// Match arm that can never match (subsumed by earlier arms).
 pub(crate) const W0210: &str = "W0210";
+
+// UI language warnings (W1001–W1099) — Phase 09 (OQ-UI-10).
+/// Unkeyed `for` instantiates a stateful component (state follows the index).
+pub(crate) const W1001: &str = "W1001";
+/// Direct state write (`set`/`update`/`replace`) in a render expression.
+pub(crate) const W1002: &str = "W1002";
