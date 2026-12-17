@@ -152,6 +152,11 @@ impl crate::Analyzer<'_> {
     // -----------------------------------------------------------------------
 
     /// Creates modules for every unit and declares all top-level items.
+    ///
+    /// Modules are created in deterministic path order (parents before
+    /// children), but `unit_modules` is indexed by **unit declaration order**
+    /// so that every pass can pair `units[i]` with `unit_modules[i]`
+    /// regardless of how the unit list was assembled.
     pub(crate) fn collect_items(&mut self) {
         let mut unit_order: Vec<usize> = (0..self.units.len()).collect();
         unit_order.sort_by_key(|i| {
@@ -162,6 +167,7 @@ impl crate::Analyzer<'_> {
         });
 
         let mut path_to_module: BTreeMap<Vec<String>, ModuleId> = BTreeMap::new();
+        let mut unit_to_module: Vec<Option<ModuleId>> = vec![None; self.units.len()];
         for &i in &unit_order {
             let unit = &self.units[i];
             let parent = if unit.module_path.is_empty() {
@@ -190,8 +196,12 @@ impl crate::Analyzer<'_> {
                 }
             }
             path_to_module.insert(unit.module_path.clone(), module);
-            self.unit_modules.push(module);
+            unit_to_module[i] = Some(module);
         }
+        self.unit_modules = unit_to_module
+            .into_iter()
+            .map(|slot| slot.expect("every unit receives a module"))
+            .collect();
 
         let all_items: Vec<Vec<Item>> = self
             .units

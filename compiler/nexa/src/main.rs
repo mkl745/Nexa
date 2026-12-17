@@ -3,90 +3,116 @@
 //! Subcommands:
 //! - `tokens`  — dump token stream
 //! - `parse`   — dump AST
-//! - `fmt`     — format source
-//! - `check`   — lex, parse, and run semantic analysis (with optional `--diagnostic-format json`)
+//! - `fmt`     — format source (`--check`, `--stdout`)
+//! - `check`   — lex, parse, and run semantic analysis (file or package mode)
 //! - `build`   — compile to native artifact (`bin`, `obj`, `staticlib`, `dylib`) or dump IR (`hir`, `mir`, `c`)
-//! - `run`     — compile to a temporary native executable and execute it
+//! - `run`     — compile and execute (file or package mode)
+//! - `test`    — compile and run `#[test]` functions (package mode)
+//! - `new`     — scaffold a project
+//! - `clean`   — remove build artifacts
+//! - `doctor`  — check toolchain health
 //! - `targets` — list known compilation targets and their verification tier
+
+mod file_mode;
 
 use std::env;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, ExitCode, Stdio};
 
 use nexa_ast::Surface;
-use nexa_codegen::{
-    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, OverflowMode, Sanitizer,
-    TargetSpec, TargetTriple, known_targets,
+use nexa_build::codes;
+use nexa_build::manifest::BuildError;
+use nexa_build::pipeline::{CompileFailure, EmitRequest};
+use nexa_build::sdk::doctor;
+use nexa_build::system::{
+    CacheStatus, Project, System, SystemOptions, TargetOutcome, cache_key, sync_lockfile,
 };
-use nexa_codegen_c::C11Backend;
+use nexa_build::templates::{Template, TemplateSurface, render, write_files};
+use nexa_build::units::{TargetKind, TargetSelect};
+use nexa_codegen::{
+    ArtifactKind, BuildProfile, Sanitizer, TargetSpec, TargetTriple, known_targets,
+};
 use nexa_diag::Diagnostics;
-use nexa_format::format_program;
-use nexa_hir::{dump_crate, lower_to_hir, verify_hir};
-use nexa_lexer::lex;
-use nexa_mir::{OptLevel, OptStats, compile_hir_to_verified_mir, dump_mir};
-use nexa_parser::parse;
-use nexa_sema::analyze_full;
-use nexa_sema::model::SourceUnit;
+use nexa_mir::OptLevel;
 use nexa_source::SourceMap;
 
-static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiagFormat {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiagFormat {
     Text,
     Json,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EmitKind {
-    Artifact(ArtifactKind),
-    Hir,
-    Mir,
-    C,
+#[derive(Debug)]
+pub struct GlobalOpts {
+    pub surface: Option<Surface>,
+    pub diag_format: DiagFormat,
+    pub input: Option<PathBuf>,
+    pub output: Option<PathBuf>,
+    pub emit: Option<EmitRequest>,
+    pub emit_meta: Option<PathBuf>,
+    pub release: bool,
+    pub profile_name: Option<String>,
+    pub opt_level: Option<OptLevel>,
+    pub overflow: nexa_codegen::OverflowMode,
+    pub sanitizers: Vec<Sanitizer>,
+    pub strip: bool,
+    pub no_line_directives: bool,
+    pub keep_temps: bool,
+    pub no_repro: bool,
+    pub source_date_epoch: Option<u64>,
+    pub target: Option<String>,
+    pub cc: Option<PathBuf>,
+    pub link_args: Vec<String>,
+    pub features: Vec<String>,
+    pub all_features: bool,
+    pub locked: bool,
+    pub no_cache: bool,
+    pub check_fmt: bool,
+    pub fmt_stdout: bool,
+    pub template: Option<String>,
+    pub args_after_sep: Vec<String>,
+    pub lib: bool,
+    pub bin: Option<String>,
+    pub filter: Option<String>,
+    pub all_clean: bool,
 }
 
-struct CliOpts {
-    surface: Option<Surface>,
-    diag_format: DiagFormat,
-    input: Option<PathBuf>,
-    output: Option<PathBuf>,
-    emit: EmitKind,
-    emit_meta: Option<PathBuf>,
-    release: bool,
-    opt_level: Option<OptLevel>,
-    overflow: OverflowMode,
-    sanitizers: Vec<Sanitizer>,
-    strip: bool,
-    no_line_directives: bool,
-    keep_temps: bool,
-    target: Option<String>,
-    cc: Option<PathBuf>,
-    link_args: Vec<String>,
-    run_args: Vec<String>,
-}
-
-impl Default for CliOpts {
+impl Default for GlobalOpts {
     fn default() -> Self {
         Self {
             surface: None,
             diag_format: DiagFormat::Text,
             input: None,
             output: None,
-            emit: EmitKind::Artifact(ArtifactKind::Executable),
+            emit: None,
             emit_meta: None,
             release: false,
+            profile_name: None,
             opt_level: None,
-            overflow: OverflowMode::Checked,
+            overflow: nexa_codegen::OverflowMode::Checked,
             sanitizers: Vec::new(),
             strip: false,
             no_line_directives: false,
             keep_temps: false,
+            no_repro: false,
+            source_date_epoch: None,
             target: None,
             cc: None,
             link_args: Vec::new(),
-            run_args: Vec::new(),
+            features: Vec::new(),
+            all_features: false,
+            locked: false,
+            no_cache: false,
+            check_fmt: false,
+            fmt_stdout: false,
+            template: None,
+            args_after_sep: Vec::new(),
+            lib: false,
+            bin: None,
+            filter: None,
+            all_clean: false,
         }
     }
 }
@@ -118,26 +144,26 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        "tokens" | "parse" | "fmt" | "check" | "build" | "run" => {
-            let opts = match parse_args(&raw[1..]) {
+        "tokens" | "parse" | "fmt" | "check" | "build" | "run" | "test" | "new" | "init"
+        | "clean" | "doctor" => {
+            let opts = match parse_args(&raw[1..], accepts_positional_input(cmd)) {
                 Ok(o) => o,
                 Err(msg) => {
                     eprintln!("nexa: {msg}");
                     return ExitCode::from(2);
                 }
             };
-            let Some(input) = opts.input.clone() else {
-                eprintln!("nexa: missing input file for `{cmd}`");
-                print_help();
-                return ExitCode::from(2);
-            };
             match cmd {
-                "tokens" => cmd_tokens(&input, &opts),
-                "parse" => cmd_parse(&input, &opts),
-                "fmt" => cmd_fmt(&input, &opts),
-                "check" => cmd_check(&input, &opts),
-                "build" => cmd_build(&input, &opts),
-                "run" => cmd_run(&input, &opts),
+                "tokens" => require_file_then(&opts, "tokens", file_mode::cmd_tokens),
+                "parse" => require_file_then(&opts, "parse", file_mode::cmd_parse),
+                "fmt" => cmd_fmt(&opts),
+                "check" => cmd_check(&opts),
+                "build" => cmd_build(&opts),
+                "run" => cmd_run(&opts),
+                "test" => cmd_test(&opts),
+                "new" | "init" => cmd_new(cmd, &opts),
+                "clean" => cmd_clean(&opts),
+                "doctor" => cmd_doctor(&opts),
                 _ => unreachable!(),
             }
         }
@@ -149,29 +175,45 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<CliOpts, String> {
-    let mut opts = CliOpts::default();
+/// Whether the command treats a bare positional argument as an input path.
+fn accepts_positional_input(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "tokens" | "parse" | "check" | "build" | "run" | "fmt" | "test" | "clean" | "new" | "init"
+    )
+}
+
+fn require_file_then(
+    opts: &GlobalOpts,
+    cmd: &str,
+    f: impl FnOnce(&Path, &GlobalOpts) -> ExitCode,
+) -> ExitCode {
+    let Some(input) = opts.input.clone() else {
+        eprintln!("nexa: missing input file for `{cmd}`");
+        return ExitCode::from(2);
+    };
+    f(&input, opts)
+}
+
+pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts, String> {
+    let mut opts = GlobalOpts::default();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         if a == "--" {
-            opts.run_args.extend(args[i + 1..].iter().cloned());
+            opts.args_after_sep.extend(args[i + 1..].iter().cloned());
             break;
+        }
+        if let Some((k, v)) = a.split_once('=') {
+            merge_eq_flag(&mut opts, k, v)?;
+            i += 1;
+            continue;
         }
         match a {
             "--surface" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--surface` requires a value")?;
-                opts.surface = Some(match v.as_str() {
-                    "compact" => Surface::Compact,
-                    "pro" => Surface::Pro,
-                    "mixed" => Surface::Mixed,
-                    other => {
-                        return Err(format!(
-                            "invalid surface `{other}` (expected compact|pro|mixed)"
-                        ));
-                    }
-                });
+                opts.surface = Some(parse_surface(v)?);
             }
             "--diagnostic-format" => {
                 i += 1;
@@ -196,20 +238,7 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
             "--emit" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--emit` requires a value")?;
-                opts.emit = match v.as_str() {
-                    "bin" | "exe" => EmitKind::Artifact(ArtifactKind::Executable),
-                    "obj" | "o" => EmitKind::Artifact(ArtifactKind::Object),
-                    "staticlib" | "a" => EmitKind::Artifact(ArtifactKind::StaticLib),
-                    "dylib" | "cdylib" | "so" => EmitKind::Artifact(ArtifactKind::SharedLib),
-                    "hir" => EmitKind::Hir,
-                    "mir" => EmitKind::Mir,
-                    "c" | "c11" => EmitKind::C,
-                    other => {
-                        return Err(format!(
-                            "invalid `--emit` value `{other}` (expected bin|obj|staticlib|dylib|hir|mir|c)"
-                        ));
-                    }
-                };
+                opts.emit = Some(parse_emit(v)?);
             }
             "--emit-meta" => {
                 i += 1;
@@ -217,17 +246,15 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
                 opts.emit_meta = Some(PathBuf::from(v));
             }
             "--release" => opts.release = true,
+            "--profile" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--profile` requires a value")?;
+                opts.profile_name = Some(v.clone());
+            }
             "--opt-level" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--opt-level` requires 0, 1, or 2")?;
-                opts.opt_level = Some(match v.as_str() {
-                    "0" | "O0" => OptLevel::O0,
-                    "1" | "O1" => OptLevel::O1,
-                    "2" | "O2" => OptLevel::O2,
-                    other => {
-                        return Err(format!("invalid `--opt-level` `{other}` (expected 0|1|2)"));
-                    }
-                });
+                opts.opt_level = Some(parse_opt_level(v)?);
             }
             "--overflow" => {
                 i += 1;
@@ -235,8 +262,8 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
                     .get(i)
                     .ok_or("`--overflow` requires `checked` or `wrap`")?;
                 opts.overflow = match v.as_str() {
-                    "checked" => OverflowMode::Checked,
-                    "wrap" => OverflowMode::Wrap,
+                    "checked" => nexa_codegen::OverflowMode::Checked,
+                    "wrap" => nexa_codegen::OverflowMode::Wrap,
                     other => {
                         return Err(format!(
                             "invalid `--overflow` `{other}` (expected checked|wrap)"
@@ -249,30 +276,22 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
                 let v = args
                     .get(i)
                     .ok_or("`--sanitize` requires a comma-separated list")?;
-                for part in v.split(',') {
-                    match part.trim() {
-                        "address" | "asan" => {
-                            if !opts.sanitizers.contains(&Sanitizer::Address) {
-                                opts.sanitizers.push(Sanitizer::Address);
-                            }
-                        }
-                        "undefined" | "ubsan" => {
-                            if !opts.sanitizers.contains(&Sanitizer::Undefined) {
-                                opts.sanitizers.push(Sanitizer::Undefined);
-                            }
-                        }
-                        "" => {}
-                        other => {
-                            return Err(format!(
-                                "invalid sanitizer `{other}` (expected address, undefined)"
-                            ));
-                        }
-                    }
-                }
+                add_sanitizers(&mut opts, v)?;
             }
             "--strip" => opts.strip = true,
             "--no-line-directives" => opts.no_line_directives = true,
             "--keep-temps" => opts.keep_temps = true,
+            "--no-reproducible" | "--no-repro" => opts.no_repro = true,
+            "--source-date-epoch" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--source-date-epoch` requires a number")?;
+                opts.source_date_epoch = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid `--source-date-epoch` `{v}`"))?,
+                );
+            }
             "--target" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--target` requires a triple")?;
@@ -288,16 +307,38 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
                 let v = args.get(i).ok_or("`--link-arg` requires an argument")?;
                 opts.link_args.push(v.clone());
             }
-            flag if flag.starts_with("--") => {
-                if let Some((k, v)) = flag.split_once('=') {
-                    let pair = vec![k.to_string(), v.to_string()];
-                    merge_flag(&mut opts, &pair)?;
-                } else {
-                    return Err(format!("unknown flag `{flag}`"));
-                }
+            "--features" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--features` requires a list")?;
+                add_features(&mut opts, v);
+            }
+            "--all-features" => opts.all_features = true,
+            "--locked" => opts.locked = true,
+            "--no-cache" => opts.no_cache = true,
+            "--check" => opts.check_fmt = true,
+            "--stdout" => opts.fmt_stdout = true,
+            "--template" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--template` requires a value")?;
+                opts.template = Some(v.clone());
+            }
+            "--lib" => opts.lib = true,
+            "--bin" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--bin` requires a target name")?;
+                opts.bin = Some(v.clone());
+            }
+            "--filter" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--filter` requires a pattern")?;
+                opts.filter = Some(v.clone());
+            }
+            "--all" => opts.all_clean = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown flag `{flag}`"));
             }
             pos => {
-                if opts.input.is_none() {
+                if positional_input && opts.input.is_none() {
                     opts.input = Some(PathBuf::from(pos));
                 } else {
                     return Err(format!("unexpected positional argument `{pos}`"));
@@ -309,365 +350,299 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
     Ok(opts)
 }
 
-fn merge_flag(opts: &mut CliOpts, pair: &[String]) -> Result<(), String> {
-    let sub = parse_args(pair)?;
-    if let Some(s) = sub.surface {
-        opts.surface = Some(s);
-    }
-    if pair[0] == "--diagnostic-format" {
-        opts.diag_format = sub.diag_format;
-    }
-    if let Some(o) = sub.output {
-        opts.output = Some(o);
-    }
-    if pair[0] == "--emit" {
-        opts.emit = sub.emit;
-    }
-    if let Some(m) = sub.emit_meta {
-        opts.emit_meta = Some(m);
-    }
-    if let Some(l) = sub.opt_level {
-        opts.opt_level = Some(l);
-    }
-    if pair[0] == "--overflow" {
-        opts.overflow = sub.overflow;
-    }
-    for s in sub.sanitizers {
-        if !opts.sanitizers.contains(&s) {
-            opts.sanitizers.push(s);
+fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> {
+    match k {
+        "--surface" => opts.surface = Some(parse_surface(v)?),
+        "--diagnostic-format" => {
+            opts.diag_format = match v {
+                "text" => DiagFormat::Text,
+                "json" => DiagFormat::Json,
+                other => {
+                    return Err(format!(
+                        "invalid diagnostic format `{other}` (expected text|json)"
+                    ));
+                }
+            };
         }
+        "--output" => opts.output = Some(PathBuf::from(v)),
+        "--emit" => opts.emit = Some(parse_emit(v)?),
+        "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
+        "--profile" => opts.profile_name = Some(v.to_string()),
+        "--opt-level" => opts.opt_level = Some(parse_opt_level(v)?),
+        "--overflow" => {
+            opts.overflow = match v {
+                "checked" => nexa_codegen::OverflowMode::Checked,
+                "wrap" => nexa_codegen::OverflowMode::Wrap,
+                other => {
+                    return Err(format!(
+                        "invalid `--overflow` `{other}` (expected checked|wrap)"
+                    ));
+                }
+            };
+        }
+        "--sanitize" => add_sanitizers(opts, v)?,
+        "--source-date-epoch" => {
+            opts.source_date_epoch = Some(
+                v.parse::<u64>()
+                    .map_err(|_| format!("invalid `--source-date-epoch` `{v}`"))?,
+            );
+        }
+        "--target" => opts.target = Some(v.to_string()),
+        "--cc" => opts.cc = Some(PathBuf::from(v)),
+        "--link-arg" => opts.link_args.push(v.to_string()),
+        "--features" => add_features(opts, v),
+        "--template" => opts.template = Some(v.to_string()),
+        "--bin" => opts.bin = Some(v.to_string()),
+        "--filter" => opts.filter = Some(v.to_string()),
+        other => return Err(format!("unknown flag `{other}`")),
     }
-    if let Some(t) = sub.target {
-        opts.target = Some(t);
-    }
-    if let Some(c) = sub.cc {
-        opts.cc = Some(c);
-    }
-    opts.link_args.extend(sub.link_args);
     Ok(())
 }
 
-fn read_source(path: &Path) -> Result<(SourceMap, nexa_source::FileId, String), ExitCode> {
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("nexa: cannot read {}: {e}", path.display());
-            return Err(ExitCode::from(2));
+fn parse_surface(v: &str) -> Result<Surface, String> {
+    match v {
+        "compact" => Ok(Surface::Compact),
+        "pro" => Ok(Surface::Pro),
+        "mixed" => Ok(Surface::Mixed),
+        other => Err(format!(
+            "invalid surface `{other}` (expected compact|pro|mixed)"
+        )),
+    }
+}
+
+fn parse_emit(v: &str) -> Result<EmitRequest, String> {
+    Ok(match v {
+        "bin" | "exe" => EmitRequest::Artifact(ArtifactKind::Executable),
+        "obj" | "o" => EmitRequest::Artifact(ArtifactKind::Object),
+        "staticlib" | "a" => EmitRequest::Artifact(ArtifactKind::StaticLib),
+        "dylib" | "cdylib" | "so" => EmitRequest::Artifact(ArtifactKind::SharedLib),
+        "hir" => EmitRequest::Hir,
+        "mir" => EmitRequest::Mir,
+        "c" | "c11" => EmitRequest::C,
+        other => {
+            return Err(format!(
+                "invalid `--emit` value `{other}` (expected bin|obj|staticlib|dylib|hir|mir|c)"
+            ));
         }
-    };
-    let mut sources = SourceMap::new();
-    let file = sources.add_file(path.to_path_buf(), source.clone());
-    Ok((sources, file, source))
+    })
 }
 
-fn cmd_tokens(input: &Path, opts: &CliOpts) -> ExitCode {
-    let Ok((sources, file, source)) = read_source(input) else {
-        return ExitCode::from(2);
-    };
-    let result = lex(file, &source);
-    for token in &result.tokens {
-        println!(
-            "{}\t{}..{}\t{:?}",
-            token.kind.name(),
-            token.span.start.0,
-            token.span.end.0,
-            token.text
-        );
-    }
-    emit_diagnostics(&result.diagnostics, &sources, opts.diag_format);
-    if result.diagnostics.has_errors() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
+fn parse_opt_level(v: &str) -> Result<OptLevel, String> {
+    match v {
+        "0" | "O0" => Ok(OptLevel::O0),
+        "1" | "O1" => Ok(OptLevel::O1),
+        "2" | "O2" => Ok(OptLevel::O2),
+        other => Err(format!("invalid `--opt-level` `{other}` (expected 0|1|2)")),
     }
 }
 
-fn cmd_parse(input: &Path, opts: &CliOpts) -> ExitCode {
-    let surface = opts.surface.unwrap_or(Surface::Compact);
-    let Ok((sources, file, source)) = read_source(input) else {
-        return ExitCode::from(2);
-    };
-    let result = parse(file, &source, surface);
-    println!("{:#?}", result.program);
-    emit_diagnostics(&result.diagnostics, &sources, opts.diag_format);
-    if result.diagnostics.has_errors() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-fn cmd_fmt(input: &Path, opts: &CliOpts) -> ExitCode {
-    let surface = opts.surface.unwrap_or(Surface::Compact);
-    let Ok((sources, file, source)) = read_source(input) else {
-        return ExitCode::from(2);
-    };
-    let result = parse(file, &source, surface);
-    emit_diagnostics(&result.diagnostics, &sources, opts.diag_format);
-    match format_program(&result.program, surface) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
+fn add_sanitizers(opts: &mut GlobalOpts, v: &str) -> Result<(), String> {
+    for part in v.split(',') {
+        match part.trim() {
+            "address" | "asan" => {
+                if !opts.sanitizers.contains(&Sanitizer::Address) {
+                    opts.sanitizers.push(Sanitizer::Address);
+                }
+            }
+            "undefined" | "ubsan" => {
+                if !opts.sanitizers.contains(&Sanitizer::Undefined) {
+                    opts.sanitizers.push(Sanitizer::Undefined);
+                }
+            }
+            "" => {}
+            other => {
+                return Err(format!(
+                    "invalid sanitizer `{other}` (expected address, undefined)"
+                ));
+            }
         }
-        Err(_) => ExitCode::from(1),
     }
+    Ok(())
 }
 
-fn cmd_check(input: &Path, opts: &CliOpts) -> ExitCode {
-    let surface = opts.surface.unwrap_or(Surface::Compact);
-    let Ok((mut sources, file, source)) = read_source(input) else {
-        return ExitCode::from(2);
-    };
-    let parsed = parse(file, &source, surface);
-    if parsed.diagnostics.has_errors() {
-        emit_diagnostics(&parsed.diagnostics, &sources, opts.diag_format);
-        return ExitCode::from(1);
-    }
-    let unit = SourceUnit {
-        file,
-        module_path: Vec::new(),
-        program: parsed.program,
-    };
-    let (model, diagnostics) = nexa_sema::analyze(vec![unit], &mut sources, surface);
-    emit_diagnostics(&diagnostics, &sources, opts.diag_format);
-    if diagnostics.has_errors() {
-        return ExitCode::from(1);
-    }
-    println!(
-        "check passed: {} function(s) analyzed",
-        model.functions.len()
-    );
-    ExitCode::SUCCESS
-}
-
-fn cmd_build(input: &Path, opts: &CliOpts) -> ExitCode {
-    let surface = opts.surface.unwrap_or(Surface::Mixed);
-    let Ok((mut sources, file, source)) = read_source(input) else {
-        return ExitCode::from(2);
-    };
-    let parsed = parse(file, &source, surface);
-    if parsed.diagnostics.has_errors() {
-        emit_diagnostics(&parsed.diagnostics, &sources, opts.diag_format);
-        return ExitCode::from(1);
-    }
-    let unit = SourceUnit {
-        file,
-        module_path: Vec::new(),
-        program: parsed.program,
-    };
-    let analysis = analyze_full(vec![unit], &mut sources, surface);
-    if analysis.diagnostics.has_errors() {
-        emit_diagnostics(&analysis.diagnostics, &sources, opts.diag_format);
-        return ExitCode::from(1);
-    }
-
-    let (hir, hir_diags) = lower_to_hir(&analysis);
-    if hir_diags.has_errors() {
-        emit_diagnostics(&hir_diags, &sources, opts.diag_format);
-        return ExitCode::from(1);
-    }
-    let hir_ver = verify_hir(&hir);
-    if hir_ver.has_errors() {
-        emit_diagnostics(&hir_ver, &sources, opts.diag_format);
-        return ExitCode::from(1);
-    }
-    if opts.emit == EmitKind::Hir {
-        let text = dump_crate(&hir);
-        return write_text_output(opts.output.as_deref(), &text);
-    }
-
-    let profile = if opts.release {
-        BuildProfile::Release
-    } else {
-        BuildProfile::Debug
-    };
-    let opt_level = opts.opt_level.unwrap_or(match profile {
-        BuildProfile::Debug => OptLevel::O0,
-        BuildProfile::Release => OptLevel::O2,
-    });
-
-    let (verified, opt_stats): (_, OptStats) = match compile_hir_to_verified_mir(&hir, opt_level) {
-        Ok(pair) => pair,
-        Err(diags) => {
-            emit_diagnostics(&diags, &sources, opts.diag_format);
-            return ExitCode::from(1);
+fn add_features(opts: &mut GlobalOpts, v: &str) {
+    for part in v.split(',') {
+        let name = part.trim();
+        if !name.is_empty() && !opts.features.iter().any(|f| f == name) {
+            opts.features.push(name.to_string());
         }
-    };
-
-    if opts.emit == EmitKind::Mir {
-        let text = dump_mir(verified.program());
-        return write_text_output(opts.output.as_deref(), &text);
     }
+}
 
+/// In package mode, an explicit path is a project input when it is a
+/// directory, a manifest, or a package root file (`src/main.nx`, `src/lib.nx`),
+/// or a source file nested inside a directory that has a `nexa.toml`.
+fn is_package_mode(input: &Path) -> bool {
+    if input.is_dir() {
+        return true;
+    }
+    let name = input.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name == "nexa.toml" {
+        return true;
+    }
+    if matches!(name, "main.nx" | "lib.nx")
+        && let Some(parent) = input.parent()
+        && (parent.join("nexa.toml").is_file()
+            || parent
+                .parent()
+                .is_some_and(|p| p.join("nexa.toml").is_file()))
+    {
+        return true;
+    }
+    if let Some(abs) = input.canonicalize().ok()
+        && let Some(parent) = input.parent()
+        && parent.join("nexa.toml").is_file()
+    {
+        let _ = abs;
+        return true;
+    }
+    false
+}
+
+fn project_input(input: Option<&Path>) -> PathBuf {
+    input
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+fn build_system_options(opts: &GlobalOpts) -> Result<SystemOptions, ExitCode> {
     let target = match &opts.target {
         Some(t) => match TargetTriple::parse(t) {
             Ok(tr) => TargetSpec::from_triple(&tr),
             Err(e) => {
                 eprintln!("nexa: {e}");
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         },
         None => TargetSpec::host(),
     };
-
-    let artifact_kind = match opts.emit {
-        EmitKind::Artifact(k) => k,
-        EmitKind::C => {
-            if verified.program().entry.is_some() {
-                ArtifactKind::Executable
-            } else {
-                ArtifactKind::Object
+    let profile = if opts.release {
+        BuildProfile::Release
+    } else if let Some(name) = &opts.profile_name {
+        match name.as_str() {
+            "dev" | "debug" => BuildProfile::Debug,
+            "release" => BuildProfile::Release,
+            other => {
+                eprintln!("nexa: unknown profile `{other}` (expected dev|release)");
+                return Err(ExitCode::from(2));
             }
-        }
-        EmitKind::Hir | EmitKind::Mir => unreachable!(),
-    };
-
-    let out_path = opts
-        .output
-        .clone()
-        .unwrap_or_else(|| default_output_path(input, &target, artifact_kind));
-
-    let mut cg_opts = CodegenOptions::for_host(out_path, profile);
-    cg_opts.target = target;
-    cg_opts.artifact_kind = artifact_kind;
-    cg_opts.opt_level = opt_level;
-    cg_opts.overflow = opts.overflow;
-    cg_opts.line_directives = !opts.no_line_directives;
-    cg_opts.strip = opts.strip;
-    cg_opts.sanitizers = opts.sanitizers.clone();
-    cg_opts.cc = opts.cc.clone();
-    cg_opts.link_args = opts.link_args.clone();
-    cg_opts.keep_temps = opts.keep_temps;
-    cg_opts.opt_stats = opt_stats;
-
-    if opts.emit == EmitKind::C {
-        match nexa_codegen_c::emit_c11(&verified, &sources, &cg_opts) {
-            Ok((c_src, _)) => return write_text_output(opts.output.as_deref(), &c_src),
-            Err(diags) => {
-                emit_diagnostics(&diags, &sources, opts.diag_format);
-                return ExitCode::from(1);
-            }
-        }
-    }
-
-    let backend = C11Backend;
-    match backend.emit_and_link(&verified, &sources, &cg_opts) {
-        Ok(res) => {
-            for w in &res.warnings {
-                eprintln!("warning: {w}");
-            }
-            if let Some(meta_path) = &opts.emit_meta
-                && let Err(e) = fs::write(meta_path, res.metadata.to_json())
-            {
-                eprintln!(
-                    "nexa: failed to write metadata `{}`: {e}",
-                    meta_path.display()
-                );
-                return ExitCode::from(2);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(diags) => {
-            emit_diagnostics(&diags, &sources, opts.diag_format);
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn cmd_run(input: &Path, opts: &CliOpts) -> ExitCode {
-    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_bin = opts.output.clone().unwrap_or_else(|| {
-        let stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("nexa_bin");
-        env::temp_dir().join(format!("nexa_run_{stem}_{}_{}", std::process::id(), seq))
-    });
-    let build_opts = CliOpts {
-        surface: opts.surface,
-        diag_format: opts.diag_format,
-        input: opts.input.clone(),
-        output: Some(tmp_bin.clone()),
-        emit: EmitKind::Artifact(ArtifactKind::Executable),
-        emit_meta: opts.emit_meta.clone(),
-        release: opts.release,
-        opt_level: opts.opt_level,
-        overflow: opts.overflow,
-        sanitizers: opts.sanitizers.clone(),
-        strip: opts.strip,
-        no_line_directives: opts.no_line_directives,
-        keep_temps: opts.keep_temps,
-        target: opts.target.clone(),
-        cc: opts.cc.clone(),
-        link_args: opts.link_args.clone(),
-        run_args: Vec::new(),
-    };
-    let status = cmd_build(input, &build_opts);
-    if status != ExitCode::SUCCESS {
-        return status;
-    }
-    let exec = Command::new(&tmp_bin).args(&opts.run_args).status();
-    if opts.output.is_none() && !opts.keep_temps {
-        let _ = fs::remove_file(&tmp_bin);
-    }
-    match exec {
-        Ok(st) => {
-            if let Some(code) = st.code() {
-                ExitCode::from((code & 0xff) as u8)
-            } else {
-                // Terminated by signal (e.g. SIGABRT on panic).
-                ExitCode::from(101)
-            }
-        }
-        Err(e) => {
-            eprintln!("nexa: failed to execute `{}`: {e}", tmp_bin.display());
-            ExitCode::from(126)
-        }
-    }
-}
-
-fn default_output_path(input: &Path, target: &TargetSpec, kind: ArtifactKind) -> PathBuf {
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("a.out");
-    let dir = input
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    match kind {
-        ArtifactKind::Executable => dir.join(format!("{stem}{}", target.exe_suffix)),
-        ArtifactKind::Object => dir.join(format!("{stem}{}", target.obj_suffix)),
-        ArtifactKind::StaticLib => dir.join(format!(
-            "{}{stem}{}",
-            target.staticlib_prefix, target.staticlib_suffix
-        )),
-        ArtifactKind::SharedLib => dir.join(format!(
-            "{}{stem}{}",
-            target.dylib_prefix, target.dylib_suffix
-        )),
-    }
-}
-
-fn write_text_output(path: Option<&Path>, text: &str) -> ExitCode {
-    if let Some(p) = path {
-        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty())
-            && let Err(e) = fs::create_dir_all(parent)
-        {
-            eprintln!("nexa: cannot create `{}`: {e}", parent.display());
-            return ExitCode::from(2);
-        }
-        if let Err(e) = fs::write(p, text) {
-            eprintln!("nexa: cannot write `{}`: {e}", p.display());
-            return ExitCode::from(2);
         }
     } else {
-        print!("{text}");
-    }
-    ExitCode::SUCCESS
+        BuildProfile::Debug
+    };
+    let mut o = SystemOptions::for_target(target);
+    o.profile = profile;
+    o.opt_level = opts.opt_level;
+    o.overflow = opts.overflow;
+    o.strip = opts.strip;
+    o.line_directives = !opts.no_line_directives;
+    o.sanitizers = opts.sanitizers.clone();
+    o.cc = opts.cc.clone();
+    o.link_args = opts.link_args.clone();
+    o.keep_temps = opts.keep_temps;
+    o.reproducible = !opts.no_repro;
+    o.source_date_epoch = opts.source_date_epoch;
+    o.features = opts.features.clone();
+    o.all_features = opts.all_features;
+    o.surface = opts.surface;
+    o.locked = opts.locked;
+    o.no_cache = opts.no_cache;
+    o.test_filter = opts.filter.clone();
+    Ok(o)
 }
 
-fn emit_diagnostics(diagnostics: &Diagnostics, sources: &SourceMap, format: DiagFormat) {
+/// Parses env for `NEXA_CACHE_DIR`? (handled by `CachePaths::discover`.)
+fn target_select(opts: &GlobalOpts) -> Result<TargetSelect, String> {
+    if opts.lib && opts.bin.is_some() {
+        return Err("`--lib` and `--bin` are mutually exclusive".to_string());
+    }
+    if opts.lib {
+        Ok(TargetSelect::Lib)
+    } else if let Some(name) = &opts.bin {
+        Ok(TargetSelect::Bin(name.clone()))
+    } else {
+        Ok(TargetSelect::Default)
+    }
+}
+
+fn report_build_error(err: &BuildError, format: DiagFormat) -> ExitCode {
+    emit_build_errors(std::slice::from_ref(err), format);
+    ExitCode::from(1)
+}
+
+fn emit_build_errors(errors: &[BuildError], format: DiagFormat) {
+    match format {
+        DiagFormat::Text => {
+            for e in errors {
+                eprintln!("{}", format_build_error_text(e));
+            }
+        }
+        DiagFormat::Json => {
+            eprint!("[");
+            for (i, e) in errors.iter().enumerate() {
+                if i > 0 {
+                    eprint!(",");
+                }
+                eprint!("{}", build_error_json(e));
+            }
+            eprintln!("]");
+        }
+    }
+}
+
+fn format_build_error_text(e: &BuildError) -> String {
+    let mut out = format!("error[{}]: {}", e.code, e.message);
+    if let Some(path) = &e.path {
+        if let (Some(line), Some(col)) = (e.line, e.column) {
+            out.push_str(&format!("\n  --> {}:{}:{}", path.display(), line, col));
+        } else {
+            out.push_str(&format!("\n  --> {}", path.display()));
+        }
+    }
+    out
+}
+
+fn build_error_json(e: &BuildError) -> String {
+    let mut out = String::from("{");
+    out.push_str(&format!("\"code\":\"{}\"", escape_json(e.code)));
+    out.push_str(&format!(",\"message\":\"{}\"", escape_json(&e.message)));
+    if let Some(path) = &e.path {
+        out.push_str(&format!(
+            ",\"path\":\"{}\"",
+            escape_json(&path.display().to_string())
+        ));
+    }
+    if let Some(line) = e.line {
+        out.push_str(&format!(",\"line\":{line}"));
+    }
+    if let Some(col) = e.column {
+        out.push_str(&format!(",\"column\":{col}"));
+    }
+    out.push_str(&format!(
+        ",\"severity\":\"{}\"",
+        if e.warning { "warning" } else { "error" }
+    ));
+    out.push('}');
+    out
+}
+
+fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn emit_diagnostics(diagnostics: &Diagnostics, sources: &SourceMap, format: DiagFormat) {
     match format {
         DiagFormat::Text => {
             for d in diagnostics.as_slice() {
@@ -687,9 +662,684 @@ fn emit_diagnostics(diagnostics: &Diagnostics, sources: &SourceMap, format: Diag
     }
 }
 
+fn handle_compile_failure(failure: CompileFailure, format: DiagFormat) -> ExitCode {
+    match failure {
+        CompileFailure::Build(errors) => {
+            emit_build_errors(&errors, format);
+            ExitCode::from(1)
+        }
+        CompileFailure::Diagnostics {
+            diagnostics,
+            sources,
+        } => {
+            emit_diagnostics(&diagnostics, &sources, format);
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Handles textual emits (hir/mir/c) that write to stdout or `-o`.
+fn handle_text_outcome(outcome: &TargetOutcome, opts: &GlobalOpts) -> ExitCode {
+    let Some(text) = &outcome.text else {
+        return ExitCode::SUCCESS;
+    };
+    if let Some(path) = &opts.output {
+        if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            eprintln!("nexa: cannot create `{}`: {e}", parent.display());
+            return ExitCode::from(2);
+        }
+        if let Err(e) = fs::write(path, text) {
+            eprintln!("nexa: cannot write `{}`: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    } else {
+        print!("{text}");
+        let _ = std::io::stdout().flush();
+    }
+    ExitCode::SUCCESS
+}
+
+fn print_outcome_warnings(outcome: &TargetOutcome, opts: &GlobalOpts) {
+    for w in &outcome.warnings {
+        eprintln!("warning: {w}");
+    }
+    let _ = opts;
+}
+
+// ---------------------------------------------------------------------------
+// build / check / run
+// ---------------------------------------------------------------------------
+
+fn cmd_build(opts: &GlobalOpts) -> ExitCode {
+    let input = project_input(opts.input.as_deref());
+    if !is_package_mode(&input) {
+        let Some(file) = opts.input.clone() else {
+            eprintln!("nexa: missing input file for `build`");
+            return ExitCode::from(2);
+        };
+        return file_mode::cmd_build(&file, opts);
+    }
+    let system_opts = match build_system_options(opts) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let project = match Project::load(&input, &opts.features, opts.all_features) {
+        Ok(p) => p,
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    };
+    match sync_lockfile(&project, opts.locked) {
+        Ok(_status) => {}
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    }
+    let select = match target_select(opts) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("nexa: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let system = System::new(project, system_opts);
+    let emit = opts
+        .emit
+        .clone()
+        .unwrap_or(EmitRequest::Artifact(ArtifactKind::Executable));
+    let outcomes = match system.build(&select, &emit, opts.output.as_deref()) {
+        Ok(o) => o,
+        Err(f) => return handle_compile_failure(f, opts.diag_format),
+    };
+    finish_artifacts(&outcomes, opts)
+}
+
+fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for outcome in outcomes {
+        print_outcome_warnings(outcome, opts);
+        if outcome.text.is_some() {
+            let c = handle_text_outcome(outcome, opts);
+            if c != ExitCode::SUCCESS {
+                code = c;
+            }
+            continue;
+        }
+        if let Some(artifact) = &outcome.artifact {
+            if let Some(meta_path) = &opts.emit_meta {
+                let json = artifact.metadata_json.clone().unwrap_or_default();
+                if let Err(e) = fs::write(meta_path, json) {
+                    eprintln!(
+                        "nexa: failed to write metadata `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            let suffix = if artifact.status == CacheStatus::Restored {
+                " (cached)"
+            } else {
+                ""
+            };
+            eprintln!(
+                "built {} -> {}{}",
+                outcome.target.label(),
+                artifact.path.display(),
+                suffix
+            );
+        }
+    }
+    code
+}
+
+fn cmd_check(opts: &GlobalOpts) -> ExitCode {
+    let input = project_input(opts.input.as_deref());
+    if !is_package_mode(&input) {
+        let Some(file) = opts.input.clone() else {
+            eprintln!("nexa: missing input file for `check`");
+            return ExitCode::from(2);
+        };
+        return file_mode::cmd_check(&file, opts);
+    }
+    let system_opts = match build_system_options(opts) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let project = match Project::load(&input, &opts.features, opts.all_features) {
+        Ok(p) => p,
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    };
+    match sync_lockfile(&project, opts.locked) {
+        Ok(_status) => {}
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    }
+    let select = match target_select(opts) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("nexa: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let system = System::new(project, system_opts);
+    let outcomes = match system.check(&select) {
+        Ok(o) => o,
+        Err(f) => return handle_compile_failure(f, opts.diag_format),
+    };
+    let mut total = 0usize;
+    for outcome in &outcomes {
+        print_outcome_warnings(outcome, opts);
+        total += outcome.function_count;
+    }
+    eprintln!("check passed: {total} function(s) analyzed");
+    ExitCode::SUCCESS
+}
+
+fn cmd_run(opts: &GlobalOpts) -> ExitCode {
+    let input = project_input(opts.input.as_deref());
+    if !is_package_mode(&input) {
+        let Some(file) = opts.input.clone() else {
+            eprintln!("nexa: missing input file for `run`");
+            return ExitCode::from(2);
+        };
+        return file_mode::cmd_run(&file, opts);
+    }
+    let build_opts = GlobalOpts {
+        surface: opts.surface,
+        diag_format: opts.diag_format,
+        input: opts.input.clone(),
+        output: opts.output.clone(),
+        emit: Some(EmitRequest::Artifact(ArtifactKind::Executable)),
+        emit_meta: opts.emit_meta.clone(),
+        release: opts.release,
+        profile_name: opts.profile_name.clone(),
+        opt_level: opts.opt_level,
+        overflow: opts.overflow,
+        sanitizers: opts.sanitizers.clone(),
+        strip: opts.strip,
+        no_line_directives: opts.no_line_directives,
+        keep_temps: opts.keep_temps,
+        no_repro: opts.no_repro,
+        source_date_epoch: opts.source_date_epoch,
+        target: opts.target.clone(),
+        cc: opts.cc.clone(),
+        link_args: opts.link_args.clone(),
+        features: opts.features.clone(),
+        all_features: opts.all_features,
+        locked: opts.locked,
+        no_cache: opts.no_cache,
+        check_fmt: false,
+        fmt_stdout: false,
+        template: None,
+        args_after_sep: Vec::new(),
+        lib: opts.lib,
+        bin: opts.bin.clone(),
+        filter: None,
+        all_clean: false,
+    };
+    let system_opts = match build_system_options(&build_opts) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let project = match Project::load(&input, &opts.features, opts.all_features) {
+        Ok(p) => p,
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    };
+    match sync_lockfile(&project, opts.locked) {
+        Ok(_status) => {}
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    }
+    let select = match run_target_select(opts, &project) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("nexa: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let system = System::new(project, system_opts);
+    let outcomes = match system.build(
+        &select,
+        &EmitRequest::Artifact(ArtifactKind::Executable),
+        opts.output.as_deref(),
+    ) {
+        Ok(o) => o,
+        Err(f) => return handle_compile_failure(f, opts.diag_format),
+    };
+    let mut last_code = ExitCode::SUCCESS;
+    for outcome in &outcomes {
+        print_outcome_warnings(outcome, opts);
+        let Some(artifact) = &outcome.artifact else {
+            continue;
+        };
+        if let Some(meta_path) = &opts.emit_meta {
+            let json = artifact.metadata_json.clone().unwrap_or_default();
+            if let Err(e) = fs::write(meta_path, json) {
+                eprintln!(
+                    "nexa: failed to write metadata `{}`: {e}",
+                    meta_path.display()
+                );
+                return ExitCode::from(2);
+            }
+        }
+        match Command::new(&artifact.path)
+            .args(&opts.args_after_sep)
+            .status()
+        {
+            Ok(st) => {
+                last_code = if let Some(code) = st.code() {
+                    ExitCode::from((code & 0xff) as u8)
+                } else {
+                    // Terminated by signal (e.g. SIGABRT on panic).
+                    ExitCode::from(101)
+                };
+            }
+            Err(e) => {
+                eprintln!("nexa: failed to execute `{}`: {e}", artifact.path.display());
+                return ExitCode::from(126);
+            }
+        }
+    }
+    last_code
+}
+
+// ---------------------------------------------------------------------------
+// test
+// ---------------------------------------------------------------------------
+
+fn cmd_test(opts: &GlobalOpts) -> ExitCode {
+    let input = project_input(opts.input.as_deref());
+    if !input.exists()
+        || (!input.is_dir()
+            && input.file_stem().and_then(|s| s.to_str()) != Some("nexa")
+            && input.file_name().and_then(|n| n.to_str()) != Some("nexa.toml")
+            && !input
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+                .join("nexa.toml")
+                .is_file())
+    {
+        // For test, require an actual package.
+        if !is_package_mode(&input) {
+            eprintln!(
+                "nexa: `nexa test` requires a package (no `nexa.toml` found near `{}`)",
+                input.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let mut system_opts = match build_system_options(opts) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    system_opts.test_filter = opts.filter.clone();
+    let project = match Project::load(&input, &opts.features, opts.all_features) {
+        Ok(p) => p,
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    };
+    match sync_lockfile(&project, opts.locked) {
+        Ok(_status) => {}
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    }
+    let select = match test_target_select(opts, &project) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("nexa: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let system = System::new(project, system_opts);
+    let emit = EmitRequest::Artifact(ArtifactKind::Executable);
+    let outcomes = match system.build_tests(&select, &emit, None) {
+        Ok(o) => o,
+        Err(f) => return handle_compile_failure(f, opts.diag_format),
+    };
+    let mut failed_targets = 0usize;
+    let mut total_tests = 0usize;
+    let mut total_failed = 0usize;
+    for outcome in &outcomes {
+        print_outcome_warnings(outcome, opts);
+        let Some(artifact) = &outcome.artifact else {
+            continue;
+        };
+        let expected = outcome.tests.len();
+        total_tests += expected;
+        let output = Command::new(&artifact.path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output();
+        match output {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                print!("{stdout}");
+                if !stderr.is_empty() {
+                    eprint!("{stderr}");
+                }
+                let _ = std::io::stdout().flush();
+                let ok_count = count_test_ok_lines(&stdout);
+                let reported_failed = count_test_failed_lines(&stdout);
+                // Tests that panicked (assert failures) terminate the harness
+                // before printing a `FAILED` marker; treat every expected test
+                // that did not report `ok` as failed when the binary aborted.
+                let mut failed = reported_failed;
+                let missing = expected.saturating_sub(ok_count + reported_failed);
+                if !out.status.success() {
+                    failed = failed.max(expected.saturating_sub(ok_count)).max(1);
+                }
+                let _ = missing;
+                if failed > 0 || !out.status.success() {
+                    failed_targets += 1;
+                    total_failed += failed;
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "nexa: failed to execute test binary `{}`: {e}",
+                    artifact.path.display()
+                );
+                return ExitCode::from(126);
+            }
+        }
+    }
+    if failed_targets > 0 || total_failed > 0 {
+        eprintln!("test result: FAILED. {total_tests} test(s), {total_failed} failed");
+        ExitCode::from(1)
+    } else {
+        eprintln!("test result: ok. {total_tests} test(s) passed");
+        ExitCode::SUCCESS
+    }
+}
+
+/// Selects the binary target for `nexa run`.
+fn run_target_select(opts: &GlobalOpts, project: &Project) -> Result<TargetSelect, String> {
+    if opts.lib {
+        return Err(
+            "cannot run a library target (`--lib` cannot be used with `nexa run`)".to_string(),
+        );
+    }
+    if let Some(name) = &opts.bin {
+        return Ok(TargetSelect::Bin(name.clone()));
+    }
+    let bins = &project.root().manifest.bins;
+    match bins.len() {
+        0 => Err(format!(
+            "package `{}` has no binary target to run (add `src/main.nx` or `--bin <name>`)",
+            project.root().manifest.name
+        )),
+        1 => Ok(TargetSelect::Bin(bins[0].name.clone())),
+        _ => Err(format!(
+            "package `{}` has multiple binary targets ({}); select one with `--bin <name>`",
+            project.root().manifest.name,
+            bins.iter()
+                .map(|b| b.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn test_target_select(opts: &GlobalOpts, project: &Project) -> Result<TargetSelect, String> {
+    if opts.lib && opts.bin.is_some() {
+        return Err("`--lib` and `--bin` are mutually exclusive".to_string());
+    }
+    if opts.lib {
+        return Ok(TargetSelect::Lib);
+    }
+    if let Some(name) = &opts.bin {
+        return Ok(TargetSelect::Bin(name.clone()));
+    }
+    if project.root().manifest.lib.is_some() {
+        Ok(TargetSelect::Lib)
+    } else {
+        Ok(TargetSelect::Default)
+    }
+}
+
+/// Counts `... ok` markers produced by the generated harness.
+fn count_test_ok_lines(stdout: &str) -> usize {
+    stdout
+        .lines()
+        .filter(|line| line.trim_end().ends_with("... ok"))
+        .count()
+}
+
+/// Counts `... FAILED` markers produced by the generated harness.
+fn count_test_failed_lines(stdout: &str) -> usize {
+    stdout
+        .lines()
+        .filter(|line| line.trim_end().ends_with("... FAILED"))
+        .count()
+}
+
+// ---------------------------------------------------------------------------
+// fmt / new / clean / doctor
+// ---------------------------------------------------------------------------
+
+fn cmd_fmt(opts: &GlobalOpts) -> ExitCode {
+    let Some(input) = opts.input.clone() else {
+        eprintln!("nexa: missing input file for `fmt`");
+        return ExitCode::from(2);
+    };
+    let surface = opts.surface.unwrap_or(Surface::Compact);
+    let surface_name = match surface {
+        Surface::Compact => "compact",
+        Surface::Pro => "pro",
+        Surface::Mixed => "mixed",
+    };
+    let source = match fs::read_to_string(&input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nexa: cannot read {}: {e}", input.display());
+            return ExitCode::from(2);
+        }
+    };
+    let mut sources = SourceMap::new();
+    let file = sources.add_file(input.clone(), source.clone());
+    let result = nexa_parser::parse(file, &source, surface);
+    if result.diagnostics.has_errors() {
+        emit_diagnostics(&result.diagnostics, &sources, opts.diag_format);
+        return ExitCode::from(1);
+    }
+    let formatted = match nexa_format::format_program(&result.program, surface) {
+        Ok(f) => f,
+        Err(_) => {
+            eprintln!(
+                "nexa: cannot format {} in {surface_name} surface (recovered tree)",
+                input.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    if opts.check_fmt {
+        if formatted == source {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("would reformat: {}", input.display());
+            ExitCode::from(1)
+        }
+    } else if opts.fmt_stdout {
+        print!("{formatted}");
+        ExitCode::SUCCESS
+    } else if let Err(e) = fs::write(&input, &formatted) {
+        eprintln!("nexa: cannot write {}: {e}", input.display());
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_new(cmd: &str, opts: &GlobalOpts) -> ExitCode {
+    let Some(dir) = opts.input.clone() else {
+        eprintln!("nexa: `nexa {cmd}` requires a target directory");
+        return ExitCode::from(2);
+    };
+    let template_name = opts.template.as_deref().unwrap_or("cli");
+    let Some(template) = Template::parse(template_name) else {
+        eprintln!("nexa: unknown template `{template_name}` (expected cli|lib)");
+        return ExitCode::from(2);
+    };
+    let surface_name = opts.surface.map_or("compact", |s| match s {
+        Surface::Compact => "compact",
+        Surface::Pro => "pro",
+        Surface::Mixed => "mixed",
+    });
+    let Some(surface) = TemplateSurface::parse(surface_name) else {
+        eprintln!("nexa: unsupported template surface `{surface_name}` (expected compact|pro)");
+        return ExitCode::from(2);
+    };
+    let stem = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("nexa_app")
+        .to_string();
+    let pkg_name = match validate_package_name(&stem) {
+        Ok(n) => n,
+        Err(msg) => {
+            eprintln!("nexa: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let files = render(template, surface, &pkg_name);
+    let existing_dir = if cmd == "init" {
+        true
+    } else {
+        dir.is_dir()
+            && fs::read_dir(&dir)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false)
+    };
+    if cmd == "new" && dir.exists() && dir.is_dir() && !existing_dir {
+        // Empty directory is fine.
+    } else if cmd == "new" && dir.exists() {
+        eprintln!(
+            "nexa: directory `{}` already exists and is not empty",
+            dir.display()
+        );
+        return ExitCode::from(2);
+    }
+    if cmd == "init" && !dir.exists() {
+        eprintln!(
+            "nexa: directory `{}` does not exist for `init`",
+            dir.display()
+        );
+        return ExitCode::from(2);
+    }
+    if let Err(e) = write_files(&dir, &files, existing_dir) {
+        return report_build_error(&e, opts.diag_format);
+    }
+    eprintln!(
+        "created {} project `{pkg_name}` in {}",
+        template.as_str(),
+        dir.display()
+    );
+    ExitCode::SUCCESS
+}
+
+fn validate_package_name(stem: &str) -> Result<String, String> {
+    let mut chars = stem.chars();
+    let Some(first) = chars.next() else {
+        return Err("cannot derive a package name from an empty path".to_string());
+    };
+    if !first.is_ascii_lowercase() {
+        return Err(format!(
+            "package name `{stem}` must start with a lowercase ASCII letter"
+        ));
+    }
+    if !stem
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "package name `{stem}` may contain only lowercase letters, digits, `_`, and `-`"
+        ));
+    }
+    let reserved = ["test", "src", "target", "build"];
+    if reserved.contains(&stem) {
+        return Err(format!("package name `{stem}` is reserved"));
+    }
+    Ok(stem.to_string())
+}
+
+fn cmd_clean(opts: &GlobalOpts) -> ExitCode {
+    let input = project_input(opts.input.as_deref());
+    if !is_package_mode(&input) {
+        eprintln!(
+            "nexa: `nexa clean` requires a package (no `nexa.toml` found near `{}`)",
+            input.display()
+        );
+        return ExitCode::from(2);
+    }
+    let project = match Project::load(&input, &opts.features, opts.all_features) {
+        Ok(p) => p,
+        Err(e) => return report_build_error(&e, opts.diag_format),
+    };
+    let target_root = project.target_root();
+    if target_root.exists() {
+        if let Err(e) = fs::remove_dir_all(&target_root) {
+            eprintln!("nexa: cannot remove `{}`: {e}", target_root.display());
+            return ExitCode::from(2);
+        }
+        eprintln!("removed {}", target_root.display());
+    } else {
+        eprintln!("nothing to clean ({})", target_root.display());
+    }
+    if opts.all_clean {
+        let cache = nexa_build::cas::Cas::discover();
+        match cache.clear() {
+            Ok(()) => eprintln!("cleared build cache at {}", cache.paths().root.display()),
+            Err(e) => {
+                eprintln!("nexa: cannot clear build cache: {}", e.message);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_doctor(opts: &GlobalOpts) -> ExitCode {
+    let target = match &opts.target {
+        Some(t) => match TargetTriple::parse(t) {
+            Ok(tr) => TargetSpec::from_triple(&tr),
+            Err(e) => {
+                eprintln!("nexa: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => TargetSpec::host(),
+    };
+    let report = doctor(opts.cc.as_deref(), &target);
+    for check in &report.checks {
+        let mark = if check.ok { "ok" } else { "FAIL" };
+        println!("[{mark}] {} — {}", check.name, check.detail);
+        if let Some(source) = (!check.source.is_empty()).then_some(&check.source) {
+            println!("       source: {source}");
+        }
+        if let Some(hint) = &check.hint {
+            println!("       hint: {hint}");
+        }
+    }
+    if report.all_ok() {
+        eprintln!("doctor: all checks passed");
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("doctor: one or more checks failed");
+        ExitCode::from(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// help
+// ---------------------------------------------------------------------------
+
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa check [--surface compact|pro|mixed] [--diagnostic-format text|json] <file.nx>\n  nexa fmt [--surface compact|pro|mixed] <file.nx>\n  nexa build [OPTIONS] <file.nx>\n  nexa run [OPTIONS] <file.nx> [-- <args...>]\n  nexa targets\n\nBUILD OPTIONS:\n  -o, --output <path>              Output artifact path\n  --emit <kind>                    bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>               Write deterministic artifact metadata JSON\n  --release                        Optimize (-O2) and omit debug info (overflow remains checked)\n  --opt-level <0|1|2>              Override optimization level\n  --overflow <checked|wrap>        Integer overflow mode (default: checked in all profiles)\n  --sanitize <address,undefined>   Enable ASan/UBSan runtime checks\n  --strip                          Strip symbols from executables and shared libraries\n  --no-line-directives             Omit `#line` directives in emitted C11\n  --target <triple>                Target triple (see `nexa targets`)\n  --cc <path>                      Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                 Forward an extra argument to the linker\n  --surface <compact|pro|mixed>    Input surface syntax (default: mixed for build/run)\n  --diagnostic-format <text|json>  Diagnostic output format",
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place",
         env!("CARGO_PKG_VERSION")
     );
 }
+
+// Silence unused-import warnings for items used only in file_mode/other arms.
+const _: () = {
+    let _ = codes::E0802;
+    let _ = TargetKind::Bin;
+    let _ = cache_key;
+};

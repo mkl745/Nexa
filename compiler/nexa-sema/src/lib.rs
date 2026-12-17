@@ -23,6 +23,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use nexa_ast::{ItemKind, Surface};
 use nexa_diag::{Diagnostic, Diagnostics, Stage};
@@ -37,6 +38,7 @@ use crate::symbols::{ModuleId, SymbolId};
 use crate::types::{BUILTIN_DEF_COUNT, DefId};
 
 pub mod builtins;
+pub mod cfg;
 mod check;
 mod diag_codes;
 pub mod model;
@@ -179,6 +181,56 @@ pub struct AnalysisOutput {
     pub builtin_fn_paths: BTreeMap<SymbolId, &'static str>,
 }
 
+/// Configuration controlling conditional compilation and test handling.
+#[derive(Clone, Debug, Default)]
+pub struct AnalysisConfig {
+    /// Compile-time `#[cfg(...)]` environment for the root package
+    /// (target + enabled manifest features).
+    pub cfg: cfg::CfgEnv,
+    /// Strip `#[test]` functions from the root package (non-test builds).
+    pub strip_tests: bool,
+    /// Per-package overrides keyed by the package's root directory (longest
+    /// matching prefix wins for files beneath it). Files not under any listed
+    /// package root use the root defaults above.
+    pub packages: BTreeMap<PathBuf, PackageAnalysisConfig>,
+}
+
+/// Per-package conditional-compilation and test settings.
+#[derive(Clone, Debug, Default)]
+pub struct PackageAnalysisConfig {
+    /// Compile-time cfg environment for this package.
+    pub cfg: cfg::CfgEnv,
+    /// Strip `#[test]` functions from this package's units.
+    pub strip_tests: bool,
+}
+
+impl AnalysisConfig {
+    /// Configuration for the host target with no features and tests retained.
+    #[must_use]
+    pub fn host() -> Self {
+        Self::default()
+    }
+
+    /// Selects the cfg environment and test-stripping flag for a source file
+    /// by matching its path against the configured package roots. The longest
+    /// matching root wins; unmatched files use the root defaults.
+    fn for_source_path<'a>(&'a self, path: &Path) -> (&'a cfg::CfgEnv, bool) {
+        let mut best: Option<(&Path, &PackageAnalysisConfig)> = None;
+        for (root, over) in &self.packages {
+            if path.starts_with(root)
+                && best
+                    .is_none_or(|(current, _)| root.as_os_str().len() > current.as_os_str().len())
+            {
+                best = Some((root.as_path(), over));
+            }
+        }
+        match best {
+            Some((_, over)) => (&over.cfg, over.strip_tests),
+            None => (&self.cfg, self.strip_tests),
+        }
+    }
+}
+
 /// Runs semantic analysis over the given parsed units.
 ///
 /// External `mod` declarations are loaded from disk relative to their
@@ -199,9 +251,31 @@ pub fn analyze_full(
     sources: &mut SourceMap,
     surface: Surface,
 ) -> AnalysisOutput {
+    analyze_full_with_config(units, sources, surface, &AnalysisConfig::default())
+}
+
+/// Runs semantic analysis with an explicit [`AnalysisConfig`].
+///
+/// Conditional-compilation predicates are evaluated before name resolution;
+/// items disabled by `#[cfg]` are removed and report `E0701` when malformed.
+/// When `config.strip_tests` is set, `#[test]` functions are removed.
+pub fn analyze_full_with_config(
+    units: Vec<SourceUnit>,
+    sources: &mut SourceMap,
+    surface: Surface,
+    config: &AnalysisConfig,
+) -> AnalysisOutput {
     let mut diagnostics = Diagnostics::new();
     let mut units = units;
-    load_external_modules(&mut units, sources, surface, &mut diagnostics);
+    for unit in &mut units {
+        let path = sources
+            .get(unit.file)
+            .map(|f| f.path().to_path_buf())
+            .unwrap_or_default();
+        let (env, strip_tests) = config.for_source_path(&path);
+        cfg::filter_program(&mut unit.program, env, strip_tests, &mut diagnostics);
+    }
+    load_external_modules(&mut units, sources, surface, config, &mut diagnostics);
     if units.is_empty() {
         return AnalysisOutput {
             diagnostics,
@@ -353,6 +427,7 @@ fn load_external_modules(
     units: &mut Vec<SourceUnit>,
     sources: &mut SourceMap,
     surface: Surface,
+    config: &AnalysisConfig,
     diagnostics: &mut Diagnostics,
 ) {
     let mut index = 0usize;
@@ -418,14 +493,13 @@ fn load_external_modules(
             let loaded = sources.add_file(display, text.clone());
             let parsed = nexa_parser::parse(loaded, &text, surface);
             diagnostics.extend(parsed.diagnostics);
-            if parsed.program.recovered {
-                // Parse errors in loaded modules still block emission, but
-                // analysis continues so unrelated items keep their results.
-            }
+            let mut program = parsed.program;
+            let (env, strip_tests) = config.for_source_path(&target);
+            cfg::filter_program(&mut program, env, strip_tests, diagnostics);
             units.push(SourceUnit {
                 file: loaded,
                 module_path: path,
-                program: parsed.program,
+                program,
             });
         }
     }

@@ -7,6 +7,7 @@ name = "nexa"
 version = "0.1.0"
 dependencies = [
  "nexa-ast",
+ "nexa-build",
  "nexa-codegen",
  "nexa-codegen-c",
  "nexa-diag",
@@ -24,6 +25,21 @@ dependencies = [
 name = "nexa-ast"
 version = "0.1.0"
 dependencies = [
+ "nexa-source",
+]
+
+[[package]]
+name = "nexa-build"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-codegen",
+ "nexa-codegen-c",
+ "nexa-diag",
+ "nexa-hir",
+ "nexa-mir",
+ "nexa-parser",
+ "nexa-sema",
  "nexa-source",
 ]
 

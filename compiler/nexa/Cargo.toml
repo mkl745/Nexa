@@ -22,6 +22,7 @@ nexa-hir.workspace = true
 nexa-mir.workspace = true
 nexa-codegen.workspace = true
 nexa-codegen-c.workspace = true
+nexa-build.workspace = true
 
 [lints]
 workspace = true
