@@ -23,12 +23,12 @@
 | 4 | Composition and reuse | **PARTIAL** | nesting/props/children/generics/identity decided; primitive table Provisional (9C); render-props OPEN (OQ-UI-8); generic keys OPEN (OQ-UI-14) |
 | 5 | Conditional rendering and lists | **COMPLETE** | — |
 | 6 | State, binding, reactivity | **PARTIAL** | observable semantics decided; memoised derivations OPEN (OQ-UI-3); error boundaries OPEN (OQ-UI-6) |
-| 7 | Event handling | **PARTIAL** | synchronous handlers decided; async handlers OPEN (OQ-UI-7); event set Provisional (9C/9E) |
-| 8 | Lifecycle | **PARTIAL** | timing/ordering decided; cleanup API Provisional (9B); update payload OPEN (OQ-UI-12); cleanup closure OPEN (OQ-UI-13) |
+| 7 | Event handling | **PARTIAL** | synchronous handlers decided; **async handlers SUPPORTED** (shape decided, §7.4; detailed semantics tracked in 9A.1.8); event set Provisional (9C/9E) |
+| 8 | Lifecycle | **PARTIAL** | timing/ordering decided, including instance task-scope cancellation and drain on unmount (§7.4.2, §8.1); cleanup API Provisional (9B); update payload OPEN (OQ-UI-12); cleanup closure OPEN (OQ-UI-13) |
 | 9 | Compilation to the shared semantic model | **PARTIAL** | components-are-functions decided; AST, checks, desugaring, diagnostic block (E1010–E1018) and convergence decided; callable class decided as builtin-only (OQ-UI-15 resolved; generalisation is a Core roadmap item); closure erasure in Backend 0 (OQ-UI-16) OPEN |
 | 10 | Valid examples | **COMPLETE** | 13 components (6 Compact, 4 Pro, 3 side-by-side pairs) |
-| 11 | Invalid examples | **COMPLETE** | 27 cases, 14 in the mandated categories; UI diagnostic family allocated (§11.3) |
-| 12 | Open questions | **COMPLETE** | 17 items, each with resolver |
+| 11 | Invalid examples | **COMPLETE** | 29 cases, 14 in the mandated categories; UI diagnostic family allocated (§11.3) |
+| 12 | Open questions | **COMPLETE** | 17 items, each with resolver; 4 resolved on 2026-12-17 (OQ-UI-7, 10, 11, 15), 13 remain OPEN |
 
 ---
 
@@ -447,7 +447,7 @@ pub component Status(borrow label: str) {
 }
 ```
 
-(`Load` must be `Clone` for `get_clone()`; add `#[derive(Clone)]`. Who flips `Busy` to `Done`/`Failed` — a blocking load on `on mount` or an async task — is §7.4/§8.4 and OQ-UI-7.)
+(`Load` must be `Clone` for `get_clone()`; add `#[derive(Clone)]`. `Busy` is flipped to `Done`/`Failed` by an asynchronous task started with `ui::spawn` in `on mount` — see the full pattern in §7.4.5.)
 
 ### 3.4 Side-by-side equivalents
 
@@ -537,7 +537,7 @@ Given a component `C` with declared properties `p1: T1, …, pn: Tn` (in declara
 - **Evaluation order.** Property expressions are evaluated in **written** order, left to right, each into a temporary, before the component is called; the call then receives the temporaries in **declaration** order. This preserves LANGUAGE_SPEC §3 ("arguments in written order") while allowing any property order at the site.
 - **Modes.** The declared mode applies as for a Core call: a `borrow` property receives a shared view for the duration of the call (auto-borrow of a place, as `TYPE_CHECKER.md` describes); a `take` property moves the argument. Nothing is cloned implicitly.
 - **Type check.** The argument is checked against the declared type with the Core rules (E0201 on mismatch), after the following two element-site elaborations, applied in this order:
-  - **Rule H (handlers).** If the declared type is `Handler<E>` (or `Option<Handler<E>>`) and the argument is a closure or has a closure/function type `|E| -> ()`, the lowering wraps it: `Handler::new(arg)`. A value that already has type `Handler<E>` passes unchanged. A closure with any other signature is E0201 against `Handler<E>`. See §7.
+  - **Rule H (handlers).** If the declared type is `Handler<E>` (or `Option<Handler<E>>`) and the argument is a closure or has a closure/function type `|E| -> ()` (synchronous handler) or `|E| -> Future<()>` (asynchronous handler, §7.4 — written `move |e| async move { … }` or an `async fn` item), the lowering wraps it: `Handler::new(arg)` or `Handler::new_async(arg)` respectively. A value that already has type `Handler<E>` passes unchanged. A closure with any other signature is E0201 against `Handler<E>`. See §7.
   - **Rule O (optionals).** If the declared type is `Option<T>`: an omitted property passes `None` (**O1**); an argument that checks against `Option<T>` passes unchanged (**O2**); otherwise the argument is checked against `T` and wrapped in `Some(…)` (**O3**). The attempt in O2 is a quiet unification (as the checker's `finish()` already does for coercions) and emits nothing; failure of both O2 and O3 reports E0201 against `T`.
   Rules H and O are **element-site lowering rules**, not new general coercions: TYPE_SYSTEM §7's coercion list is unchanged for ordinary calls. They exist because Core has no default arguments and because every closure written in a handler position would otherwise need a mandatory `Handler::new(…)` wrapper. Both rules apply identically in Compact and Pro (§3.1).
 - **Generics.** Generic arguments are inferred from the property arguments as for a call, or given explicitly with the Core path form `C::<T>(…)`. Unconstrained parameters are E0202.
@@ -630,7 +630,7 @@ Library types referenced by the syntax (module `ui`; exact internal names are 9A
 | `ui::Key` | library enum with `From` impls (§4.6) | |
 | `ui::Align { Start, Center, End, Stretch }`, `ui::Axis { Vertical, Horizontal }`, `ui::TextRole { Body, Heading, Caption }` | plain enums | provisional |
 | `ui::ClickEvent {}`, `ui::InputEvent { value: String }`, `ui::FocusEvent { focused: Bool }`, `ui::SubmitEvent {}` | plain structs | §7.2 |
-| `ui::Context` | compiler-internal; the hidden first parameter of every component | §9.2; not nameable by user code in UI-2027 |
+| `ui::Context` | compiler-internal instance handle; `Copy`, `!Send`; the hidden first parameter of every component | §9.2; not nameable by user code in UI-2027; carried implicitly into handlers, hooks and `ui::spawn` (§7.4) |
 
 ---
 
@@ -794,6 +794,7 @@ A derived value is an ordinary `let` member or view-block `let`, recomputed on e
 | handler invocation without writes | never |
 | `on mount`/`on update` writing a slot | yes (next frame; §8.5 guards infinite loops) |
 | a timer, task completion or platform event | only if its callback writes a slot |
+| an async handler task or `ui::spawn` task writing a slot (§7.4) | yes — same rule as a handler write; a task of a detached (unmounting) instance writes with no visible effect |
 
 Render purity: a render body (members other than hooks, and the view) MUST NOT call `set`/`update`/`replace`. The checker cannot see through all call chains, so this is enforced **dynamically**: the handle methods panic when invoked while the owning tree is rendering ("state written during render"). 9A MAY add a static lint for the direct case (`W1002`). `mut` props are rejected statically for the same reason (§2.3).
 
@@ -882,22 +883,114 @@ Events are plain structs: owned, `Clone`, `Send`-neutral (they contain no handle
 - `Handler<E>` is an owned, `Clone`, non-`Copy`, `!Send` value wrapping a repeatably callable closure `|E| -> ()`. It is the **only** place in UI-2027 where a capturing closure crosses a function boundary; Core-2027 forbids passing capturing closures to user functions (ADR-0004 v2 "no `Fn` trait bounds"), so `Handler::new` is a **compiler-known constructor** (registered like other builtin associated functions in `nexa-sema::builtins`) that accepts a `Ty::Closure` or `Ty::Function` of the right shape and erases it. The erased representation (a heap cell with a refcount, a monomorphized vtable, or a closure-specific adapter struct) is 9A/9B's decision and is not observable.
 - Captures: the closure is created in a render, stored in a node, and invoked after the render returns. Hence every capture that is not `Copy` MUST be owned (`move`) and views cannot be captured (Core E0412). `State<T>` handles, `Handler<E>` clones, and owned data cloned in the render are the normal captures.
 - The closure MUST be callable any number of times: a capture consumed inside the body (`move |_| sink.send(owned_value)` where `owned_value: String` is moved) makes it one-shot, which is rejected with **E1017** ("event handler consumes its capture; it must be callable repeatedly"). The ownership checker already distinguishes by-value use of a captured binding from borrowed use when computing closure capture modes (LOWERING §"closure captures Borrow/Mut/Move"); 9A reuses that analysis.
-- Handler return type is always `()`. A closure returning another type is E0201 (expected `()`). Returning a "handled / propagate" flag is not supported because no bubbling exists (§7.5).
+- Handler return type is `()` for a synchronous handler or `Future<()>` for an asynchronous one (§7.4). A closure returning any other type is E0201 (expected `()` or `Future<()>`). Returning a "handled / propagate" flag is not supported because no bubbling exists (§7.5).
 
-### 7.4 Async handlers (Planned — OPEN for 9A/9B; OQ-UI-7)
+### 7.4 Async handlers and asynchronous work (SUPPORTED — Decided shape, resolves OQ-UI-7; detailed semantics tracked in 9A.1.8)
 
-A handler closure MUST be synchronous in UI-2027: `async |e| …` and `.await` inside a handler body are rejected with the existing **E0601** (await outside async context) — the handler body is not an async context. The intended shape (Planned, not specified):
+Asynchronous event handlers and asynchronous loading **are part of UI-2027**. An earlier draft rejected them with E0601; that would have made the MVP 4 sample application (network request, loading and error states — Master Prompt Phase 9 Workstream 9; "Async state" in Workstream 2) inexpressible and is withdrawn. The shape below is Decided; the items listed under *9A.1.8* are refinements of this shape, not alternatives to it.
+
+#### 7.4.1 Two spellings, no new syntax
+
+| Form | Spelling | Meaning |
+|---|---|---|
+| **Async handler** | a handler closure whose body is an `async move` block: `on_click: move |_| async move { … .await … }` (Pro: `move |_e: ClickEvent| async move { … }`), or an `async fn` item of type `fn(E) -> Future<()>` | the closure runs synchronously on the UI thread when the event fires and produces a `Future<()>`; the runtime **spawns** that future on the component instance's task scope (§7.4.2). Rule H (§4.2) selects `Handler::new_async` for the `|E| -> Future<()>` shape. |
+| **`ui::spawn(future)`** | `ui::spawn(async move { … })` anywhere inside a component's hooks or handler bodies (e.g. `on mount { ui::spawn(async move { … }) }`) | spawns `future: Future<()>` on the instance's task scope and returns `()`. `ui::spawn` is a compiler-known builtin that is lowered to `ui::__spawn(__ctx, future)`; it is legal only where a component context exists — outside a component body it is the existing **E0602** (spawn outside a task scope), and in a render expression (member `let`s, state initialisers, property expressions) it is **E1016** because renders must not start work. |
+
+Both forms use Core async syntax unchanged (`async move { }` blocks, `.await`, `async fn`); no `async` closure syntax is introduced. A `.await` written directly in a *synchronous* handler or hook body remains the ordinary **E0601** (the body is not an async context); the fix is the first form.
+
+#### 7.4.2 Lifetime scope: the instance task scope (Decided)
+
+- Every component instance owns one **task scope** — a `TaskScope` in the sense of CONCURRENCY_MODEL §2 — created lazily on the first spawn and a child of the application's root scope. All futures from async handlers and `ui::spawn` of that instance are direct children of it. There are no detached tasks (CONCURRENCY_MODEL §2), and a task may itself open an ordinary Core `TaskScope` for structured sub-tasks.
+- **Unmount cancels.** When the instance's identity disappears from the committed tree (§8.1), cancellation is requested for its scope **before** `on unmount` runs. Cancellation is cooperative at `.await` points (Core rule). The instance is then *detached but draining*: its state slots stay alive until every child task has completed its cancellation; writes through handles during this window are accepted and simply have no visible effect (the instance is no longer rendered). Draining never blocks the UI thread — it completes across subsequent frames if a child is waiting on a worker; only after the drain are the slots dropped (reverse declaration order) and the instance destroyed, after which handle use panics as §6.2 specifies. A `ui::spawn` issued by a task of a detached instance is a no-op (the scope is no longer live).
+- Tasks of one instance are **not** serialized or de-duplicated: a second event while a previous task is pending spawns a second task. Superseding a stale response is the author's decision; the generation-counter idiom in §7.4.5 is the recommended pattern. 9A.1.8 may add a convenience (`ui::spawn_latest`) that cancels the previous task of the same handler.
+
+#### 7.4.3 Where tasks run and what they may touch (Decided)
+
+- Instance tasks are polled by the **UI executor**: a single-threaded executor driven on the UI thread by the host frame loop (the `platform` UI dispatcher of STANDARD_LIBRARY_SPEC §2 `mobile`; the preview's loop in `dev`). Consequently their futures need **not** be `Send`: they may capture `State<T>` handles, `Handler<E>` values and `ui::Context`, all of which are `!Send`.
+- A task's synchronous segment between two suspension points runs exactly like a handler invocation (§7.5): never concurrently with a render, a hook, another handler or another task's segment. State writes inside it follow §6.2 — the value changes immediately, the re-render is coalesced to the next frame.
+- CPU-heavy, blocking or I/O work MUST NOT run on the UI executor. The pattern is Core's: offload with `spawn_blocking` or a worker-executor task, which requires `Send` captures — a `State<T>` handle captured into such a task is the existing **E0603** — await the result in the UI task, then write state. Runtime I/O futures (`nxr-net`, filesystem, timers) are driven by the runtime reactor/blocking pool and may be awaited directly from a UI task without blocking the UI thread.
+- E0420 (borrow held across `.await`) applies unchanged; because handles and event payloads are owned/`Copy`, idiomatic tasks hold no borrows across awaits.
+
+#### 7.4.4 Errors, profiles and prerequisites
+
+- The future's output type is `()`. Failures are values: store them in a slot (`Remote::Failed(err)`) and render them. (9A.1.8 may additionally accept `Future<Result<(), E>>` with a documented policy for `Err`; until then `?` is used inside helper `async fn`s that return `Result`, as in §7.4.5.)
+- Async handlers require the Async-2027 level (`nxr-async`, LANGUAGE_SPEC §2.2). A package whose profile lacks async hits the **existing Core gate** on the `async` block (E0801, CONCURRENCY_MODEL §1) — there is no UI-specific gate, and synchronous handlers remain available everywhere (§1.5). The MVP 4 sample application therefore needs `async` in its (`mobile`) profile; 9G/STANDARD_LIBRARY_SPEC §2 must link `nxr-async` for `mobile`.
+- **Implementation prerequisite (recorded, not a language rule):** the compiler does not yet emit async state machines (PHASE_08 report; Backend 0 reports E0801 for async codegen). Async handlers can be parsed and type-checked by 9A.1 immediately; running them natively depends on async codegen landing, and the Phase 10 MIR interpreter may execute them in preview earlier.
+
+**Tracked for 9A.1.8 (refinements inside this shape):** exact scope creation point and drain scheduling; whether `ui::spawn` returns a cancellable handle; `ui::spawn_latest`; `Future<Result<(), E>>` policy; executor hand-off details with 9G's dispatcher; test matrix (cancel on unmount, stale response, re-entrancy, write-after-detach).
+
+#### 7.4.5 Example — network request with loading and error states (the MVP 4 pattern)
 
 ```nx
-// NOT UI-2027 — illustrative only
-Button(label: "load", on_click: move |_| ctx.spawn(async move { … load.set(Load::Done(body)) … }))
+use ui::{State, ClickEvent}
+use app::net::{fetch_user, User, NetError}   // app-provided: `async fn fetch_user(id: I64) -> Result<User, NetError>`; `User`, `NetError: Clone`; `NetError: Display`
+
+#[derive(Clone)]
+enum Remote { Loading, Ready(User), Failed(NetError) }
+
+// Bumps the generation, shows the loading state and returns this attempt's generation number.
+fn begin(generation: State<U32>, remote: State<Remote>) -> U32 {
+    let g = generation.get() + 1
+    generation.set(g)
+    remote.set(Remote::Loading)
+    g
+}
+
+// Runs on the UI executor; a stale completion (superseded by a newer attempt) writes nothing.
+async fn load_user(user_id: I64, my_gen: U32, generation: State<U32>, remote: State<Remote>) -> () {
+    let outcome = fetch_user(user_id).await
+    if generation.get() != my_gen { return }
+    match outcome {
+        Ok(user) => remote.set(Remote::Ready(user)),
+        Err(e) => remote.set(Remote::Failed(e)),
+    }
+}
+
+pub component UserCard(user_id: I64) {
+    state remote: Remote = Remote::Loading
+    state generation: U32 = 0
+
+    on mount {                                     // asynchronous loading from a synchronous hook
+        let g = begin(generation, remote)
+        ui::spawn(load_user(user_id, g, generation, remote))
+    }
+
+    view {
+        Column(gap: 6.0) {
+            match remote.get_clone() {
+                Remote::Loading => Text(text: "Loading…"),
+                Remote::Ready(user) => Text(text: user.name),
+                Remote::Failed(reason) => {
+                    Text(text: reason, role: ui::TextRole::Caption)
+                    Button(label: "Retry", on_click: move |_| {          // synchronous handler that spawns
+                        let g = begin(generation, remote)
+                        ui::spawn(load_user(user_id, g, generation, remote))
+                    })
+                },
+            }
+            Button(label: "Refresh", on_click: move |_| async move {    // asynchronous handler
+                let g = begin(generation, remote)
+                load_user(user_id, g, generation, remote).await
+            })
+        }
+    }
+}
 ```
 
-What blocks it: (a) `State<T>` is `!Send`, so a task on the executor cannot touch it; a UI-thread dispatcher (`platform` module, CONCURRENCY_MODEL §UI) is needed for the completion to run on the UI thread; (b) structured concurrency requires a `TaskScope` that outlives the handler (E0602 spawn outside scope) — the component instance is the natural scope and tasks MUST be cancelled on unmount; (c) Backend 0 rejects async codegen (E0801). Until these exist, blocking work in handlers is permitted but discouraged (it stalls the frame), and the escape hatch is a background thread plus a `Sender` whose receiving side is polled in `on update`… which is itself clumsy. This is the most consequential OPEN item for real applications and is listed first-class in §12.
+If `UserCard` is unmounted while a request is in flight, the instance scope is cancelled: `fetch_user(..).await` observes cancellation, `load_user` completes without writing, the slots are dropped, and no handler or task of the old instance can run again.
+
+#### 7.4.6 Verification against the Master Prompt
+
+- **Async/await and structured concurrency (Part II §19):** uses Core `async`/`.await`/`async fn` unchanged; every task is a child of a `TaskScope` (the instance scope) under the application root — no detached tasks, hierarchical cancellation, drain before destruction — exactly CONCURRENCY_MODEL §2.
+- **Closures (§19):** an async handler is an ordinary closure returning an `async move` block; no new closure form.
+- **Reactive state and component model (§25) / Workstream 2 "Async state":** tasks write state through the same handles with the same re-render rules (§6.2, §6.6); no second state mechanism.
+- **MVP 4 — network requests in the UI sample app:** §7.4.5 is the required pattern (request, loading state, error state, retry, cancellation on navigation away) and is expressible with this specification.
+- **MVP 5 — stable, documented diagnostics:** no new code beyond the allocated family: E0601 keeps its meaning for synchronous bodies, E0602 for `ui::spawn` outside a component, E0603 for `!Send` captures in worker tasks, E0420 for borrows across awaits, E1016 for spawning in a render.
+- **Compact/Pro equivalence (Part I §5):** the two surfaces differ only by the Core Pro rules (explicit closure parameter types and terminators); both lower to the same `Handler::new_async`/`ui::__spawn` calls.
 
 ### 7.5 Dispatch guarantees (Decided; threading Provisional — 9B/9G)
 
-- Handlers run on the **UI thread** (the thread that owns the component tree, named by the `platform` dispatcher in 9G), never concurrently with a render, another handler, or a hook of the same tree.
+- Handlers — and the synchronous segments of instance tasks (§7.4.3) — run on the **UI thread** (the thread that owns the component tree, named by the `platform` dispatcher in 9G), never concurrently with a render, another handler, a task segment, or a hook of the same tree.
 - A handler runs for the **last committed render**: a handler created in render *n* is the one invoked until render *n+1* commits, after which the handler created in render *n+1* replaces it. An event that arrives between a write and the following frame is delivered to the still-committed handler; this is why handlers read state through handles rather than captured snapshots.
 - There is no event propagation (bubbling/capture) between components in UI-2027: an event is delivered to exactly the handler of the primitive that produced it. Parents learn about it only through callbacks or shared handles (§6.4).
 - Handler exceptions do not exist (panic = abort). A handler that must report failure stores it in state (§6.7).
@@ -937,7 +1030,8 @@ An instance passes through exactly these phases:
 ```
 create ─► [state initialisers] ─► first render ─► commit ─► on mount
    ─► { (dirty or parent re-render) ─► render ─► commit ─► on update }*
-   ─► on unmount ─► drop state slots (reverse declaration order) ─► destroyed
+   ─► detach (cancel instance task scope, §7.4.2) ─► on unmount ─► drain tasks (across frames if needed)
+   ─► drop state slots (reverse declaration order) ─► destroyed
 ```
 
 - **create**: the identity (§4.6) appears for the first time in a committed render of the parent.
@@ -945,7 +1039,7 @@ create ─► [state initialisers] ─► first render ─► commit ─► on m
 - **render** runs the body; **commit** makes the resulting nodes the current tree (the diff/apply step is 9B/9D's).
 - **`on mount`** runs once, after the first commit of the instance and of its whole subtree (children mount before parents; siblings in source order). The tree is therefore complete when `on mount` runs, which is what subscriptions and measurements need.
 - **`on update`** runs after every subsequent commit of the instance (whether triggered by its own slots or by a parent re-render), after its children's `on update`/`on mount` hooks. It does **not** run after the first commit.
-- **`on unmount`** runs when the identity disappears from the parent's committed render, when the parent itself unmounts, or when the application tears the tree down. Parents unmount before children (so a parent's `on unmount` can still see a consistent subtree); after the hook returns, the instance's state slots are dropped in **reverse declaration order** (MEMORY_MODEL reverse-drop rule), which runs the `Drop` of any guard stored in state.
+- **`on unmount`** runs when the identity disappears from the parent's committed render, when the parent itself unmounts, or when the application tears the tree down. Cancellation of the instance's task scope is requested first (§7.4.2). Parents unmount before children (so a parent's `on unmount` can still see a consistent subtree); after the hook returns and the instance's tasks have drained, the state slots are dropped in **reverse declaration order** (MEMORY_MODEL reverse-drop rule), which runs the `Drop` of any guard stored in state.
 - Hooks of **different** instances in one frame run in the order given above (children first, siblings in source order); hooks never run concurrently with each other or with a render.
 
 ### 8.2 What hooks may do (Decided)
@@ -956,12 +1050,13 @@ create ─► [state initialisers] ─► first render ─► commit ─► on m
 | read `take`/owned props captured by `move` (copied or cloned at hook creation) | `borrow` props cannot be captured — copy them into an owned value in a member `let` first (§2.8) |
 | call ordinary functions, do I/O, log, start timers/subscriptions whose guard is stored in a slot | blocking I/O stalls the frame; discouraged |
 | call `Handler<E>` props | e.g. notify a parent on mount |
+| start asynchronous work with `ui::spawn(async move { … })` | the task belongs to the instance scope and is cancelled on unmount (§7.4) |
 
 | Inside a hook you may NOT… | Enforcement |
 |---|---|
 | produce nodes or change the view directly | no view syntax outside `view` (syntax) |
 | return a value | hook block type is `()` (E0201) |
-| `.await` | E0601 (not an async context; OQ-UI-7) |
+| `.await` directly in the hook block | E0601 — a hook block is synchronous; put the asynchronous part in `ui::spawn(async move { … })` (§7.4) |
 | write a slot of an instance that has unmounted | dynamic panic (§6.2) |
 | access another instance's slots without a handle | impossible by construction |
 
@@ -1031,7 +1126,7 @@ This section is normative for Phase 9A. It fixes *where* UI constructs exist in 
 
 ### 9.1 Components are functions (Decided)
 
-**Decision.** A component is an ordinary function item in the semantic model, with (a) a fixed return type `ui::Node`, (b) a hidden first parameter `__ctx: borrow ui::Context`, (c) a flag on its symbol that marks it as a component, and (d) a side table describing its properties and slots. It is not a struct, not a trait implementation, and not a new symbol kind.
+**Decision.** A component is an ordinary function item in the semantic model, with (a) a fixed return type `ui::Node`, (b) a hidden first parameter `__ctx: ui::Context` (a `Copy`, `!Send` instance handle passed by value, so that `move` closures and tasks can carry it), (c) a flag on its symbol that marks it as a component, and (d) a side table describing its properties and slots. It is not a struct, not a trait implementation, and not a new symbol kind.
 
 **Alternatives considered.**
 
@@ -1047,7 +1142,7 @@ This section is normative for Phase 9A. It fixes *where* UI constructs exist in 
 - Name resolution, `use`, visibility, generics, bounds, monomorphization, recursion, `#[cfg]`, documentation and the module system work on components with **no new rules** (§4.4).
 - HIR, MIR, `verify`, and all backends receive a function with one extra leading parameter. `dump_fn_canonical` prints it like any other parameter.
 - Two restrictions make the function nature internal: a component path is legal **only** as an element head or as the argument of the root-mount builtin (§9.3.9); using it as a call target or as a value is **E1015** ("components are instantiated in view blocks, not called"). Conversely, an element head MUST resolve to a component (E1014).
-- The hidden parameter is not nameable in UI-2027 (OQ-UI-5 asks whether it should become nameable for async work).
+- The hidden parameter is not nameable in UI-2027. Asynchronous work does not need it: `ui::spawn` (§7.4) is lowered against it implicitly. OQ-UI-5 asks whether it should become nameable for imperative platform/layout APIs.
 
 ### 9.2 Pipeline placement (Decided)
 
@@ -1090,7 +1185,7 @@ pub component C<G: B>(a: borrow A, take b: Bv, take children: Vec<ui::Node>) whe
 ```
 ⇓
 ```nx
-pub fn C<G: B>(__ctx: borrow ui::Context, a: borrow A, take b: Bv, take children: Vec<ui::Node>) -> ui::Node where G: W {
+pub fn C<G: B>(__ctx: ui::Context, a: borrow A, take b: Bv, take children: Vec<ui::Node>) -> ui::Node where G: W {
     let s1: ui::State<T1> = ui::__state_slot::<T1>(__ctx, 0, | | init1)      // once-callable thunk, slot ordinal 0
     let d = derived_expr                                                      // unchanged
     ui::__hook_mount(__ctx,   move | | { m_body })                            // escaping, repeatable
@@ -1115,7 +1210,7 @@ For a component `K` with declared properties `p₁…pₙ` (declaration order), 
     let __tᵢ = ⟦eᵢ⟧ₕₒ   for each written argument, in WRITTEN order    // ⟦·⟧ₕₒ applies rules H and O of §4.2
     let mut __kids: Vec<ui::Node> = Vec::new()              // only if K declares children
     ⟦CHILD_ENTRIES⟧ into __kids                             // §9.3.3
-    K::<…>(borrow __cσ, arg(p₁), …, arg(pₙ))                // positional call in DECLARATION order:
+    K::<…>(__cσ, arg(p₁), …, arg(pₙ))                       // positional call in DECLARATION order:
                                                             //   arg(pⱼ) = __tᵢ if written, None if omitted Option, __kids for `children`
 }
 ```
@@ -1146,7 +1241,7 @@ If the view's entries (ignoring `let`s) consist of exactly one element, that ele
 ```nx
 let mut __kids: Vec<ui::Node> = Vec::new()
 ⟦ENTRIES⟧ into __kids
-ui::Fragment(borrow __ctx.child(σ_root, ui::Key::none()), __kids)
+ui::Fragment(__ctx.child(σ_root, ui::Key::none()), __kids)
 ```
 
 #### 9.3.5 Handlers and optionals (rules H and O)
@@ -1156,8 +1251,9 @@ ui::Fragment(borrow __ctx.child(σ_root, ui::Key::none()), __kids)
 | `D` | argument `e` | result |
 |---|---|---|
 | `Handler<E>` | closure / fn of type `|E| -> ()` | `ui::Handler::new(e)` (escaping, repeatable callable-accepting argument) |
+| `Handler<E>` | closure / fn of type `|E| -> Future<()>` | `ui::Handler::new_async(e)` (escaping, repeatable; each invocation's future is spawned on the instance scope, §7.4) |
 | `Handler<E>` | value of type `Handler<E>` | `e` |
-| `Option<Handler<E>>` | closure | `Some(ui::Handler::new(e))` |
+| `Option<Handler<E>>` | closure | `Some(ui::Handler::new(e))` / `Some(ui::Handler::new_async(e))` |
 | `Option<T>` | omitted | `None` |
 | `Option<T>` | `e: Option<T>` | `e` |
 | `Option<T>` | `e: T` | `Some(e)` |
@@ -1176,23 +1272,23 @@ No desugaring: `children` is a real `take` parameter of type `Vec<ui::Node>`. `{
 Both spellings of `Counter` lower to (HIR shown as source for readability):
 
 ```nx
-pub fn Counter(__ctx: borrow ui::Context, label: borrow str, start: borrow I32) -> ui::Node {
+pub fn Counter(__ctx: ui::Context, label: borrow str, start: borrow I32) -> ui::Node {
     let count: ui::State<I32> = ui::__state_slot::<I32>(__ctx, 0, | | start)
     {
         let __c0: ui::Context = __ctx.child(0, ui::Key::none())
         let __t0: Option<F32> = Some(8.0)
         let mut __kids: Vec<ui::Node> = Vec::new()
-        __kids.push({ let __c1 = __c0.child(1, ui::Key::none()); Text::<str>(borrow __c1, label, None) })
-        __kids.push({ let __c2 = __c0.child(2, ui::Key::none()); let __t = count.get(); Text::<I32>(borrow __c2, borrow __t, None) })
+        __kids.push({ let __c1 = __c0.child(1, ui::Key::none()); Text::<str>(__c1, label, None) })
+        __kids.push({ let __c2 = __c0.child(2, ui::Key::none()); let __t = count.get(); Text::<I32>(__c2, borrow __t, None) })
         __kids.push({ let __c3 = __c0.child(3, ui::Key::none());
                       let __h = ui::Handler::new(move |__e: ui::ClickEvent| count.set(count.get() + 1));
-                      Button(borrow __c3, "+", __h, None, None) })
+                      Button(__c3, "+", __h, None, None) })
         if count.get() != start {
             __kids.push({ let __c4 = __c0.child(4, ui::Key::none());
                           let __h = ui::Handler::new(move |__e: ui::ClickEvent| count.set(start));
-                          Button(borrow __c4, "reset", __h, None, None) })
+                          Button(__c4, "reset", __h, None, None) })
         }
-        Row(borrow __c0, __t0, None, None, __kids)
+        Row(__c0, __t0, None, None, __kids)
     }
 }
 ```
@@ -1241,7 +1337,7 @@ Core-2027 lets a closure be *called* through its own type and lets only **non-ca
 |---|---|---|---|
 | `once` | any capture mode, including `move` of non-`Copy` values | called at most once by the builtin, synchronously | `ui::__state_slot` initialiser thunk |
 | `sync` | borrowed/copied captures allowed; `move` optional | may be called any number of times, synchronously, before the builtin returns | `State::with`, `State::update` |
-| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1017 | stored and called later, any number of times, on the UI thread | `Handler::new`, `ui::__hook_*`, `Timer::every_ms` (9B) |
+| `escaping` | MUST be `move` if it captures anything non-`Copy`; capturing a view is E0412 (existing rule); a capture *consumed* in the body is E1017 | stored and called later, any number of times, on the UI thread | `Handler::new`, `Handler::new_async` (closure returning `Future<()>`, §7.4), `ui::__hook_*`, `Timer::every_ms` (9B) |
 | `root` | a component item path with no required properties | called by the runtime | `ui::run` (Provisional) |
 
 User-defined functions **cannot** declare callable parameters in UI-2027. Lowering passes the closure value unchanged (`HirExprKind::Closure` with its captures, as today); the callee is a builtin whose runtime implementation calls it through `HirCallKind::Indirect` (sync/once) or stores it erased (escaping). How Backend 0 represents an erased escaping closure remains OQ-UI-16.
@@ -1262,7 +1358,8 @@ User-defined functions **cannot** declare callable parameters in UI-2027. Loweri
 |---|---|---|
 | `state n: T = e` | `e` against `T` (or infer `T` from `e`, Compact); `T` MUST NOT be a reference/view type | E0201 / E0202 / **E1018** |
 | derived `let` | Core `let` rules | Core |
-| hook body | checked as a `move` closure body with expected type `()`; `.await` inside → E0601 | E0201 / E0601 |
+| hook body | checked as a `move` closure body with expected type `()`; a direct `.await` → E0601 (use `ui::spawn`) | E0201 / E0601 |
+| `ui::spawn(f)` | `f: Future<()>`; legal in handler closures, member closures and hooks; in a render expression → **E1016**; outside any component → E0602 | E0201 / **E1016** / E0602 |
 | element head | resolves to a component symbol | E0101 / **E1014** |
 | element args | unknown name **E1011**; duplicate **E1012**; missing required **E1010**; each value checked against the declared type after rules H/O; generic inference per call rules | E0201 / E0202 / E0210 |
 | element children block | component must declare `children` (otherwise the block is an unknown property) | **E1011** |
@@ -1274,7 +1371,7 @@ User-defined functions **cannot** declare callable parameters in UI-2027. Loweri
 | duplicate lifecycle hook | rejected | **E1016** |
 | embed `{ e }` | `e: ui::Node` or `Vec<ui::Node>` | E0201 |
 | component used as call target or value | rejected | **E1015** |
-| handler closure | signature `|E| -> ()`; consumes a capture → **E1017**; captures a view → E0412 | E0201 / E0412 / **E1017** |
+| handler closure | signature `|E| -> ()` or `|E| -> Future<()>` (§7.4); consumes a capture → **E1017**; captures a view → E0412 | E0201 / E0412 / **E1017** |
 | `?` in a view or render expression | no `Result`/`Option` return context | E0201 |
 | `component` item in a profile that does not provide the `ui` module | parsed and checked normally; **emission** of the package reports the ordinary unavailable-API diagnostic at the first linked component (§1.5) | E0801 |
 
@@ -1801,7 +1898,7 @@ Expected diagnostics use existing Core codes where the Core rule applies unchang
 | X-07 | invalid event handler (non-move capture of a view) | `component A(label: borrow str) { state n = 0; view { Button(label: label, on_click: |_| log(label)) } }` | **E0412** closure captures borrowed value `label` but escapes into `Handler::new`; capture must be owned (`move`) and `label` is a view |
 | X-08 | invalid event handler (move out of borrowed property) | `component A(on_done: Handler<I32>) { state n = 0; view { Button(label: "go", on_click: move |_| on_done.call(n.get())) } }` | **E0410** cannot move `on_done` out of a `borrow` parameter (declare `take on_done` or clone it) |
 | X-09 | invalid event handler (consumes capture) | `component A(take sink: Sender<String>) { state n = 0; view { Button(label: "go", on_click: move |_| { let s = String::new(); let r = sink.send_sync(s) }) } }` — assume `send_sync(take self, take msg)` | **E1017** event handler consumes its capture `sink`; handlers must be callable repeatedly |
-| X-10 | invalid event handler (async) | `component A() { state n = 0; view { Button(label: "go", on_click: move |_| { fetch().await }) } }` | **E0601** `.await` outside an async context (handlers are synchronous in UI-2027; OQ-UI-7) |
+| X-10 | invalid event handler (`.await` in a synchronous body) | `component A() { state n = 0; view { Button(label: "go", on_click: move |_| { fetch().await }) } }` | **E0601** `.await` outside an async context — the closure body is synchronous; write `move |_| async move { fetch().await }` to make it an async handler (§7.4) |
 | X-11 | malformed children (children given to a leaf) | `component A() { state n = 0; view { Text(text: "hi") { Text(text: "nested") } } }` | **E1011** `Text` does not accept children (no `children` property) |
 | X-12 | malformed children (wrong declaration) | `component A(children: Vec<ui::Node>) { state n = 0; view { Column { { children } } } }` | **E1013** property `children` must be declared `take children: Vec<ui::Node>` (found mode `borrow`) |
 | X-13 | malformed children (spliced twice) | `component A(take children: Vec<ui::Node>) { state n = 0; view { Column { { children } { children } } } }` | **E0401** use of moved value `children` (second splice) |
@@ -1823,6 +1920,8 @@ Expected diagnostics use existing Core codes where the Core rule applies unchang
 | X-24 | bad key type | `struct Id { raw: I64 }` + `component A(take xs: Vec<Id>) { state n = 0; view { Column { for x in xs.iter() key x { Text(text: x.raw) } } } }` | **E0210** trait `From<borrow Id>` is not implemented for `ui::Key` |
 | X-25 | shorthand in Pro | Pro: `component A(borrow label: str) { state n: I32 = 0; view { Text(text: label, role) } }` | **E0002** Pro property arguments require `name: expr` |
 | X-26 | unkeyed stateful list (warning) | `component A(take xs: Vec<I32>) { state n = 0; view { Column { for x in xs.iter() { Counter(label: "n", start: *x) } } } }` | **W1001** unkeyed `for` instantiates stateful component `Counter`; state follows the index |
+| X-28 | spawning in a render | `component A(id: I64) { state n = 0; let started = ui::spawn(load(id)); view { Text(text: n.get()) } }` | **E1016** `ui::spawn` is not allowed in a render expression; start tasks from a hook or handler (§7.4.1) |
+| X-29 | `!Send` handle captured into a worker task | `… on_click: move |_| async move { let r = spawn_blocking(move \| \| n.set(compute())).await }` | **E0603** `State<I32>` is `!Send` and cannot be moved into a worker task; compute on the worker, then write state in the UI task (§7.4.3) |
 | X-27 | emission in a profile without `ui` | manifest `profile = "core"` + any component, then `nexa build` | parses and type-checks cleanly (no UI gate, §1.5); **E0801** at emission: module `ui` is not available in profile `core` (allocator-capable profile required) — the same diagnostic a `TcpStream` use produces in `core` |
 
 ### 11.3 UI diagnostic code block (Decided — resolves OQ-UI-10)
@@ -1852,7 +1951,7 @@ Expected diagnostics use existing Core codes where the Core rule applies unchang
 
 ## 12. Open questions
 
-Each item: the question, why it cannot be decided here, and what resolves it. Items are numbered as referenced throughout the document. None of them blocks Phase 9A.1 from implementing §2–§5 and §9.3–§9.4 (parser, AST, element checking, desugaring); items marked **9A.1-blocking** must be decided before the corresponding piece of 9A.
+Each item: the question, why it cannot be decided here, and what resolves it. Items are numbered as referenced throughout the document. **Status 2026-12-17:** 17 items raised; OQ-UI-7, OQ-UI-10, OQ-UI-11 and OQ-UI-15 are resolved (rows struck through, decision recorded in place); **13 remain OPEN**. None of the remaining items blocks Phase 9A.1 from implementing §2–§5 and §9.3–§9.4 (parser, AST, element checking, desugaring).
 
 | ID | Question | Why it is open | What resolves it |
 |---|---|---|---|
@@ -1860,9 +1959,9 @@ Each item: the question, why it cannot be decided here, and what resolves it. It
 | **OQ-UI-2** | Should properties support default values (`gap: F32 = 0.0`)? | Core has no default arguments (LANGUAGE_SPEC §1 gap 1); allowing them only on components would make element sites differ from calls in a way that Pro cannot spell explicitly. `Option<T>` + rule O covers omission but not non-`None` defaults. | A Core-level decision on default arguments (ADR), or an explicit statement that `Option<T>` is final for v0.1. |
 | **OQ-UI-3** | Is a memoised derived signal (`Derived<T>`, UI_ARCHITECTURE) needed as syntax (`derived x = …`) or only as a library type? | Depends on measured render cost; plain `let` is always correct. | Phase 9B `STATE_MODEL.md` profiling on the counter/list examples. |
 | **OQ-UI-4** | Can "handle used after unmount" be made a compile-time error instead of a runtime panic? | Would require handles to carry a lifetime bound to the instance, which Core's ownership model expresses only for views — and views cannot be stored in handlers. | 9B decides between panic (specified default) and a weak-handle API; a Core extension is out of scope. |
-| **OQ-UI-5** | Should the hidden `ui::Context` be nameable (implicit `ctx` binding) so handlers can spawn instance-scoped tasks and query layout? | Needed for OQ-UI-7; but exposing it widens the surface and the Context API does not exist yet. | 9B/9G define the Context API; then an amendment adds the binding (no grammar change — it is an implicit local). |
+| **OQ-UI-5** | Should the hidden `ui::Context` be nameable (implicit `ctx` binding) so handlers can query layout or call imperative platform APIs? | Asynchronous work no longer needs it (`ui::spawn`, §7.4); the remaining motivation is 9C/9E/9G imperative APIs, whose shape does not exist yet; exposing the handle widens the surface. | 9B/9G define the Context API; then an amendment adds the binding (no grammar change — it is an implicit local). |
 | **OQ-UI-6** | Are error-boundary components (catch a subtree failure, render fallback) required for MVP 4? | Panic = abort (ADR-0005) makes catching impossible without a Core change; the alternative is "errors are values in state", which this document specifies. | Product decision in MVP_DEFINITIONS for MVP 4; if required, an ADR on recoverable panics. |
-| **OQ-UI-7** | How do asynchronous handlers and asynchronous loading work? (`async` closures, instance `TaskScope`, UI-thread dispatch of completions, cancellation on unmount) | Needs: `!Send` state access rules, the `platform` dispatcher (9G), a scope that outlives a handler (E0602), and async codegen in Backend 0 (E0801). None exists. | 9B's state model + 9G's dispatcher + the Phase 8 async roadmap; this document reserves `E0601` behaviour and the shape sketched in §7.4. **Most consequential open item for applications.** |
+| ~~OQ-UI-7~~ **RESOLVED — SUPPORTED** (2026-12-17) | Async event handlers and asynchronous loading. | — | **Decision:** async handlers **are supported** (§7.4): a handler closure may return `Future<()>` (`move |e| async move { … }`), and `ui::spawn(future)` is available in hooks and handlers; every such future is spawned on the **component instance's task scope** (child of the application root scope), cancelled when the instance unmounts, drained before its slots drop, and polled on the UI executor so `!Send` handles may be captured; offloaded work uses Core's `spawn_blocking`/worker tasks with `Send` captures. Detailed semantics (scope creation point, drain scheduling, spawn handle, `spawn_latest`, `Result` policy, test matrix) are tracked in **9A.1.8** inside this shape. Preserves async/await + structured concurrency (§19), MVP 4 network requests, MVP 5 diagnostics (only existing codes E0601/E0602/E0603/E0420 plus allocated E1016) and Compact/Pro equivalence. |
 | **OQ-UI-8** | Should closure-valued properties that build nodes (render-props, item templates) be supported? | Requires closures returning `ui::Node` passed to *user* components, i.e. user-declared callable parameters (the Core roadmap item recorded under OQ-UI-15) and a `view` expression (OQ-UI-9). | Resolution of OQ-UI-9 plus delivery of the OQ-UI-15 roadmap item. |
 | **OQ-UI-9** | Should a `view { … }` *expression* exist in ordinary functions and closures, so helpers can build nodes without being components? | Elements need a context (`__ctx`) for identity; a helper without one has no slot path. Could be solved by passing `Context` explicitly (OQ-UI-5) or by making helper functions components with the `= node` short form (already possible). | Experience from writing the §10 examples suggests the short form suffices; revisit after 9A fixtures exist. |
 | ~~OQ-UI-10~~ **RESOLVED** (2026-12-17) | Diagnostic code block. | — | **Decision:** family E1000–E1099 for UI errors, W1001–W1099 for UI warnings; nine errors assigned E1010–E1018, E1019 reserved for the next UI error, E1020–E1099 reserved (§11.3). W-codes follow the ordinary lint policy (`--deny-warnings` promotes them, as any W-code). Registration in `diag_codes.rs`/`ERROR_SEMANTICS.md` is 9A.1.1's first task. Preserves MVP 5 (stable, documented diagnostics): dedicated family, no reuse, schema unchanged. |
