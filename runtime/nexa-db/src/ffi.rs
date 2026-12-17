@@ -65,6 +65,10 @@ pub const TEXT: c_int = 3;
 pub const BLOB: c_int = 4;
 pub const NULL: c_int = 5;
 
+// `+verbatim` links the exact soname (`-l:libsqlite3.so.0`) and, unlike
+// `cargo:rustc-link-arg`, the requirement is recorded in the crate metadata, so
+// dependents linking against `nexa-db` also get it.
+#[link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     pub fn sqlite3_open_v2(
         filename: *const c_char,

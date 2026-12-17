@@ -3,7 +3,8 @@
 //! The sandbox has the runtime libraries (`libssl.so.3`, `libcrypto.so.3`) but
 //! no `-dev` package: no headers, and no `libssl.so` symlink. Headers are not
 //! needed (the declarations live in `src/sys.rs`), and the unversioned symlink
-//! is avoided by linking with an exact soname (`-l:libssl.so.3`).
+//! is avoided by linking the exact sonames through
+//! `#[link(modifiers = "+verbatim")]` in `src/sys.rs`.
 //!
 //! When no library is found the crate still compiles, but every TLS entry point
 //! returns `TlsError::Unavailable` instead of pretending to work.
@@ -33,8 +34,6 @@ fn main() {
         let crypto3 = dir.join("libcrypto.so.3");
         if ssl3.exists() && crypto3.exists() {
             println!("cargo:rustc-link-search=native={}", dir.display());
-            println!("cargo:rustc-link-arg=-l:libssl.so.3");
-            println!("cargo:rustc-link-arg=-l:libcrypto.so.3");
             println!("cargo:rustc-cfg=nexa_tls_available");
             println!(
                 "cargo:warning=nexa-tls: linking OpenSSL 3 from {} (no headers needed)",

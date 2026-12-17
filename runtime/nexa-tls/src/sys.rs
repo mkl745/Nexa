@@ -64,6 +64,11 @@ pub type SSL_CTX = c_void;
 pub type SSL = c_void;
 pub type SSL_METHOD = c_void;
 
+// `+verbatim` links the exact sonames and records the requirement in the crate
+// metadata, so crates linking `nexa-tls` link OpenSSL too (`cargo:rustc-link-arg`
+// would only apply to this package's own binaries).
+#[link(name = "libssl.so.3", kind = "dylib", modifiers = "+verbatim")]
+#[link(name = "libcrypto.so.3", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     // Library lifecycle -----------------------------------------------------
     pub fn OPENSSL_init_ssl(opts: u64, settings: *const c_void) -> c_int;
