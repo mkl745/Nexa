@@ -27,6 +27,7 @@ members = [
     "runtime/nexa-db",
     "runtime/nexa-platform",
     "backend/nexa-server",
+    "tools/nexa-bench",
 ]
 
 [workspace.package]
