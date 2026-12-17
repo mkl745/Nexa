@@ -5,6 +5,19 @@
 //! pool. This is the Rust runtime surface that the backend framework is built
 //! on; it is **not** the compiler's future lowering (see below).
 //!
+//! ## Scope: task-level concurrency, not async I/O
+//!
+//! **Provided:** tasks, spawn, cancel, join, channels, timers, blocking task
+//! isolation (blocking work runs on [`blocking::BlockingPool`]) and structured
+//! shutdown.
+//!
+//! **Not provided, and not claimed:** async I/O — no epoll/kqueue, no readiness,
+//! no non-blocking sockets. Readiness needs `libc`/`unsafe`, which
+//! `[workspace.lints.rust] unsafe_code = "forbid"` restricts to `nexa-tls`,
+//! `nexa-db` and `nexa-platform/signals.rs` by policy (ADR-0019). All I/O in the
+//! tree is therefore blocking and thread-per-connection; the measured envelope
+//! is in ADR-0018 §2 and `docs/runtime/ASYNC_MODEL.md`.
+//!
 //! ## Relation to the compiler
 //!
 //! ADR-0011 specifies that Nexa lowers `async fn` to stackless state machines in
