@@ -30,6 +30,10 @@ use crate::resolve::FnEntry;
 use crate::symbols::{ModuleId, ScopeId, ScopeKind, SymbolId, SymbolKind};
 use crate::types::{DefId, ParamId, RefMode, Ty, TyId};
 
+/// UI component/element checking (9A.1.3) — a child module of `check` so it
+/// can use `FnChecker`'s private fields.
+pub(crate) mod ui;
+
 /// Records for one loop: entry state and collected break values.
 pub(crate) struct LoopFrame {
     /// Whether this is a value-producing `loop`.
@@ -70,6 +74,10 @@ pub(crate) struct FnChecker<'a, 'b> {
     pub(crate) unreachable_emitted: bool,
     /// Symbols declared by the current closure frames (capture analysis).
     pub(crate) closure_frames: Vec<BTreeSet<SymbolId>>,
+    /// Outer symbols captured by the current closure frames — kept
+    /// separate from `closure_frames`, which also marks symbols *declared*
+    /// inside the closure so their uses are not treated as captures.
+    pub(crate) capture_frames: Vec<BTreeSet<SymbolId>>,
     /// Integer literal observations for range checks: (type, span, value).
     pub(crate) int_literals: Vec<(TyId, Span, Result<i128, u128>)>,
     /// Unsuffixed float literal inference variables to default to `F64`.
@@ -86,6 +94,25 @@ pub(crate) struct FnChecker<'a, 'b> {
     pub(crate) emitted: BTreeSet<(String, u32, u32)>,
     /// Per-function analysis output.
     pub(crate) analysis: FnAnalysis,
+    /// Pending handler-shape check (rule H): `(event span, event type)`.
+    /// Set immediately before checking the handler closure argument; taken
+    /// by the outermost `check_closure` so nested closures are unaffected.
+    pub(crate) pending_handler_check: Option<(Span, TyId)>,
+    /// Whether the current position is inside a component's render context
+    /// (member lets, state inits, view/property expressions — `E1016`).
+    pub(crate) render_ctx: bool,
+    /// Whether the current function/closure lexically belongs to a
+    /// component (enables `ui::spawn` in hooks/handler bodies, `E0602`
+    /// otherwise outside a task scope).
+    pub(crate) component_context: bool,
+    /// Span + name of the component whose body is being checked (`E1015`).
+    pub(crate) current_component: Option<(Span, String)>,
+    /// Nesting depth of unkeyed `for` loops in the current view (`W1001`).
+    pub(crate) unkeyed_for_depth: u32,
+    /// Nesting depth of view `for` bodies (`E1016`: `break`/`continue`
+    /// are rejected inside them — the body is node construction, not a
+    /// statement loop).
+    pub(crate) view_for_depth: u32,
 }
 
 /// Checks every collected function body in deterministic order.
@@ -230,12 +257,20 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             let entry = &analyzer.fns[&symbol];
             (entry.module, entry.scope, entry.ret, entry.is_async)
         };
+        // Component bodies are render contexts; their closures/hooks are not.
+        let is_component = analyzer.model.components.contains_key(&symbol);
         Self {
             analyzer,
             fn_symbol: symbol,
             module,
             scope,
             is_async,
+            pending_handler_check: None,
+            render_ctx: is_component,
+            component_context: is_component,
+            current_component: None,
+            unkeyed_for_depth: 0,
+            view_for_depth: 0,
             unsafe_depth: 0,
             stmt: 0,
             loop_depth: 0,
@@ -245,6 +280,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             diverged: false,
             unreachable_emitted: false,
             closure_frames: Vec::new(),
+            capture_frames: Vec::new(),
             int_literals: Vec::new(),
             float_literals: Vec::new(),
             declared_at: BTreeMap::new(),
@@ -1383,14 +1419,51 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 never
             }
             ExprKind::Break(inner) => {
-                self.check_break(expr, inner.as_deref());
+                if self.view_for_depth > 0 {
+                    // X-20: a view `for` body is lowered to node
+                    // construction, not a statement loop — user control
+                    // flow inside it is rejected (E1016).
+                    self.emit(
+                        codes::E1016,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "`break` is not allowed inside a view `for`",
+                        vec![],
+                        vec![
+                            "the body is lowered to node construction, not a statement loop"
+                                .to_string(),
+                            "use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body"
+                                .to_string(),
+                        ],
+                    );
+                    if let Some(value) = inner {
+                        self.check_expr(value, None);
+                    }
+                } else {
+                    self.check_break(expr, inner.as_deref());
+                }
                 let never = self.analyzer.model.types.intern(Ty::Never);
                 self.record_expr(expr, never);
                 self.diverged = true;
                 never
             }
             ExprKind::Continue => {
-                if self.loop_depth == 0 {
+                if self.view_for_depth > 0 {
+                    // X-20 (see `Break` above).
+                    self.emit(
+                        codes::E1016,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "`continue` is not allowed inside a view `for`",
+                        vec![],
+                        vec![
+                            "the body is lowered to node construction, not a statement loop"
+                                .to_string(),
+                            "use the iterator adaptors (`filter`, `take`) or a `match`/`if` inside the body"
+                                .to_string(),
+                        ],
+                    );
+                } else if self.loop_depth == 0 {
                     self.emit(
                         codes::E0216,
                         nexa_diag::Stage::Type,
@@ -1418,8 +1491,10 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 self.is_async = true;
                 let frame = BTreeSet::new();
                 self.closure_frames.push(frame);
+                self.capture_frames.push(BTreeSet::new());
                 let (ty, _, _) = self.check_block(block, None);
-                if let Some(captures) = self.closure_frames.pop() {
+                self.closure_frames.pop();
+                if let Some(captures) = self.capture_frames.pop() {
                     self.apply_captures(&captures, *is_move, expr.span);
                 }
                 self.is_async = saved_async;
@@ -1733,6 +1808,10 @@ impl<'a, 'b> FnChecker<'a, 'b> {
 
     /// Flow-sensitive use: E0401 on moved places; records the access.
     pub(crate) fn use_place(&mut self, place: &Place, span: Span) {
+        // A plain read of an outer local inside a closure body is a
+        // capture (previously only place-shaped reads via `expr_place`
+        // were noted, so borrow-argument reads escaped the capture set).
+        self.note_capture(place.root);
         if let Some(blocked) = self.moved_blocker(place) {
             let name = self
                 .analyzer
@@ -2164,6 +2243,64 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             .get(&(callee.span.file, callee.id))
             .cloned()
             .unwrap_or(Res::Error);
+
+        // UI checks (9A.1.3): components are not callable (E1015) and
+        // `ui::spawn` is restricted to non-render contexts (E1016/E0602).
+        if let Res::Function(symbol) = &res {
+            let symbol = *symbol;
+            if let Some(info) = self.analyzer.model.components.get(&symbol) {
+                let name = info.name.clone();
+                let def_span = self
+                    .current_component
+                    .as_ref()
+                    .filter(|_| info.symbol == self.fn_symbol)
+                    .map(|(span, _)| *span)
+                    .unwrap_or(expr.span);
+                self.emit(
+                    codes::E1015,
+                    nexa_diag::Stage::Type,
+                    expr.span,
+                    format!(
+                        "component `{name}` is not callable: instantiate it with element syntax `{name}(...)` in a view"
+                    ),
+                    vec![(def_span, format!("`{name}` is a component, not a function"))],
+                    vec![],
+                );
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                return self.analyzer.model.types.fresh_infer();
+            }
+            if self
+                .analyzer
+                .builtins
+                .fn_paths
+                .get(&symbol)
+                .copied()
+                == Some("ui::spawn")
+                && !self.is_async
+            {
+                if self.render_ctx {
+                    self.emit(
+                        codes::E1016,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "ui::spawn is not allowed in a view context: renders must not start work (spawn from a hook or handler body instead)",
+                        vec![],
+                        vec![],
+                    );
+                } else if !self.component_context {
+                    self.emit(
+                        codes::E0602,
+                        nexa_diag::Stage::Type,
+                        expr.span,
+                        "ui::spawn outside a task scope",
+                        vec![],
+                        vec![],
+                    );
+                }
+            }
+        }
 
         match res {
             Res::Function(symbol) => {
@@ -2980,6 +3117,28 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             }
         }
 
+        // Built-in `.clone()` (9A.1.3): `#[derive(Clone)]`/`Copy` types and
+        // the builtin containers expose `.clone()` without a registered
+        // method — needed for `State`, `Handler`, and derived structs.
+        if name == "clone" && self.clone_available(recv_ty) {
+            let clone_ret = match self.analyzer.model.types.deep_resolved(recv_ty) {
+                Ty::Reference(_, inner) => inner,
+                _ => recv_ty,
+            };
+            let found = crate::builtins::MethodDef {
+                owner: crate::builtins::OwnerKey::Named(String::new()),
+                name: "clone".to_string(),
+                receiver_mode: ParamMode::Borrow,
+                receiver: recv_ty,
+                generics: Vec::new(),
+                params: Vec::new(),
+                ret: clone_ret,
+                is_async: false,
+                bounds: Vec::new(),
+            };
+            return self.check_builtin_method(expr, recv_ty, recv_place, &found, args, expected);
+        }
+
         // Not found.
         for arg in args {
             self.check_expr(arg, None);
@@ -2993,6 +3152,75 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             vec![],
         );
         self.analyzer.model.types.fresh_infer()
+    }
+
+    /// Whether `.clone()` is available on `ty`: primitives, views, tuples
+    /// and arrays of cloneable elements, builtin containers, `derive(Clone)`
+    /// types, builtin `Clone` pairs, and user `impl Clone`.
+    pub(crate) fn clone_available(&self, ty: TyId) -> bool {
+        use crate::builtins::{
+            DEF_BOX, DEF_LOCAL_SHARED, DEF_OPTION, DEF_RANGE, DEF_RESULT, DEF_SHARED, DEF_TASK,
+            DEF_VEC, DEF_WEAK, TRAIT_CLONE,
+        };
+        let types = &self.analyzer.model.types;
+        match types.deep_resolved(ty) {
+            Ty::Param(_)
+            | Ty::Reference(_, _)
+            | Ty::Str
+            | Ty::String
+            | Ty::Unit
+            | Ty::Never
+            | Ty::Bool
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::I128
+            | Ty::Isize
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::U128
+            | Ty::Usize
+            | Ty::F32
+            | Ty::F64
+            | Ty::Char
+            | Ty::Function(_, _)
+            | Ty::Pointer(_, _) => true,
+            Ty::Tuple(elems) => elems.iter().all(|e| self.clone_available(*e)),
+            Ty::Array(elem, _) | Ty::Slice(elem) => self.clone_available(elem),
+            Ty::Struct(def, args) | Ty::Enum(def, args) => {
+                if matches!(
+                    def,
+                    DEF_OPTION
+                        | DEF_RESULT
+                        | DEF_VEC
+                        | DEF_BOX
+                        | DEF_SHARED
+                        | DEF_LOCAL_SHARED
+                        | DEF_WEAK
+                        | DEF_RANGE
+                        | DEF_TASK
+                ) {
+                    return args.iter().all(|a| self.clone_available(*a));
+                }
+                if let Some(info) = self.analyzer.model.defs.get(&def) {
+                    if info.derive_copy || info.derive_clone {
+                        return true;
+                    }
+                }
+                // User `impl Clone for X`.
+                self.analyzer.model.impls.iter().any(|imp| {
+                    matches!(&imp.trait_ref, Some((t, _)) if *t == TRAIT_CLONE)
+                        && types.deep_resolved(imp.self_ty) == types.deep_resolved(ty)
+                })
+            }
+            Ty::Closure(_, _, _)
+            | Ty::Infer(_)
+            | Ty::Future(_)
+            | Ty::Foreign(_) => false,
+        }
     }
 
     /// Calls a builtin method with receiver-mode handling.
@@ -3830,10 +4058,27 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         scrut_ty: TyId,
         span: Span,
     ) {
-        // Irrefutable arm (unguarded) covers everything.
-        if arms
+        let pats: Vec<(&Pattern, bool)> = arms
             .iter()
-            .any(|a| a.guard.is_none() && self.pattern_is_irrefutable(&a.pattern))
+            .map(|a| (&a.pattern, a.guard.is_some()))
+            .collect();
+        self.check_exhaustiveness_pats(scrutinee.span, &pats, scrut_ty, span);
+    }
+
+    /// Exhaustiveness core over `(pattern, has_guard)` pairs — shared by
+    /// Core `match` and view `match` (9A.1.3), which only differ in how
+    /// arms are checked, not in how coverage is computed.
+    pub(crate) fn check_exhaustiveness_pats(
+        &mut self,
+        scrutinee_span: Span,
+        pats: &[(&Pattern, bool)],
+        scrut_ty: TyId,
+        span: Span,
+    ) {
+        // Irrefutable arm (unguarded) covers everything.
+        if pats
+            .iter()
+            .any(|(p, has_guard)| !*has_guard && self.pattern_is_irrefutable(p))
         {
             return;
         }
@@ -3846,11 +4091,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     return; // uninhabited: needs wildcard, handled below
                 }
                 let mut covered: BTreeSet<usize> = BTreeSet::new();
-                for arm in arms {
-                    if arm.guard.is_some() {
+                for (pattern, has_guard) in pats {
+                    if *has_guard {
                         continue;
                     }
-                    if let Some(indices) = self.arm_variants(&arm.pattern, def) {
+                    if let Some(indices) = self.arm_variants(pattern, def) {
                         for (index, irrefutable) in indices {
                             if irrefutable {
                                 covered.insert(index);
@@ -3878,7 +4123,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ),
-                        vec![(scrutinee.span, "scrutinee here".to_string())],
+                        vec![(scrutinee_span, "scrutinee here".to_string())],
                         vec!["add the missing arms or a `_` wildcard arm".to_string()],
                     );
                 }
@@ -3886,11 +4131,11 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             Ty::Bool => {
                 let mut has_true = false;
                 let mut has_false = false;
-                for arm in arms {
-                    if arm.guard.is_some() {
+                for (pattern, has_guard) in pats {
+                    if *has_guard {
                         continue;
                     }
-                    if let PatternKind::Literal(Literal::Bool(b)) = &arm.pattern.kind {
+                    if let PatternKind::Literal(Literal::Bool(b)) = &pattern.kind {
                         if *b {
                             has_true = true;
                         } else {
@@ -3904,7 +4149,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                         nexa_diag::Stage::Type,
                         span,
                         "non-exhaustive match: both `true` and `false` arms (or a wildcard) are required",
-                        vec![(scrutinee.span, "scrutinee here".to_string())],
+                        vec![(scrutinee_span, "scrutinee here".to_string())],
                         vec![],
                     );
                 }
@@ -3918,7 +4163,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     nexa_diag::Stage::Type,
                     span,
                     "non-exhaustive match: a wildcard `_` arm is required for this type",
-                    vec![(scrutinee.span, "scrutinee here".to_string())],
+                    vec![(scrutinee_span, "scrutinee here".to_string())],
                     vec![],
                 );
             }
@@ -4074,6 +4319,20 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             Ty::Struct(def, args) if def == crate::builtins::DEF_RANGE => args.first().copied(),
             Ty::Array(elem, _) | Ty::Slice(elem) => Some(elem),
             Ty::Struct(def, args) if def == crate::builtins::DEF_VEC => args.first().copied(),
+            // `iter()`/`iter_mut()` adaptors (§4.7) yield views of the
+            // element (`iter()` shared, `iter_mut()` exclusive).
+            Ty::Struct(def, args)
+                if def == crate::builtins::DEF_ITER
+                    || def == crate::builtins::DEF_ITER_MUT =>
+            {
+                let elem = *args.first().unwrap_or(&iter_ty);
+                let mode = if def == crate::builtins::DEF_ITER {
+                    RefMode::Borrow
+                } else {
+                    RefMode::Mut
+                };
+                Some(self.analyzer.model.types.intern(Ty::Reference(mode, elem)))
+            }
             Ty::Infer(_) => Some(self.analyzer.model.types.fresh_infer()),
             _ => None,
         };
@@ -4180,8 +4439,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         body: &ClosureBody,
         expected: Option<TyId>,
     ) -> TyId {
-        // Contextual parameter types.
-        let expected_form = expected.map(|e| self.analyzer.model.types.deep_resolved(e));
+        // Contextual parameter types (peel a borrow-mode wrapper first:
+        // builtin callable params are declared `borrow closure(...)`).
+        let expected_form = expected.map(|e| {
+            let mut form = self.analyzer.model.types.deep_resolved(e);
+            if let Ty::Reference(_, inner) = form {
+                form = self.analyzer.model.types.deep_resolved(inner);
+            }
+            form
+        });
         let (expected_params, expected_ret) = match &expected_form {
             Some(Ty::Function(p, r)) => (Some(p.clone()), Some(*r)),
             Some(Ty::Closure(_, p, r)) => (Some(p.clone()), Some(*r)),
@@ -4196,6 +4462,13 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         let saved_scope = self.scope;
         self.scope = closure_scope;
         self.closure_frames.push(BTreeSet::new());
+        self.capture_frames.push(BTreeSet::new());
+        // This closure is the target of a pending rule-H check (if any);
+        // nested closures must not consume it.
+        let handler_check = self.pending_handler_check.take();
+        let saved_render_ctx = self.render_ctx;
+        // Closure bodies are user code, not render context (§7.5/§7.6).
+        self.render_ctx = false;
 
         let mut param_tys = Vec::with_capacity(params.len());
         for (index, param) in params.iter().enumerate() {
@@ -4224,14 +4497,127 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         };
         self.diverged = false;
 
-        let captures = self.closure_frames.pop().unwrap_or_default();
+        let _declared = self.closure_frames.pop();
+        let captures = self.capture_frames.pop().unwrap_or_default();
+        // Rule H (§7.3): capture checks for handler closures — before
+        // `apply_captures` takes the ownership of non-`Copy` captures, so
+        // only in-body consumption triggers `E1017`.
+        if let Some((event_span, _event_ty)) = handler_check {
+            self.check_handler_captures(&captures, is_move, event_span);
+        }
         self.apply_captures(&captures, is_move, expr.span);
         self.scope = saved_scope;
+        self.render_ctx = saved_render_ctx;
 
         let _ = body_diverged;
         let (cid, closure_ty) = self.analyzer.model.types.new_closure(param_tys, body_ty);
         let _ = cid;
         closure_ty
+    }
+
+    /// Rule H capture checks for an escaping handler closure: views cannot
+    /// be captured (`E0412`), a `move` capture rooted at a `borrow`
+    /// parameter is a move-out (`E0410`), and a capture consumed in the
+    /// body makes the handler one-shot (`E1017`).
+    fn check_handler_captures(
+        &mut self,
+        captures: &BTreeSet<SymbolId>,
+        is_move: bool,
+        event_span: Span,
+    ) {
+        for &symbol in captures {
+            let Some(ty) = self.analysis.local_types.get(&symbol).copied() else {
+                continue;
+            };
+            let name = self
+                .analyzer
+                .model
+                .symbols
+                .symbol(symbol)
+                .name
+                .clone();
+            // `State<T>` handles are Copy and are the normal captures —
+            // even behind a borrow-mode property (`selected: State<..>`).
+            let form = self.analyzer.model.types.deep_resolved(ty);
+            let state_handle = match form {
+                Ty::Struct(def, _) => def == crate::builtins::DEF_UI_STATE,
+                Ty::Reference(_, inner) => matches!(
+                    self.analyzer.model.types.deep_resolved(inner),
+                    Ty::Struct(def, _) if def == crate::builtins::DEF_UI_STATE
+                ),
+                _ => false,
+            };
+            if state_handle {
+                continue;
+            }
+            let borrow_param = self
+                .analysis
+                .sig
+                .params
+                .iter()
+                .any(|p| p.symbol == symbol && p.mode == ParamMode::Borrow);
+            let true_view = self.analyzer.model.types.is_view(ty);
+            if is_move && borrow_param && (true_view || !crate::ownership::is_copy(self.analyzer, ty))
+            {
+                // A move out of a `borrow` parameter (X-08).
+                self.emit(
+                    codes::E0410,
+                    nexa_diag::Stage::Type,
+                    event_span,
+                    format!(
+                        "cannot move `{name}` out of a `borrow` parameter (declare `take {name}` or clone it)"
+                    ),
+                    vec![],
+                    vec![],
+                );
+                continue;
+            }
+            if true_view {
+                // Views (`str`, `&Vec<_>`, ...) cannot escape into a
+                // handler, whatever the capture mode (X-07).
+                self.emit(
+                    codes::E0412,
+                    nexa_diag::Stage::Type,
+                    event_span,
+                    format!(
+                        "closure captures borrowed value `{name}` but escapes into `Handler::new`; capture must be owned (`move`) and `{name}` is a view"
+                    ),
+                    vec![],
+                    vec![],
+                );
+                continue;
+            }
+            if is_move && !crate::ownership::is_copy(self.analyzer, ty) {
+                // In-body consumption makes the handler one-shot (X-09):
+                // the take-self move already recorded a moved blocker.
+                let place = Place::local(symbol);
+                if self.moved_blocker(&place).is_some() {
+                    self.emit(
+                        codes::E1017,
+                        nexa_diag::Stage::Type,
+                        event_span,
+                        format!(
+                            "event handler consumes its capture `{name}`; handlers must be callable repeatedly"
+                        ),
+                        vec![],
+                        vec![],
+                    );
+                }
+            } else if !is_move && !crate::ownership::is_copy(self.analyzer, ty) {
+                // Non-`move` capture of a non-`Copy` value would be borrowed
+                // for the handler's whole life (Core ADR-0004 rule 6).
+                self.emit(
+                    codes::E0412,
+                    nexa_diag::Stage::Type,
+                    event_span,
+                    format!(
+                        "closure captures borrowed value `{name}` but escapes into `Handler::new`; capture must be owned (`move`)"
+                    ),
+                    vec![],
+                    vec![],
+                );
+            }
+        }
     }
 
     /// Applies closure/async captures: `move` captures transfer ownership.
@@ -4257,6 +4643,9 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         if let Some(frame) = self.closure_frames.last_mut() {
             if !frame.contains(&symbol) {
                 frame.insert(symbol);
+                if let Some(captures) = self.capture_frames.last_mut() {
+                    captures.insert(symbol);
+                }
             }
         }
     }
@@ -5057,6 +5446,17 @@ fn unify_inner(interner: &mut crate::types::TypeInterner, expected: TyId, actual
             (!*em || *am) && unify_inner(interner, *ei, *ai)
         }
         (Ty::Function(ap, ar), Ty::Function(bp, br)) => {
+            ap.len() == bp.len()
+                && ap
+                    .iter()
+                    .zip(bp.iter())
+                    .all(|(x, y)| unify_inner(interner, *x, *y))
+                && unify_inner(interner, *ar, *br)
+        }
+        // Structural closure unification: required by the UI handler rule H
+        // (9A.1.3), where an expected `|E| -> ()` shape must accept the
+        // closure the checker builds for the argument.
+        (Ty::Closure(_, ap, ar), Ty::Closure(_, bp, br)) => {
             ap.len() == bp.len()
                 && ap
                     .iter()

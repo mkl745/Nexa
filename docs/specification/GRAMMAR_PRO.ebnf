@@ -173,13 +173,18 @@ view_member      = "view", view_block ;
 (* ---- view blocks ----------------------------------------------------- *)
 (* Pro terminator rule (§3.1/§3.2, replacing Compact separator rule 4): every
    view entry — including a `let_stmt` entry — is terminated by `;`.
-   NOTE: the §3.2 spelling `view_entry = let_stmt | view_node, ";"` binds the
-   `;` only to the `view_node` alternative; the implementation applies the
-   "each entry terminated by `;`" rule of §3.1 uniformly (a `let` entry
-   without `;` is rejected with E0002). Recorded as a clarification in the
-   Part 3 report; the production text above is kept verbatim from §3.2. *)
+   Disambiguation (pre-9A.1.4 cleanup): §3.2's original spelling
+   `view_entry = let_stmt | view_node, ";"` reads, in strict EBNF, as if the
+   `;` bound only to `view_node`. The production below makes the grouping
+   explicit: Pro `let_stmt` (above) already ends in its own `;`, so the let
+   alternative is self-terminated and only `view_node` takes an explicit
+   terminator. It denotes the same language as the original spelling; the
+   implementation (parse_view_block's Pro `;` check) applies the §3.1
+   "each entry terminated by `;`" rule uniformly (a `let` entry without `;`
+   is rejected with E0002). Original wording recorded here for
+   traceability (Part 3 report §8.3; cleanup report §8). *)
 view_block       = "{", { view_entry }, "}" ;
-view_entry       = let_stmt | view_node, ";" ;
+view_entry       = let_stmt | ( view_node, ";" ) ;
 view_node        = element | view_if | view_for | view_match | view_embed ;
 
 element          = path, ( "(", [ prop_args ], ")", [ view_block ] | view_block ) ;

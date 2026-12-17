@@ -12,16 +12,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nexa_ast::{
-    Attribute, Expr, ExprKind, Item, ItemKind, Literal, ModuleDecl, ParamMode, Path, Type,
-    TypeKind, UseDecl, Visibility,
+    Attribute, Expr, ExprKind, Item, ItemKind, Literal, ModuleDecl, ParamMode, Pattern,
+    PatternKind, Path, Type, TypeKind, UseDecl, Visibility,
 };
 use nexa_source::Span;
 
 use crate::builtins::BuiltinTypeRef;
 use crate::diag_codes as codes;
 use crate::model::{
-    Bound, ConstValue, DefInfo, FieldInfo, FnSig, ImplInfo, NominalKind, ParamDecl, TraitInfo,
-    VariantInfo,
+    Bound, ComponentInfo, ComponentPropInfo, ConstValue, DefInfo, FieldInfo, FnSig, ImplInfo,
+    NominalKind, ParamDecl, TraitInfo, VariantInfo,
 };
 use crate::symbols::{
     ImportTarget, ModuleId, ScopeKind, Symbol, SymbolId, SymbolKind, SymbolTable,
@@ -470,8 +470,120 @@ impl crate::Analyzer<'_> {
                         span: item.span,
                     });
                 }
-                ItemKind::Component(_) => {
-                    // UI components are resolved in Phase 09 (9A.1.3+).
+                ItemKind::Component(component) => {
+                    // 9A.1.3 Step 1: register the component as a function
+                    // symbol (§9.1) plus its `ComponentInfo` side table.
+                    let generics = self.new_generic_params(&component.generics);
+                    let scope = self.model.symbols.new_scope(None, ScopeKind::Function);
+                    // Properties become ordinary Core parameters so the
+                    // existing signature machinery applies `apply_mode`
+                    // normalization identically on both surfaces.
+                    let params: Vec<nexa_ast::Param> = component
+                        .properties
+                        .iter()
+                        .map(|prop| nexa_ast::Param {
+                            span: prop.span,
+                            mode: match prop.mode {
+                                nexa_ast::PropMode::Borrow => ParamMode::Borrow,
+                                nexa_ast::PropMode::Take => ParamMode::Take,
+                            },
+                            pattern: Pattern {
+                                span: prop.span,
+                                kind: PatternKind::Binding {
+                                    name: prop.name.clone(),
+                                    mutable: false,
+                                },
+                            },
+                            ty: prop.ty.clone(),
+                            receiver: false,
+                        })
+                        .collect();
+                    declare_params(
+                        &mut self.model.symbols,
+                        scope,
+                        &params,
+                        item.span,
+                        &mut self.duplicate_bindings,
+                    );
+                    let symbol = self.declare_item_symbol(
+                        module,
+                        &component.name,
+                        SymbolKind::Function,
+                        item.visibility,
+                        item.span,
+                        Some(item.id),
+                    );
+                    let entry = FnEntry {
+                        symbol,
+                        module,
+                        visibility: item.visibility,
+                        span: item.span,
+                        generics,
+                        scope,
+                        params,
+                        return_ast: Some(nexa_ast::Type {
+                            span: item.span,
+                            kind: TypeKind::Path(nexa_ast::Path {
+                                span: item.span,
+                                absolute: false,
+                                segments: vec!["ui".to_string(), "Node".to_string()],
+                                generic_args: Vec::new(),
+                                turbofish: false,
+                            }),
+                        }),
+                        body: None,
+                        is_async: false,
+                        sig: FnSig {
+                            generics: Vec::new(),
+                            bounds: Vec::new(),
+                            params: Vec::new(),
+                            ret: None,
+                            is_async: false,
+                        },
+                        ret: None,
+                        checked: false,
+                        in_progress: false,
+                        unit,
+                        associated: false,
+                        impl_id: None,
+                        trait_id: None,
+                    };
+                    let generics = entry.generics.clone();
+                    self.fns.insert(symbol, entry);
+                    let children_index = component
+                        .properties
+                        .iter()
+                        .position(|p| p.name == "children");
+                    let hooks = match &component.body {
+                        nexa_ast::ComponentBody::Full(full) => full
+                            .members
+                            .iter()
+                            .filter_map(|member| match member {
+                                nexa_ast::ComponentMember::Hook(hook) => Some(hook.kind),
+                                _ => None,
+                            })
+                            .collect(),
+                        nexa_ast::ComponentBody::Short(_) => Vec::new(),
+                    };
+                    self.model.components.insert(
+                        symbol,
+                        ComponentInfo {
+                            symbol,
+                            module,
+                            name: component.name.clone(),
+                            visibility: item.visibility,
+                            generics,
+                            bounds: Vec::new(),
+                            // Filled by `resolve_component_signature` after the
+                            // AST types resolve (with `apply_mode`).
+                            props: Vec::new(),
+                            children_index,
+                            slots: Vec::new(),
+                            hooks,
+                            builtin: false,
+                            decl: Some(component.clone()),
+                        },
+                    );
                 }
                 ItemKind::Error => {}
             }
@@ -913,6 +1025,19 @@ impl crate::Analyzer<'_> {
             }
         }
 
+        // UI components (9A.1.3): resolve property types with the same
+        // `apply_mode` normalization the function signature path applies.
+        let component_symbols: Vec<SymbolId> = self
+            .model
+            .components
+            .iter()
+            .filter(|(_, info)| !info.builtin)
+            .map(|(symbol, _)| *symbol)
+            .collect();
+        for symbol in component_symbols {
+            self.resolve_component_signature(symbol);
+        }
+
         let pending_impls = std::mem::take(&mut self.pending_impls);
         for pending in pending_impls {
             self.resolve_impl(pending);
@@ -1027,6 +1152,13 @@ impl crate::Analyzer<'_> {
                     .iter()
                     .any(|arg| arg.path.segments.last().map(String::as_str) == Some("Copy"))
         });
+        let derive_clone = attributes.iter().any(|attr| {
+            attr.path.segments.last().map(String::as_str) == Some("derive")
+                && attr
+                    .arguments
+                    .iter()
+                    .any(|arg| arg.path.segments.last().map(String::as_str) == Some("Clone"))
+        });
         let repr_c = attributes.iter().any(|attr| {
             attr.path.segments.last().map(String::as_str) == Some("repr")
                 && attr
@@ -1046,6 +1178,7 @@ impl crate::Analyzer<'_> {
                 fields: Vec::new(),
                 variants: Vec::new(),
                 derive_copy,
+                derive_clone,
                 repr_c,
                 opaque: false,
                 span,
@@ -1827,6 +1960,136 @@ impl crate::Analyzer<'_> {
             let scope_id = entry.scope;
             self.patch_param_symbols(symbol, scope_id);
         }
+    }
+
+    /// Resolves a UI component's signature (9A.1.3 Step 1): property types
+    /// through `resolve_fn_ast_signature` (which applies `apply_mode` so
+    /// Compact and Pro normalize identically), generic bounds, and the
+    /// reserved `children` declaration (E1013).
+    fn resolve_component_signature(&mut self, symbol: SymbolId) {
+        let entry = match self.fns.get(&symbol) {
+            Some(entry) => entry.clone(),
+            None => return,
+        };
+        let component = match self.model.components.get(&symbol).and_then(|i| i.decl.clone()) {
+            Some(component) => component,
+            None => return,
+        };
+        let mut scope = GenericScope::with_generics(&self.model.types, &entry.generics);
+        for (param_ast, &param) in component.generics.iter().zip(entry.generics.iter()) {
+            for bound_path in &param_ast.bounds {
+                if let Some((trait_def, _)) =
+                    self.resolve_trait_path(bound_path, entry.module, &scope)
+                {
+                    scope.bounds.entry(param).or_default().push(trait_def);
+                } else {
+                    self.emit(
+                        codes::E0210,
+                        nexa_diag::Stage::Resolve,
+                        bound_path.span,
+                        format!("unknown trait `{}`", bound_path.display_name()),
+                        vec![],
+                        vec![],
+                    );
+                }
+            }
+        }
+        self.apply_where_predicates(
+            &component.where_clause,
+            entry.module,
+            &mut scope,
+            DefId(u32::MAX),
+            false,
+        );
+        // Components are functions returning `ui::Node` (§9.1): reuse the
+        // ordinary function signature path on a synthetic declaration.
+        let function = nexa_ast::Function {
+            attributes: Vec::new(),
+            visibility: entry.visibility,
+            is_async: false,
+            name: component.name.clone(),
+            generics: component.generics.clone(),
+            params: entry.params.clone(),
+            return_type: Some(Type {
+                span: entry.span,
+                kind: TypeKind::Path(Path {
+                    span: entry.span,
+                    absolute: false,
+                    segments: vec!["ui".to_string(), "Node".to_string()],
+                    generic_args: Vec::new(),
+                    turbofish: false,
+                }),
+            }),
+            where_clause: component.where_clause.clone(),
+            body: None,
+        };
+        let sig = self.resolve_fn_ast_signature(&function, entry.module, &scope, false);
+        let ret = sig.ret;
+        if let Some(slot) = self.fns.get_mut(&symbol) {
+            slot.sig = sig.clone();
+            slot.ret = ret;
+        }
+        self.model.signatures.insert(symbol, sig);
+        self.apply_bounds_to_sig(symbol, &scope);
+        let scope_id = entry.scope;
+        self.patch_param_symbols(symbol, scope_id);
+
+        // Fill ComponentInfo with the normalized property types and check
+        // the reserved `children` declaration (E1013).
+        let sig = self.model.signatures.get(&symbol).cloned().unwrap_or_default();
+        let mut info = match self.model.components.get(&symbol) {
+            Some(info) => info.clone(),
+            None => return,
+        };
+        let node_ty = sig
+            .ret
+            .unwrap_or_else(|| self.model.types.fresh_infer());
+        let mut props = Vec::with_capacity(component.properties.len());
+        for (index, prop) in component.properties.iter().enumerate() {
+            let sig_param = sig.params.get(index);
+            let mode = match prop.mode {
+                nexa_ast::PropMode::Borrow => ParamMode::Borrow,
+                nexa_ast::PropMode::Take => ParamMode::Take,
+            };
+            if prop.name == "children" {
+                let expected_nodes = self
+                    .model
+                    .types
+                    .intern(Ty::Struct(crate::builtins::DEF_VEC, vec![node_ty]));
+                let type_ok = sig_param
+                    .map(|p| {
+                        self.model.types.deep_resolved(p.ty)
+                            == self.model.types.deep_resolved(expected_nodes)
+                    })
+                    .unwrap_or(false);
+                if mode != ParamMode::Take || !type_ok {
+                    self.emit(
+                        codes::E1013,
+                        nexa_diag::Stage::Resolve,
+                        prop.span,
+                        "property `children` must be declared `take children: Vec<ui::Node>`",
+                        vec![],
+                        vec![format!(
+                            "found mode `{}`",
+                            match mode {
+                                ParamMode::Borrow => "borrow",
+                                ParamMode::Mut => "mut",
+                                ParamMode::Take => "take",
+                            }
+                        )],
+                    );
+                }
+            }
+            props.push(ComponentPropInfo {
+                name: prop.name.clone(),
+                mode,
+                ty: sig_param.map(|p| p.ty).unwrap_or(node_ty),
+                span: prop.span,
+            });
+        }
+        info.props = props;
+        info.bounds = sig.bounds.clone();
+        self.model.components.insert(symbol, info);
     }
 
     /// Records the declared parameter symbols on the resolved signature.
@@ -2974,6 +3237,37 @@ impl crate::Analyzer<'_> {
             return self.resolve_assoc_path(sym, last, path, span, emit_errors);
         }
 
+        // `module::Type::assoc` (e.g. `ui::TextRole::Heading`): the prefix
+        // itself ends in a type — resolve the module part, then the type,
+        // then the associated item.
+        if prefix.len() >= 2 {
+            let module_part = Path {
+                span: path.span,
+                absolute: path.absolute,
+                segments: prefix[..prefix.len() - 1].to_vec(),
+                generic_args: Vec::new(),
+                turbofish: false,
+            };
+            if let Ok((target_module, consumed)) = self.resolve_module_prefix(module, &module_part)
+            {
+                if consumed == prefix.len() - 1 {
+                    let type_name = &prefix[prefix.len() - 1];
+                    if let Some(sym) =
+                        self.model.symbols.lookup_module_item(target_module, type_name)
+                    {
+                        let kind = self.model.symbols.symbol(sym).kind.clone();
+                        if matches!(
+                            kind,
+                            SymbolKind::Struct | SymbolKind::Enum | SymbolKind::TypeAlias
+                        ) || self.builtins.type_symbols.contains_key(&sym)
+                        {
+                            return self.resolve_assoc_path(sym, last, path, span, emit_errors);
+                        }
+                    }
+                }
+            }
+        }
+
         // Module path.
         let prefix_path = Path {
             span: path.span,
@@ -3092,10 +3386,25 @@ impl crate::Analyzer<'_> {
             type_symbol = inner;
             kind = self.model.symbols.symbol(inner).kind.clone();
         }
-        // Enum variant?
+        // Enum variant? (User types first, then builtin enums such as
+        // `ui::TextRole` — the builtin lookup previously only ran for user
+        // defs, so `ui::TextRole::Heading` could not resolve.)
         let enum_def = match &kind {
-            SymbolKind::Enum => self.type_symbol_defs.get(&type_symbol).copied(),
-            SymbolKind::Struct => self.type_symbol_defs.get(&type_symbol).copied(),
+            SymbolKind::Enum | SymbolKind::Struct => self
+                .type_symbol_defs
+                .get(&type_symbol)
+                .copied()
+                .or_else(|| match self.builtins.type_symbols.get(&type_symbol) {
+                    Some(BuiltinTypeRef::Nominal(def))
+                        if matches!(
+                            self.builtins.defs.get(def).map(|d| d.kind),
+                            Some(NominalKind::Enum)
+                        ) =>
+                    {
+                        Some(*def)
+                    }
+                    _ => None,
+                }),
             _ => None,
         };
         if let Some(def) = enum_def {
