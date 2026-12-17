@@ -372,9 +372,10 @@ impl<'a> LowerCtx<'a> {
             return None;
         };
 
-        // §9.3.4 names `σ_root` for the implicit Fragment, but §9.3.3 only
-        // assigns ordinals to source element occurrences. Do not invent a
-        // number for a non-element root (e.g. V-13's root conditional).
+        // §9.3.4 uses the component root element directly only when the view
+        // has exactly one element entry. Every other shape is wrapped in the
+        // specified implicit Fragment; its frame is ordinal 0, while the
+        // first source element in its children keeps element ordinal 0.
         let (component_span, root_element, root_has_trailing_lets) = match &component.body {
             ComponentBody::Full(full) => {
                 let node_indices: Vec<usize> = full
@@ -384,37 +385,27 @@ impl<'a> LowerCtx<'a> {
                     .enumerate()
                     .filter_map(|(i, e)| matches!(e, ViewEntry::Node(_)).then_some(i))
                     .collect();
-                if node_indices.len() != 1 {
-                    self.emit_error(
-                        entry.span,
-                        "UI root lowering is blocked: §9.3.4 requires `ui::Fragment(__ctx.child(σ_root, ui::Key::none()), __kids)`, but §9.3 does not define how `σ_root` is assigned. Clarify whether the root fragment has a reserved ordinal or participates in the element pre-order sequence.",
-                    );
-                    return None;
-                }
-                let root_index = node_indices[0];
-                let root_element = match &full.view.entries[root_index] {
-                    ViewEntry::Node(ViewNode::Element(element)) => element,
-                    _ => {
-                        self.emit_error(
-                            entry.span,
-                            "UI root lowering is blocked: the root is not one element, so §9.3.4 requires an implicit Fragment whose `σ_root` ordinal is unspecified.",
-                        );
-                        return None;
+                let direct_root = if node_indices.len() == 1 {
+                    let root_index = node_indices[0];
+                    match &full.view.entries[root_index] {
+                        ViewEntry::Node(ViewNode::Element(element)) => {
+                            let has_trailing_lets = full.view.entries[root_index + 1..]
+                                .iter()
+                                .any(|entry| matches!(entry, ViewEntry::Let(_)));
+                            Some((element, has_trailing_lets))
+                        }
+                        _ => None,
                     }
+                } else {
+                    None
                 };
-                let root_has_trailing_lets = full.view.entries[root_index + 1..]
-                    .iter()
-                    .any(|entry| matches!(entry, ViewEntry::Let(_)));
-                (full.span, root_element, root_has_trailing_lets)
+                match direct_root {
+                    Some((element, trailing_lets)) => (full.span, Some(element), trailing_lets),
+                    None => (full.span, None, false),
+                }
             }
-            ComponentBody::Short(ViewNode::Element(element)) => (entry.span, element, false),
-            ComponentBody::Short(_) => {
-                self.emit_error(
-                    entry.span,
-                    "UI root lowering is blocked: the short-form root is not one element, so §9.3.4 requires an implicit Fragment whose `σ_root` ordinal is unspecified.",
-                );
-                return None;
-            }
+            ComponentBody::Short(ViewNode::Element(element)) => (entry.span, Some(element), false),
+            ComponentBody::Short(_) => (entry.span, None, false),
         };
 
         self.local_map.clear();
@@ -518,48 +509,143 @@ impl<'a> LowerCtx<'a> {
             }
         }
 
-        // A direct element is the root tail. Lower preceding view lets first.
-        // If later lets follow the sole element, materialize its value at the
-        // element's source position so those lets still evaluate in order.
+        // A sole element is the root tail. If later view lets follow it,
+        // materialize the element at its source position. All other view
+        // shapes use the specified implicit Fragment root.
         let mut next_ui_slot = 0u32;
-        let mut root_temp = None;
-        if let ComponentBody::Full(full) = &component.body {
-            for view_entry in &full.view.entries {
-                match view_entry {
-                    ViewEntry::Let(stmt) => {
-                        if let Some(stmt) = self.lower_stmt(stmt) {
-                            stmts.push(stmt);
+        let root = if let Some(root_element) = root_element {
+            let mut root_temp = None;
+            if let ComponentBody::Full(full) = &component.body {
+                for view_entry in &full.view.entries {
+                    match view_entry {
+                        ViewEntry::Let(stmt) => {
+                            if let Some(stmt) = self.lower_stmt(stmt) {
+                                stmts.push(stmt);
+                            }
                         }
-                    }
-                    ViewEntry::Node(ViewNode::Element(element)) => {
-                        debug_assert_eq!(element.id, root_element.id);
-                        if root_has_trailing_lets {
-                            let root = self.lower_ui_element(
-                                element,
-                                context_local,
-                                None,
-                                &mut next_ui_slot,
-                            );
-                            let local = self.alloc_local(
-                                "__root".into(),
-                                root.ty,
-                                false,
-                                None,
-                                element.span,
-                            );
-                            stmts.push(self.hir_let_stmt(local, root, false, element.span));
-                            root_temp = Some(local);
+                        ViewEntry::Node(ViewNode::Element(element)) => {
+                            debug_assert_eq!(element.id, root_element.id);
+                            if root_has_trailing_lets {
+                                let root = self.lower_ui_element(
+                                    element,
+                                    context_local,
+                                    None,
+                                    &mut next_ui_slot,
+                                );
+                                let local = self.alloc_local(
+                                    "__root".into(),
+                                    root.ty,
+                                    false,
+                                    None,
+                                    element.span,
+                                );
+                                stmts.push(self.hir_let_stmt(local, root, false, element.span));
+                                root_temp = Some(local);
+                            }
                         }
+                        ViewEntry::Node(_) => unreachable!("direct root is one element"),
                     }
-                    ViewEntry::Node(_) => unreachable!("root validated as one element"),
                 }
             }
-        }
-        let root = root_temp
-            .map(|local| self.local_expr(local, root_element.span))
-            .unwrap_or_else(|| {
-                self.lower_ui_element(root_element, context_local, None, &mut next_ui_slot)
-            });
+            root_temp
+                .map(|local| self.local_expr(local, root_element.span))
+                .unwrap_or_else(|| {
+                    self.lower_ui_element(root_element, context_local, None, &mut next_ui_slot)
+                })
+        } else {
+            let fragment_symbol = self
+                .analysis
+                .model
+                .components
+                .values()
+                .find(|candidate| candidate.builtin && candidate.name == "Fragment")
+                .map(|fragment| fragment.symbol);
+            let Some(fragment_symbol) = fragment_symbol else {
+                self.emit_error(
+                    component_span,
+                    "builtin `ui::Fragment` is missing from semantic component metadata during implicit-root lowering",
+                );
+                return None;
+            };
+
+            let node_ty = self
+                .hir
+                .types
+                .intern(HirTy::Struct(DEF_UI_NODE, Vec::new()));
+            let context_ty = self
+                .hir
+                .types
+                .intern(HirTy::Struct(DEF_UI_CONTEXT, Vec::new()));
+            let kids_ty = self.hir.types.intern(HirTy::Struct(DEF_VEC, vec![node_ty]));
+            let kids_init = self.ui_vec_new(node_ty, component_span);
+            let kids = self.alloc_local("__kids".into(), kids_ty, true, None, component_span);
+            stmts.push(self.hir_let_stmt(kids, kids_init, true, component_span));
+
+            // The synthetic root frame is ordinal 0, but is not an element
+            // occurrence: the first child element still starts at ordinal 0.
+            let root_slot = HirExpr {
+                kind: HirExprKind::Const(HirConstVal::Uint(0)),
+                ty: self.hir.types.intern(HirTy::Usize),
+                span: component_span,
+            };
+            let root_key = self.ui_key_none(component_span);
+            let root_context_init = self.builtin_method_call(
+                "Context",
+                "child",
+                self.local_expr(context_local, component_span),
+                ParamMode::Borrow,
+                Vec::new(),
+                vec![root_slot, root_key],
+                context_ty,
+                component_span,
+            );
+            let root_context = self.alloc_local(
+                "__fragment_ctx".into(),
+                context_ty,
+                false,
+                None,
+                component_span,
+            );
+            stmts.push(self.hir_let_stmt(root_context, root_context_init, false, component_span));
+
+            match &component.body {
+                ComponentBody::Full(full) => {
+                    let lowered = self.lower_ui_view_block(
+                        &full.view,
+                        root_context,
+                        None,
+                        kids,
+                        &mut next_ui_slot,
+                    );
+                    stmts.extend(lowered.stmts);
+                }
+                ComponentBody::Short(node) => {
+                    stmts.extend(self.lower_ui_view_node_stmts(
+                        node,
+                        root_context,
+                        None,
+                        kids,
+                        &mut next_ui_slot,
+                    ));
+                }
+            }
+
+            let fragment_call = HirExpr {
+                kind: HirExprKind::Call {
+                    kind: HirCallKind::Function {
+                        symbol: fragment_symbol,
+                        substs: Vec::new(),
+                    },
+                    args: vec![
+                        self.local_expr(root_context, component_span),
+                        self.local_expr(kids, component_span),
+                    ],
+                },
+                ty: node_ty,
+                span: component_span,
+            };
+            fragment_call
+        };
         let body = canonicalize_fn_body(
             HirBlock {
                 stmts,
@@ -737,11 +823,7 @@ impl<'a> LowerCtx<'a> {
     fn lower_ui_hook(&mut self, hook: &HookDecl, context_local: HirLocalId) -> HirStmt {
         let capture_base = self.locals.len() as u32;
         let block = self.lower_block(&hook.body, Some(self.unit_ty));
-        let body = HirExpr {
-            kind: HirExprKind::Block(block),
-            ty: self.unit_ty,
-            span: hook.body.span,
-        };
+        let body = canonicalize_fn_body(block, self.unit_ty);
         let closure = self.make_ui_closure(
             capture_base,
             true,
@@ -2221,12 +2303,34 @@ impl<'a> LowerCtx<'a> {
         } else {
             self.unit_ty
         };
-        HirBlock {
+        let mut lowered = HirBlock {
             stmts,
             tail,
             ty,
             span: block.span,
+        };
+        // Compact permits a final unit expression without a terminator while
+        // Pro spells the same expression with `;`. Canonicalize either form
+        // to the block tail whenever the expression has the block's result
+        // type (including `()`), preserving preceding statements.
+        if lowered.tail.is_none()
+            && lowered.ty == self.unit_ty
+            && let Some(HirStmt {
+                kind: HirStmtKind::Expr(expr),
+                ..
+            }) = lowered.stmts.last()
+            && expr.ty == self.unit_ty
+        {
+            let HirStmt {
+                kind: HirStmtKind::Expr(expr),
+                ..
+            } = lowered.stmts.pop().expect("last statement checked above")
+            else {
+                unreachable!("last statement checked above");
+            };
+            lowered.tail = Some(Box::new(expr));
         }
+        lowered
     }
 
     fn lower_stmt(&mut self, stmt: &Stmt) -> Option<HirStmt> {
@@ -3179,13 +3283,7 @@ impl<'a> LowerCtx<'a> {
                 let lowered_body = match body {
                     ClosureBody::Expression(e) => self.lower_expr(e),
                     ClosureBody::Block(b) => {
-                        let hb = self.lower_block(b, Some(ret_ty));
-                        let bty = hb.ty;
-                        HirExpr {
-                            kind: HirExprKind::Block(hb),
-                            ty: bty,
-                            span: b.span,
-                        }
+                        canonicalize_fn_body(self.lower_block(b, Some(ret_ty)), ret_ty)
                     }
                 };
                 let body_ret = if ret_ty == self.error_ty {
@@ -3667,8 +3765,9 @@ fn canonicalize_fn_body(mut block: HirBlock, ret_ty: HirTyId) -> HirExpr {
     {
         return *tail;
     }
-    // Single statement `fn f() { e; }` returning `()` or matching `ret_ty`
-    // matches `fn f() = e` identically.
+    // Single expression statements of the function's result type match an
+    // expression body; `lower_block` canonicalizes the same terminator choice
+    // when earlier unit statements precede the final expression.
     if block.tail.is_none() && block.stmts.len() == 1 {
         let matches_ret = matches!(
             &block.stmts[0].kind,

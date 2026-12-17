@@ -295,44 +295,30 @@ fn verifier_walks_into_generated_ui_closure_bodies() {
 }
 
 #[test]
-fn v13_compact_and_pro_report_the_same_unspecified_root_fragment_ordinal() {
-    let (compact, compact_diags) = lower_with_diagnostics(
+fn v13_compact_and_pro_lower_and_verify_implicit_root_fragment() {
+    let compact = lower_str(
         include_str!("fixtures/ui/v13_pager_compact.nx"),
         Surface::Compact,
     );
-    let (pro, pro_diags) =
-        lower_with_diagnostics(include_str!("fixtures/ui/v13_pager_pro.nx"), Surface::Pro);
-
-    for diagnostics in [&compact_diags, &pro_diags] {
-        assert!(diagnostics.has_errors());
-        assert!(diagnostics.as_slice().iter().any(|diagnostic| {
-            diagnostic.code == nexa_hir::lower::E_HIR_LOWER
-                && diagnostic.message.contains("σ_root")
-                && diagnostic.message.contains("unspecified")
-        }));
-    }
-    let compact_messages: Vec<_> = compact_diags
-        .as_slice()
-        .iter()
-        .map(|diagnostic| (&diagnostic.code, &diagnostic.message))
-        .collect();
-    let pro_messages: Vec<_> = pro_diags
-        .as_slice()
-        .iter()
-        .map(|diagnostic| (&diagnostic.code, &diagnostic.message))
-        .collect();
-    assert_eq!(compact_messages, pro_messages);
+    let pro = lower_str(include_str!("fixtures/ui/v13_pager_pro.nx"), Surface::Pro);
+    let compact_dump = dump_crate_canonical(&compact);
+    let pro_dump = dump_crate_canonical(&pro);
+    assert_eq!(
+        compact_dump, pro_dump,
+        "V-13 Compact and Pro Pager must have byte-identical canonical HIR"
+    );
+    assert!(compact_dump.contains("ui::Fragment("));
+    assert_eq!(
+        compact_dump
+            .matches("Context::child((0u: Usize), Key::none())")
+            .count(),
+        2,
+        "σ_root and V-13's first element child both use ordinal 0 at adjacent depths"
+    );
     assert!(
-        !compact
+        compact
             .functions
             .values()
             .any(|function| function.name == "Pager")
     );
-    assert!(
-        !pro.functions
-            .values()
-            .any(|function| function.name == "Pager")
-    );
-    assert!(!verify_hir(&compact).has_errors());
-    assert!(!verify_hir(&pro).has_errors());
 }
