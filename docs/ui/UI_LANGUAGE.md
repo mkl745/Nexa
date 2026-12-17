@@ -109,7 +109,7 @@ Because component bodies and view blocks are new syntactic contexts with no expr
 ### 2.1 Anatomy
 
 ```nx
-use ui::{State, Handler, ClickEvent}
+use ui::{State, Handler, ClickEvent};
 
 pub component Counter(label: borrow str, start: I32) {      // 1 signature: name + properties
     state count: I32 = start                                // 2 state (initialised once, on mount)
@@ -258,7 +258,7 @@ component Greeting(name: borrow str) = Text(text: name)
 **Example C-B — state, handler, conditional, children.**
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {
     state open: Bool = false
@@ -277,7 +277,7 @@ pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {
 **Example C-C — list with keys, two-way binding, empty state.**
 
 ```nx
-use ui::{State, InputEvent, SubmitEvent}
+use ui::{State, InputEvent, SubmitEvent};
 
 #[derive(Clone)]
 struct Note { id: I64, text: String }
@@ -407,7 +407,7 @@ pub component Toggle(borrow label: str, take children: Vec<ui::Node>) {
 
     view {
         Column(gap: 4.0) {
-            Button(label: label, on_click: move |_e: ClickEvent| open.set(!open.get()));
+            Button(label: label, on_click: move |e: ClickEvent| open.set(!open.get()));
             if open.get() {
                 { children };
             };
@@ -439,7 +439,7 @@ pub component Status(borrow label: str) {
                 Load::Done(body) => Text(text: body),
                 Load::Failed(reason) => {
                     Text(text: reason);
-                    Button(label: "retry", on_click: move |_e: ClickEvent| load.set(Load::Busy));
+                    Button(label: "retry", on_click: move |e: ClickEvent| load.set(Load::Busy));
                 },
             };
         };
@@ -476,8 +476,8 @@ pub component Counter(borrow label: str, borrow start: I32) {
         Row(gap: 8.0) {
             Text(text: label);
             Text(text: count.get());
-            Button(label: "+", on_click: move |_e: ui::ClickEvent| count.set(count.get() + 1));
-            if count.get() != start { Button(label: "reset", on_click: move |_e: ui::ClickEvent| count.set(start)); };
+            Button(label: "+", on_click: move |e: ui::ClickEvent| count.set(count.get() + 1));
+            if count.get() != start { Button(label: "reset", on_click: move |e: ui::ClickEvent| count.set(start)); };
         };
     }
 }
@@ -506,7 +506,7 @@ pub component Card(borrow title: str, take children: Vec<ui::Node>) {
     let title_len: Usize = title.len_bytes();
     view {
         Column(gap: 4.0, padding: 12.0) {
-            Row { Text(text: title); Button(label: "±", on_click: move |_e: ui::ClickEvent| expanded.set(!expanded.get())); };
+            Row { Text(text: title); Button(label: "±", on_click: move |e: ui::ClickEvent| expanded.set(!expanded.get())); };
             if expanded.get() { { children }; } else { Text(text: title_len); };
         };
     }
@@ -558,7 +558,7 @@ Nothing beyond Core module rules: a component is an item; `pub` exports it; it m
 Generic parameters and bounds are supported on components exactly as on functions and are monomorphized per instantiation. Example:
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Chooser<T: Clone + Display>(options: borrow Vec<T>, selected: State<Option<T>>) {
     state open: Bool = false
@@ -688,7 +688,7 @@ if items.with(|v| v.is_empty()) {
 ### 5.6 Worked example
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 #[derive(Clone, Eq)]
 enum Filter { All, Open, Done }
@@ -827,7 +827,7 @@ pub component Pager(page_count: I32) {
 **Two-way binding with validation state:**
 
 ```nx
-use ui::{State, SubmitEvent}
+use ui::{State, SubmitEvent};
 
 pub component EmailForm(take on_valid: Handler<String>) {
     state email: String = String::from("")
@@ -893,7 +893,7 @@ Asynchronous event handlers and asynchronous loading **are part of UI-2027**. An
 
 | Form | Spelling | Meaning |
 |---|---|---|
-| **Async handler** | a handler closure whose body is an `async move` block: `on_click: move |_| async move { … .await … }` (Pro: `move |_e: ClickEvent| async move { … }`), or an `async fn` item of type `fn(E) -> Future<()>` | the closure runs synchronously on the UI thread when the event fires and produces a `Future<()>`; the runtime **spawns** that future on the component instance's task scope (§7.4.2). Rule H (§4.2) selects `Handler::new_async` for the `|E| -> Future<()>` shape. |
+| **Async handler** | a handler closure whose body is an `async move` block: `on_click: move |_| async move { … .await … }` (Pro: `move |e: ClickEvent| async move { … }`), or an `async fn` item of type `fn(E) -> Future<()>` | the closure runs synchronously on the UI thread when the event fires and produces a `Future<()>`; the runtime **spawns** that future on the component instance's task scope (§7.4.2). Rule H (§4.2) selects `Handler::new_async` for the `|E| -> Future<()>` shape. |
 | **`ui::spawn(future)`** | `ui::spawn(async move { … })` anywhere inside a component's hooks or handler bodies (e.g. `on mount { ui::spawn(async move { … }) }`) | spawns `future: Future<()>` on the instance's task scope and returns `()`. `ui::spawn` is a compiler-known builtin that is lowered to `ui::__spawn(__ctx, future)`; it is legal only where a component context exists — outside a component body it is the existing **E0602** (spawn outside a task scope), and in a render expression (member `let`s, state initialisers, property expressions) it is **E1016** because renders must not start work. |
 
 Both forms use Core async syntax unchanged (`async move { }` blocks, `.await`, `async fn`); no `async` closure syntax is introduced. A `.await` written directly in a *synchronous* handler or hook body remains the ordinary **E0601** (the body is not an async context); the fix is the first form.
@@ -922,7 +922,7 @@ Both forms use Core async syntax unchanged (`async move { }` blocks, `.await`, `
 #### 7.4.5 Example — network request with loading and error states (the MVP 4 pattern)
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 use app::net::{fetch_user, User, NetError}   // app-provided: `async fn fetch_user(id: I64) -> Result<User, NetError>`; `User`, `NetError: Clone`; `NetError: Display`
 
 #[derive(Clone)]
@@ -1000,7 +1000,7 @@ If `UserCard` is unmounted while a request is in flight, the instance scope is c
 **Inline, named and forwarded handlers in one component:**
 
 ```nx
-use ui::{State, Handler, ClickEvent, InputEvent}
+use ui::{State, Handler, ClickEvent, InputEvent};
 
 pub component SearchBox(take on_search: Handler<String>, placeholder: Option<borrow str>) {
     state query: String = String::from("")
@@ -1093,7 +1093,7 @@ pub component UserCard(user_id: I64) {
 Cleanup follows the Core model — RAII, not callbacks. Anything that must be undone on unmount is represented by a **guard value** whose `Drop` performs the cleanup (timer handle, subscription token, file handle). The guard is created in `on mount` and stored in a state slot of type `Option<Guard>`; when the instance unmounts the slot is dropped and the guard's `Drop` runs. `on unmount` is for work that is **not** naturally a `Drop` (final logging, flushing, telling a parent through a handler). Returning a cleanup closure from `on mount` is not supported (OQ-UI-13).
 
 ```nx
-use ui::{State, Timer, Tick}
+use ui::{State, Timer, Tick};
 
 pub component Clock() {
     state seconds: I64 = 0
@@ -1408,7 +1408,7 @@ Thirteen components; every one has a name, properties, child elements, at least 
 **V-01 `Toggle` — children property, state, handler, conditional**
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {
     state open: Bool = false
@@ -1427,7 +1427,7 @@ pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {
 **V-02 `Notes` — keyed list, two-way binding, empty state, helper function**
 
 ```nx
-use ui::{State, SubmitEvent, ClickEvent}
+use ui::{State, SubmitEvent, ClickEvent};
 
 #[derive(Clone)]
 struct Note { id: I64, text: String }
@@ -1477,7 +1477,7 @@ pub component Notes(take initial: Vec<Note>) {
 **V-03 `TodoList` — derived list, `match` with literal pattern, loop with `iter_mut` update**
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 #[derive(Clone, Eq)]
 enum Filter { All, Open, Done }
@@ -1530,7 +1530,7 @@ pub component TodoList(take todos: Vec<Todo>) {
 **V-04 `Chooser<T>` — generic component with bounds, two-way `State<Option<T>>` property**
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Chooser<T: Clone + Display>(options: borrow Vec<T>, selected: State<Option<T>>) {
     state open: Bool = false
@@ -1565,7 +1565,7 @@ pub component Chooser<T: Clone + Display>(options: borrow Vec<T>, selected: Stat
 **V-05 `Accordion` — string keys, derived per-item flag, conditional inside a loop**
 
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 #[derive(Clone)]
 struct Section { title: String, body: String }
@@ -1595,7 +1595,7 @@ pub component Accordion(heading: borrow str, take sections: Vec<Section>) {
 **V-06 `Modal` — `Handler<()>` callback property, children, two-step confirmation**
 
 ```nx
-use ui::{State, Handler, ClickEvent}
+use ui::{State, Handler, ClickEvent};
 
 pub component Modal(title: borrow str, take on_close: Handler<()>, take children: Vec<ui::Node>) {
     state confirming = false
@@ -1631,7 +1631,7 @@ pub component Toggle(borrow label: str, take children: Vec<ui::Node>) {
 
     view {
         Column(gap: 4.0) {
-            Button(label: label, on_click: move |_e: ClickEvent| open.set(!open.get()));
+            Button(label: label, on_click: move |e: ClickEvent| open.set(!open.get()));
             if open.get() {
                 { children };
             };
@@ -1665,7 +1665,7 @@ pub component Status(borrow label: str) {
                 Load::Done(body) => Text(text: body),
                 Load::Failed(reason) => {
                     Text(text: reason);
-                    Button(label: "retry", on_click: move |_e: ClickEvent| load.set(Load::Busy));
+                    Button(label: "retry", on_click: move |e: ClickEvent| load.set(Load::Busy));
                 },
             };
         };
@@ -1700,7 +1700,7 @@ pub component LoginForm(borrow title: str, take on_login: Handler<Credentials>) 
                 Some(msg) => Text(text: msg, role: ui::TextRole::Caption),
                 None => {},
             };
-            Button(label: "Sign in", enabled: can_submit, on_click: move |_e: ClickEvent| {
+            Button(label: "Sign in", enabled: can_submit, on_click: move |e: ClickEvent| {
                 if can_submit {
                     error.set(None);
                     on_login.call(Credentials { user: user.get_clone(), password: password.get_clone() });
@@ -1734,7 +1734,7 @@ pub component Gallery(borrow caption: str, take images: Vec<String>) {
                     let chosen: String = path.clone();
                     Column(gap: 2.0) {
                         Image(source: path.as_str(), a11y_label: path.as_str());
-                        Button(label: "favourite", on_click: move |_e: ClickEvent| favourite.set(Some(chosen.clone())));
+                        Button(label: "favourite", on_click: move |e: ClickEvent| favourite.set(Some(chosen.clone())));
                     };
                 };
             };
@@ -1749,7 +1749,7 @@ pub component Gallery(borrow caption: str, take images: Vec<String>) {
 
 Compact:
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Counter(label: borrow str, start: I32) {
     state count = start
@@ -1774,8 +1774,8 @@ pub component Counter(borrow label: str, borrow start: I32) {
         Row(gap: 8.0) {
             Text(text: label);
             Text(text: count.get());
-            Button(label: "+", on_click: move |_e: ClickEvent| count.set(count.get() + 1));
-            if count.get() != start { Button(label: "reset", on_click: move |_e: ClickEvent| count.set(start)); };
+            Button(label: "+", on_click: move |e: ClickEvent| count.set(count.get() + 1));
+            if count.get() != start { Button(label: "reset", on_click: move |e: ClickEvent| count.set(start)); };
         };
     }
 }
@@ -1785,7 +1785,7 @@ pub component Counter(borrow label: str, borrow start: I32) {
 
 Compact:
 ```nx
-use ui::{State, ClickEvent}
+use ui::{State, ClickEvent};
 
 pub component Card(title: borrow str, take children: Vec<ui::Node>) {
     state expanded = true
@@ -1808,7 +1808,7 @@ pub component Card(borrow title: str, take children: Vec<ui::Node>) {
     let title_len: Usize = title.len_bytes();
     view {
         Column(gap: 4.0, padding: 12.0) {
-            Row { Text(text: title); Button(label: "toggle", on_click: move |_e: ClickEvent| expanded.set(!expanded.get())); };
+            Row { Text(text: title); Button(label: "toggle", on_click: move |e: ClickEvent| expanded.set(!expanded.get())); };
             if expanded.get() { { children }; } else { Text(text: title_len); };
         };
     }
@@ -1819,7 +1819,7 @@ pub component Card(borrow title: str, take children: Vec<ui::Node>) {
 
 Compact:
 ```nx
-use ui::{State, Handler, ClickEvent}
+use ui::{State, Handler, ClickEvent};
 
 pub component Pager(page_count: I32, take on_page: Handler<I32>) {
     state page = 0
@@ -1852,9 +1852,9 @@ pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
             Text(text: "No pages");
         } else {
             Row(gap: 4.0) {
-                Button(label: "prev", enabled: page.get() > 0, on_click: move |_e: ClickEvent| { page.set(page.get() - 1); on_page.call(page.get()); });
+                Button(label: "prev", enabled: page.get() > 0, on_click: move |e: ClickEvent| { page.set(page.get() - 1); on_page.call(page.get()); });
                 Text(text: page.get() + 1);
-                Button(label: "next", enabled: page.get() + 1 < page_count, on_click: move |_e: ClickEvent| { page.set(page.get() + 1); notify.call(page.get()); });
+                Button(label: "next", enabled: page.get() + 1 < page_count, on_click: move |e: ClickEvent| { page.set(page.get() + 1); notify.call(page.get()); });
             };
         };
     }
