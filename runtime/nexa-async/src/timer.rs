@@ -259,22 +259,30 @@ mod tests {
     #[test]
     fn sleep_completes_after_the_deadline() {
         let timer = Timer::start("t").expect("timer");
-        let start = Instant::now();
-        // Drive it with a minimal park loop (the executor tests cover the real
-        // integration; this test isolates the timer queue).
-        let sleep = timer.sleep(Duration::from_millis(30));
-        let mut sleep = std::pin::pin!(sleep);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut sleep = std::pin::pin!(timer.sleep_until(deadline));
         let flag = Arc::new(Flag::default());
         let waker = Waker::from(Arc::clone(&flag));
         let mut cx = Context::from_waker(&waker);
-        loop {
-            if sleep.as_mut().poll(&mut cx).is_ready() {
-                break;
-            }
+
+        // Register once, then wait for the driver's wake before polling again.
+        // Polling independently after the deadline can return Ready before the
+        // driver increments its diagnostic `fired` counter, which is not a
+        // timer failure and made the old assertion scheduler-sensitive.
+        assert!(sleep.as_mut().poll(&mut cx).is_pending());
+        let wait_deadline = deadline + Duration::from_secs(2);
+        while flag.0.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && Instant::now() < wait_deadline
+        {
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(start.elapsed() >= Duration::from_millis(28), "fired early");
+        assert!(
+            flag.0.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "timer driver did not wake the registered sleep before timeout"
+        );
+        assert!(Instant::now() >= deadline, "timer woke before its deadline");
         assert!(timer.fired() >= 1);
+        assert!(sleep.as_mut().poll(&mut cx).is_ready());
         timer.shutdown();
     }
 
