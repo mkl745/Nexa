@@ -319,13 +319,29 @@ fn request_smuggling_attempts_are_refused() {
 fn head_requests_have_no_body_but_keep_the_length() {
     let fixture = start(config(1), notes_router());
     let addr = fixture.server.local_addr();
-    let response = fixture
+
+    // Raw request: HEAD must send headers only, with the GET Content-Length.
+    let raw = fixture
+        .client
+        .raw(
+            addr,
+            b"HEAD /hello HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+        )
+        .expect("raw head");
+    assert!(raw.starts_with("HTTP/1.1 200 OK"), "{raw}");
+    assert!(raw.contains("Content-Length: 5"), "{raw}");
+    assert!(
+        raw.ends_with("\r\n\r\n"),
+        "HEAD must not send a body: {raw:?}"
+    );
+
+    let typed = fixture
         .client
         .request(Method::Head, addr, "/hello", &[], Body::empty())
         .expect("head");
-    assert_eq!(response.status, Status::OK);
-    // The server computes Content-Length from the body it would have sent.
-    assert_eq!(response.body.as_text(), "world");
+    assert_eq!(typed.status, Status::OK);
+    assert!(typed.body.is_empty());
+    assert_eq!(typed.headers.get("content-length"), Some("5"));
     fixture.server.shutdown();
 }
 

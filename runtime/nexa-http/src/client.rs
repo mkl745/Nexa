@@ -112,7 +112,10 @@ impl HttpClient {
             }
         }
 
-        let body = if let Some(length) = headers_out.get("content-length") {
+        // HEAD responses advertise the length a GET would return but carry no body.
+        let body = if method == Method::Head {
+            Body::empty()
+        } else if let Some(length) = headers_out.get("content-length") {
             let length: usize = length
                 .parse()
                 .map_err(|_| NetError::new(nexa_net::NetErrorKind::Other, "bad Content-Length"))?;

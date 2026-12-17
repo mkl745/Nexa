@@ -783,6 +783,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
                     false,
                     config,
                     &shared.counters,
+                    false,
                 );
                 shared.logger.log(
                     Level::Warn,
@@ -824,6 +825,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
                 };
                 request.insert_extension("peer", peer.to_string());
 
+                let head_only = request.method == Method::Head;
                 let response = shared.middleware.run(request, &shared.router, &shared.cx);
                 served += 1;
                 shared.counters.requests.fetch_add(1, Ordering::Relaxed);
@@ -843,6 +845,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
                     keep,
                     config,
                     &shared.counters,
+                    head_only,
                 )
                 .is_err()
                 {
@@ -861,6 +864,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
     reader.get_mut().shutdown_write();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_response(
     transport: &mut dyn Transport,
     response: &Response,
@@ -868,6 +872,7 @@ fn write_response(
     keep_alive: bool,
     config: &ServerConfig,
     counters: &Counters,
+    head_only: bool,
 ) -> std::io::Result<()> {
     let mut head = String::with_capacity(256);
     head.push_str(&format!(
@@ -903,7 +908,9 @@ fn write_response(
     counters
         .bytes_out
         .fetch_add(head.len() as u64, Ordering::Relaxed);
-    if !response.body.is_empty() {
+    // RFC 9110: a HEAD response carries the headers a GET would (including
+    // Content-Length) but never the body.
+    if !head_only && !response.body.is_empty() {
         transport.write_all(response.body.as_bytes())?;
         counters
             .bytes_out
