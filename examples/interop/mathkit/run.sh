@@ -89,7 +89,9 @@ expected=$'add=42\nscale=6,-8\nchecksum=2282810'
 echo "ok: C program called Nexa's exported functions"
 
 step "Python -> C (ctypes, optional integration)"
-MATHPATH="$build/shared/libmathkit.so" PYTHONPATH="$generated" \
+# PYTHONFAULTHANDLER makes a ctypes crash report the Python line that caused
+# it instead of exiting silently with SIGSEGV.
+MATHPATH="$build/shared/libmathkit.so" PYTHONPATH="$generated" PYTHONFAULTHANDLER=1 \
     python3 "$here/py/test_mathkit.py"
 
 if [[ -f $node_include/node_api.h ]] && command -v node >/dev/null; then
