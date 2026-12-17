@@ -40,3 +40,12 @@ The work is divided into 12 phases:
 The first MVP is Nexa Language Core: a small but real statically typed compiled language with Compact and Pro syntax subsets, shared semantics, type checking, diagnostics, a real native compilation path, CLI commands, tests, and reproducible example programs. MVP 1 is successful only when a user can write a small Nexa program, get correct diagnostics, compile it to a native executable, run it, and verify behavior with tests.
 
 In short: NEXA is a long-term engineering project to create a real native-oriented programming language and platform, with a compiler, runtime, interoperability layer, backend framework, UI/mobile system, preview tooling, agent API, and package ecosystem — built incrementally, tested, documented, and reported honestly.
+
+## Working environment
+
+The sandbox has no `rustup` and no access to `static.rust-lang.org` or
+`crates.io`. Rust is provisioned from PyPI wheels, and the full setup —
+including which toolchain has `rustfmt`/`clippy` and which has `rustdoc` — is
+documented in [docs/tooling/SANDBOX_RUST_SETUP.md](docs/tooling/SANDBOX_RUST_SETUP.md).
+The workspace itself has no registry dependencies (`vendor/` holds the three
+crates it needs), so every build runs `--offline`.
