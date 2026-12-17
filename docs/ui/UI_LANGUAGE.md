@@ -369,7 +369,7 @@ hook_decl        = "on", ( "mount" | "update" | "unmount" ), block ;
 view_member      = "view", view_block ;
 
 view_block       = "{", { view_entry }, "}" ;
-view_entry       = let_stmt | view_node, ";" ;
+view_entry       = let_stmt | ( view_node, ";" ) ;
 view_node        = element | view_if | view_for | view_match | view_embed ;
 
 element          = path, ( "(", [ prop_args ], ")", [ view_block ] | view_block ) ;
@@ -383,7 +383,7 @@ view_arm         = pattern, [ "if", expr ], "=>", ( view_block | view_node ) ;
 view_embed       = "{", expr, "}" ;
 ```
 
-Disambiguation rules 1–3 and 5–6 of §2.2 apply unchanged; rule 4 is replaced by the Pro terminator rule (`;` after every `view_node` entry, including `if`/`for`/`match` entries, mirroring Pro `expr_stmt`).
+Disambiguation rules 1–3 and 5–6 of §2.2 apply unchanged; rule 4 is replaced by the Pro terminator rule (`;` after every entry, including `if`/`for`/`match` entries, mirroring Pro `expr_stmt`). The parenthesised grouping in `view_entry` makes explicit what strict EBNF already implied: Pro `let_stmt` ends in its own `;`, so only `view_node` takes the explicit terminator — the production denotes the same language as the original `let_stmt | view_node, ";"` spelling (disambiguation recorded pre-9A.1.4; see `GRAMMAR_PRO.ebnf`).
 
 ### 3.3 Pro examples
 

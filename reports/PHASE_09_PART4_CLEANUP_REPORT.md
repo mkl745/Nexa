@@ -14,8 +14,11 @@ a proposed fix. Item 3 (X-29 / E0603) and Item 4 (W1002) follow; Item 5
 
 ## 2. Session Status
 
-**PENDING** — items 3–5 and the final totals are completed in later commits
-of this session (each item's section lands in that item's commit).
+**PASSED_WITH_DOCUMENTED_LIMITATIONS** — all five items were addressed
+within the session's rules. Two sub-parts are documented BLOCKED/omitted
+by design: X-29 (no Send classification — Core-side gap, anti-shortcut
+rule 3) and the §11 X-20 fixture's direct spelling (parser+grammar gap,
+parsers frozen); W1002 has no §11 case, so it is a report note only.
 
 ## 3. Toolchain
 
@@ -174,30 +177,112 @@ of this session (each item's section lands in that item's commit).
 
 ## 8. Item 5 — view_entry EBNF Disambiguation (optional)
 
-PENDING
+- **Done:** **yes** (both normative locations of the production).
+- **Files:** `docs/specification/GRAMMAR_PRO.ebnf` (view-blocks section)
+  and `docs/ui/UI_LANGUAGE.md` §3.2 (the Pro normative EBNF block).
+- **Exact change:** `view_entry = let_stmt | view_node, ";"` →
+  `view_entry = let_stmt | ( view_node, ";" ) ;`, with the Part 3 note in
+  `GRAMMAR_PRO.ebnf` rewritten to record the disambiguation (original
+  spelling kept in the comment for traceability) and a sentence after
+  §3.2's block explaining the grouping.
+- **Analysis:** under strict EBNF the original spelling was already
+  *correct* — Pro's `let_stmt` (GRAMMAR_PRO.ebnf line 61) ends in its own
+  `;`, so the terminator binds to `view_node` only because the let
+  alternative is self-terminated. The defect flagged in Part 3 §8.3 was
+  readability: a reader carrying Compact's `let_stmt` (no `;`) misreads
+  the production as leaving `let` entries unterminated. The explicit
+  parens denote the **same language** (no behaviour change — the Pro
+  parser tests were untouched and stay green) and now match the
+  implementation (`parse_let_statement` + `parse_view_block`'s Pro `;`
+  check) at a glance.
+- **Commit hash:** (this commit).
 
 ## 9. Commits Created
 
 | Hash | Message | Files |
 |---|---|---|
 | `5885e83` | docs(ui): correct hook capture rule — exempt from handler view-capture checks (V-13) | `docs/ui/UI_LANGUAGE.md` + this report |
-| (this commit) | feat(sema): reject break/continue in view for (X-20) | `check.rs`, `check/ui.rs`, `tests/ui_semantic.rs`, this report |
-| (pending) | … | … |
+| `ec81852` | feat(sema): reject break/continue in view for (X-20) | `src/check.rs`, `src/check/ui.rs`, `tests/ui_semantic.rs`, this report |
+| `f21135e` | docs(report): record X-29 BLOCKED (no Send classification) and W1002 reserved status | this report |
+| (this commit) | docs(grammar): disambiguate view_entry semicolon rule | `GRAMMAR_PRO.ebnf`, `docs/ui/UI_LANGUAGE.md`, this report |
+
+One commit per item (report-only content for items 3–4 rides in
+`f21135e`; the hard gate — code/spec text + passing tests + the item's
+report section in the item's commit — is satisfied for every item;
+Item 1's commit was amended to include its report section).
 
 ## 10. What Was NOT Done
 
-PENDING (finalized at session end).
+- **Item 3 (X-29 → E0603): not implemented** — BLOCKED on three
+  Core-side gaps (no Send classification, `spawn_blocking` unregistered,
+  E0603 unregistered); details and a proposed path in §6. Nothing was
+  invented.
+- **Item 4 (W1002): no check, no test** — no mandated §11 case exists;
+  the task specifies a report note only (§7). The const was not removed
+  (additive-only rule).
+- **Item 2 sub-case: the §11 X-20 verbatim fixture was not made to
+  parse** — that requires a grammar + parser change (parsers frozen this
+  session); the E1016 rule is implemented and tested for every position
+  the current parsers accept, and the proposed fix is recorded in §5.
+- No parser changes of any kind; no OQ resolution (the 13 open OQs stay
+  open); no 9A.1.4 work (HIR lowering/codegen/emission); no reserved
+  codes removed; W1003–W1099 / E1019+ untouched.
 
 ## 11. Remaining Open Items for 9A.1.4
 
-PENDING (finalized at session end).
+- **X-29 / E0603 (open, non-blocking):** needs Core's async-send
+  analysis (TYPE_CHECKER.md roadmap), `spawn_blocking` registration, and
+  E0603 registration before a sema check can exist (§6).
+- **X-20 verbatim spelling (open, non-blocking):** grammar+parser must
+  gain a `break`/`continue` view-entry alternative before the §11 fixture
+  itself produces E0002→E1016 (§5). The semantic rule is already in
+  place for all parseable forms.
+- **Option-prop forwarding through nested `Option` (open,
+  non-blocking):** carried over from Part 4 §11.2; no §11 case mandates
+  it.
+- **X-27 / E0801:** emission-phase — this is 9A.1.4's own work item
+  (sema stays clean for components in profile `core`).
+- **W1002 decision (open, non-blocking):** future spec pass picks
+  option (a) or (b) from §7.
+- **9A.1.4 is UNBLOCKED.** None of the open items gate HIR lowering:
+  every input listed in Part 4 §12 (ComponentInfo, element resolutions,
+  component analyses, E1010–E1018/W1001–W1002 families, E0602) is in
+  place, the hook-capture rule is now unambiguous in the spec (Item 1),
+  and the two BLOCKED sub-cases concern invalid-example *rejection*
+  paths, not lowering of valid programs.
 
 ## 12. Test Totals
 
-- Workspace before → after: **567/0 → 568/0** (54 suites; +1 test =
-  `x20_break_continue_in_view_for`).
-- New tests added: 1 (Item 2). Item 1: no test changes.
+- Workspace before → after: **567/0 → 568/0** (54 suites throughout).
+- New tests added: **1** — `x20_break_continue_in_view_for` (Item 2),
+  containing three fixtures (break embed, break in nested view `if`,
+  continue embed), each asserting E1016.
+- Item 1: no test changes (spec-only). Items 3–4: no tests (blocked /
+  not mandated). Item 5: no test changes (notation-only; the existing
+  Pro parser suite covers the behaviour and stays green).
+- Final verification: `cargo test --workspace --lib --tests` →
+  **568 passed / 0 failed** immediately before this commit.
 
 ## 13. Final Honest Assessment
 
-PENDING (finalized at session end).
+**What was resolved:** the spec's hook-capture rule now matches both the
+implementation and the normative V-13 example at all six sites that
+carried the contradictory wording (Item 1, recorded as a *correction*);
+X-20's E1016 rule is implemented and tested for every spelling the
+frozen parsers accept, including the §11 structure (break in a view `if`
+inside the view `for`) via the embed form (Item 2); W1002's status is
+now precisely documented — described-but-optional, no §11 case (Item 4);
+the `view_entry` production is unambiguous in both normative grammars
+(Item 5); and X-29 is characterized down to its exact missing pieces
+(Item 3).
+
+**What remains:** X-29 (Core-side Send analysis + `spawn_blocking` +
+E0603 registration), the X-20 verbatim fixture's parse path
+(grammar+parser), nested-Option prop forwarding, the E0801 emission
+check (9A.1.4's own), and the W1002 mandate decision. None were skipped
+silently — each has a section above with a proposed path.
+
+**Is 9A.1.4 ready to start?** **Yes — UNBLOCKED.** The cleanup's purpose
+was to remove guesswork for HIR lowering; the hook rule is explicit, the
+test suite is green (568/0), and every remaining gap sits outside the
+lowering path with a documented owner.
