@@ -135,3 +135,59 @@ const_unary     = [ "+" | "-" ], const_primary ;
 const_primary   = INT | path | "true" | "false" | CHAR | STRING
                 | "(", const_expr, ")" ;
 separator       = ";" | NEWLINE ;
+
+(* === UI syntax (Phase 09) === additive; no Core production is changed.
+   The item_core production above gains one alternative, component_decl,
+   per UI_LANGUAGE.md §3.2; no other existing alternative is modified,
+   reordered or removed. UI keywords (component, state, view, on, key) are
+   contextual identifiers, not reserved keywords. Shared productions
+   (type, expr, pattern, block, path, generic_params, where_clause,
+   let_stmt, attribute, visibility) are those of this file.
+
+   Intentional differences from the Compact UI section (§3.1):
+     - no `= view_node` short form: Pro requires a braced body with `view`;
+     - `state` declarations require an explicit `: type` and end with `;`;
+     - each `view_node` entry is terminated by `;` (as Pro expr_stmt);
+     - `prop_arg` has no shorthand form: only `NAME ":" expr`.
+   Item-level `attributes` and `visibility` come from `item` above and are
+   unchanged; there is no Pro-only visibility production. *)
+
+(* ---- items (UI extension) ------------------------------------------- *)
+(* item_core     = (* Core alternatives unchanged *) | component_decl ; *)
+
+component_decl   = "component", NAME, [ generic_params ], "(", [ prop_params ], ")",
+                   [ where_clause ], component_body ;
+prop_params      = prop_param, { ",", prop_param }, [ "," ] ;
+prop_param       = [ prop_mode ], NAME, ":", type ;
+prop_mode        = "borrow" | "take" ;                 (* `mut` is rejected: E1013 *)
+
+(* ---- component body -------------------------------------------------- *)
+(* `component_body` has no separators: `state_decl` and `let_stmt` carry
+   their own trailing `;`, and `hook_decl` / `view_member` end with a block. *)
+component_body   = "{", { component_member }, view_member, "}" ;
+component_member = state_decl | let_stmt | hook_decl ;
+state_decl       = "state", NAME, ":", type, "=", expr, ";" ;
+hook_decl        = "on", ( "mount" | "update" | "unmount" ), block ;
+view_member      = "view", view_block ;
+
+(* ---- view blocks ----------------------------------------------------- *)
+(* Pro terminator rule (§3.1/§3.2, replacing Compact separator rule 4): every
+   view entry — including a `let_stmt` entry — is terminated by `;`.
+   NOTE: the §3.2 spelling `view_entry = let_stmt | view_node, ";"` binds the
+   `;` only to the `view_node` alternative; the implementation applies the
+   "each entry terminated by `;`" rule of §3.1 uniformly (a `let` entry
+   without `;` is rejected with E0002). Recorded as a clarification in the
+   Part 3 report; the production text above is kept verbatim from §3.2. *)
+view_block       = "{", { view_entry }, "}" ;
+view_entry       = let_stmt | view_node, ";" ;
+view_node        = element | view_if | view_for | view_match | view_embed ;
+
+element          = path, ( "(", [ prop_args ], ")", [ view_block ] | view_block ) ;
+prop_args        = prop_arg, { ",", prop_arg }, [ "," ] ;
+prop_arg         = NAME, ":", expr ;                   (* no shorthand in Pro: X-25 *)
+
+view_if          = "if", expr, view_block, [ "else", ( view_block | view_if ) ] ;
+view_for         = "for", pattern, "in", expr, [ "key", expr ], view_block ;
+view_match       = "match", expr, "{", [ view_arm, { ",", view_arm }, [ "," ] ], "}" ;
+view_arm         = pattern, [ "if", expr ], "=>", ( view_block | view_node ) ;
+view_embed       = "{", expr, "}" ;
