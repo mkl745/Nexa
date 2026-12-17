@@ -106,11 +106,71 @@ of this session (each item's section lands in that item's commit).
 
 ## 6. Item 3 — X-29 (!Send capture → E0603)
 
-PENDING
+- **Does a `Send` classification exist in sema?** **No.** What exists:
+  `builtins.rs` declares `trait Send` (`TRAIT_SEND`, DefId 34) as an
+  ordinary trait for **explicit bounds** (`T: Send` in user `where`
+  clauses) — there is no auto-trait/structural analysis anywhere in
+  `nexa-sema` that classifies a type as `Send`/`!Send`
+  (`rg is_send|auto-trait|!Send` finds only a doc comment: "`ui::State<T>`
+  — reactive state handle (`Copy`, `!Send`, `!Sync`)").
+- **Result: BLOCKED** — with three exact gaps, none of which may be
+  invented here (anti-shortcut rule 3: the `!Send` type set is a Core
+  spec/type-checker question, not a UI-semantics question):
+  1. **No Send classification.** `docs/compiler/TYPE_CHECKER.md:125`
+     lists "`E0602`/`E0603` async-send analysis" as type-checker work that
+     has not been delivered; `CONCURRENCY_MODEL.md` defines E0603's
+     meaning (Send/Sync/thread-affinity violation). Deciding *which*
+     types are `!Send` (auto-trait structural rules: raw pointers,
+     `Cell`, `ui::State<T>`, …) is that Core decision.
+  2. **`spawn_blocking` is not a registered builtin.** Probe of the
+     reconstructed §11 X-29 fixture (parseable form, see below) yields
+     `[E0101 unknown name spawn_blocking, E0202 cannot infer the type of
+     `r`]` — the worker-task entry point X-29 is *about* does not exist
+     in sema yet (it belongs to Core concurrency / 9A.1.8 per OQ-UI-7).
+  3. **E0603 is not registered in `diag_codes.rs`.** It is allocated in
+     `ERROR_SEMANTICS.md` §3 ("Send/Sync/thread-affinity violation") but
+     adding the const now would only create an unused-const warning;
+     registration should ride with the actual emission site.
+- **Fixture defect found (for the future implementer):** §11 X-29 writes
+  `spawn_blocking(move || …)`, but `GRAMMAR_COMPACT.ebnf` mandates
+  "Zero-parameter closure MUST be `| |` with separating whitespace (not
+  `||`, which is one logical-or token)" — the verbatim fixture is a parse
+  error (probe: E0002 "`move` in an expression must introduce a
+  closure"). The adapted spelling `move | | …` parses cleanly.
+- **Proposed path (future session, Core-side first):** (a) implement the
+  async-send analysis defining the `!Send` set; (b) register
+  `spawn_blocking` in `builtins.rs` with a `Send`-bounded closure
+  parameter; (c) register E0603 in `diag_codes.rs`; (d) check each capture
+  of a `spawn_blocking` closure against the classification → E0603; then
+  add the §11 X-29 test with the `move | |` fixture adaptation.
+- **Commit hash:** none (report-only; nothing implementable without
+  inventing Core semantics).
 
 ## 7. Item 4 — W1002 Clarification
 
-PENDING
+- **Mandated §11 case exists?** **No.** The §11 example tables
+  (UI_LANGUAGE.md lines 1888–1927) contain no W1002 case; line 1945 is
+  the §11.3 *code registry* row ("direct state write … in a render
+  expression"), not an example. X-19/X-21/X-25 and friends are other
+  cases; none expects W1002.
+- **Result: documented as reserved-with-no-behavioral-requirement.** The
+  trigger is *described* but explicitly optional: line 799 ("9A **MAY**
+  add a static lint for the direct case (`W1002`)"; enforcement today is
+  the dynamic panic) and line 1380 ("**W1002 (optional)** direct
+  `set`/`update`/`replace` call in a render expression"). No code change,
+  no test, and the const stays in `diag_codes.rs` (additive-only rule —
+  never remove a reserved code).
+- **Recommendation for future spec pass:** decide between
+  (a) promote W1002 to a mandated lint — add one §11 example case and a
+  "MUST" in §9.6's Lints line (the check itself is cheap: the checker
+  already tracks `render_ctx`, so a `set`/`update`/`replace` call while
+  rendering is detectable), or
+  (b) keep it explicitly optional and annotate the §11.3 registry row
+  "no mandated example — optional lint" so no future phase treats its
+  absence as a gap. Removal from the reserved block is not available
+  under the additive-only rule.
+- **Commit hash:** none (report-only, per the task: no §11 case → note
+  only).
 
 ## 8. Item 5 — view_entry EBNF Disambiguation (optional)
 
