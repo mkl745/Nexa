@@ -44,7 +44,9 @@ pub fn generate(
         plan.prefix,
         plan.prefix.to_uppercase()
     ));
-    out.push_str("import ctypes\nimport os\nimport threading\nfrom enum import IntEnum\n\n");
+    out.push_str(
+        "import ctypes\nimport itertools\nimport os\nimport threading\nfrom enum import IntEnum\n\n",
+    );
     out.push_str(&format!(
         "CONTRACT_VERSION = \"{}\"\nLIBRARY_ENV = \"{}_LIB\"\nDEFAULT_LIBRARY = \"lib{}.so\"\n\n",
         plan.version,
@@ -125,11 +127,43 @@ pub fn generate(
     }
     out.push('\n');
 
-    // Library loading.
-    out.push_str("_PROTOTYPES = {}\n\n_lib = None\n_lib_lock = threading.Lock()\n\n");
-    out.push_str(
-        "def load_library(path=None):\n    \"\"\"Loads the shared library lazily and configures prototypes.\"\"\"\n    global _lib\n    with _lib_lock:\n        if _lib is not None:\n            return _lib\n        resolved = path or os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY)\n        lib = ctypes.CDLL(resolved)\n        _configure(lib)\n        _lib = lib\n        return lib\n\n\n",
-    );
+    // Callback keep-alive registry. ctypes frees the libffi closure as soon as
+    // the CFUNCTYPE object is collected, but the C library only stored the
+    // function pointer, so the generated module must own every registered
+    // callback for as long as the C side can call it.
+    out.push_str("_PROTOTYPES = {}\n");
+    out.push_str("_CALLBACKS = {}\n");
+    out.push_str("_NEXT_CALLBACK_ID = itertools.count(1)\n");
+    out.push_str("_lib = None\n_lib_lock = threading.Lock()\n\n\n");
+    out.push_str(concat!(
+        "def _hold_callback(cb):\n",
+        "    \"\"\"Keeps a registered ctypes callback alive; returns its `user_data` id.\n\n",
+        "    The C ABI stores only the function pointer, so a closure that Python\n",
+        "    releases becomes a dangling pointer the moment the library calls back.\n",
+        "    Every callback registered here stays referenced until the process exits;\n",
+        "    a library must not invoke a callback after its session is closed.\n",
+        "    \"\"\"\n",
+        "    if cb is None:\n",
+        "        return 0\n",
+        "    cb_id = next(_NEXT_CALLBACK_ID)\n",
+        "    _CALLBACKS[cb_id] = cb\n",
+        "    return cb_id\n\n\n",
+    ));
+
+    // Lazy library loading: importing the module never touches the .so.
+    out.push_str(concat!(
+        "def load_library(path=None):\n",
+        "    \"\"\"Loads the shared library lazily and configures prototypes.\"\"\"\n",
+        "    global _lib\n",
+        "    with _lib_lock:\n",
+        "        if _lib is not None:\n",
+        "            return _lib\n",
+        "        resolved = path or os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY)\n",
+        "        lib = ctypes.CDLL(resolved)\n",
+        "        _configure(lib)\n",
+        "        _lib = lib\n",
+        "        return lib\n\n\n",
+    ));
 
     // _configure
     out.push_str("def _configure(lib):\n");
@@ -278,9 +312,13 @@ fn py_wrapper(plan: &AbiPlan, f: &FunctionPlan) -> String {
                         |c| format!("{}Callback", c.name),
                     );
                 out.push_str(&format!(
-                    "    {name}_cb = {alias}({name}) if {name} is not None else None\n"
+                    "    if {name} is None:\n        {name}_cb = None\n    \
+elif isinstance({name}, {alias}):\n        {name}_cb = {name}\n    \
+else:\n        {name}_cb = {alias}({name})\n"
                 ));
-                out.push_str(&format!("    {name}_ud = ctypes.c_void_p(1)\n"));
+                out.push_str(&format!(
+                    "    {name}_ud = ctypes.c_void_p(_hold_callback({name}_cb))\n"
+                ));
             }
             Lowering::PtrLen { ptr_ty, .. } => {
                 out.push_str(&format!(

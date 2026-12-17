@@ -175,6 +175,18 @@ example), `python-embedded` (experimental), and `android-jni`, `kotlin-jvm`,
 CI gained an `interop-mathkit` job (build driver, `adapter --verify`, `nidl
 check`, the full matrix, and the C-caller leg).
 
+### A bug only CI could find
+
+The first CI run of the example segfaulted in the Python leg on the runner's
+Python 3.14 (local Python 3.11 tolerated it). `PYTHONFAULTHANDLER=1` pointed at
+`session_pump`: the generated `session_watch` built its `CFUNCTYPE` in a
+temporary, so the libffi closure was freed while the C library still held the
+function pointer. The generator now keeps every registered callback alive in a
+`_CALLBACKS` registry and hands the C side a fresh id as `user_data`; the test
+deletes its own reference and calls `gc.collect()` before pumping, so the
+regression cannot come back silently. This is exactly the class of lifetime bug
+`docs/interop/OWNERSHIP_BOUNDARIES.md` is about.
+
 ## 9. Honest gaps
 
 | Gap | Consequence |

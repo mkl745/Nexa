@@ -39,7 +39,7 @@ Rules enforced mechanically:
 |---|---|---|
 | C | manual; the header is the contract | nothing is checked for you; `_Static_assert` only checks layout |
 | Nexa | `take`/`borrow` in the wrapper signature; `Result` for errors | callback registration (no fn pointers), `null` |
-| Python (`ctypes`) | handles are wrapped explicitly; `session_close` closes; `__del__` is not used as a destructor | the GC never closes a `take` resource for you |
+| Python (`ctypes`) | handles are wrapped explicitly; `session_close` closes; `__del__` is not used as a destructor; the generated module keeps every registered callback alive in `_CALLBACKS` | the GC never closes a `take` resource for you, and a callback that Python drops becomes a dangling C function pointer |
 | JavaScript / TS | the N-API addon owns lifetimes; an `external` with a finalizer is a *backstop* | JS cannot express `borrow`; a callback must be kept alive by the addon |
 | JVM (designed) | `AutoCloseable` wrappers over `take` handles | finalizers are non-deterministic; `Cleaner` is a backstop only |
 | WASM (designed) | component resources; host owns the handle table | no raw pointers at all |
@@ -61,6 +61,7 @@ The three verified directions in the example:
 |---|---|---|
 | Use-after-close in C/Python | no generation of runtime checks in a library that must stay small | Python test asserts a second close fails with `bad_input`/`null_handle` |
 | Callback invoked after unregistration | C has no unregistration in the contract; `outlives_call` is documentation | `CallbackModel::validate` rejects lifetimes it cannot express |
+| Foreign runtime frees a callback closure (found on Python 3.14) | ctypes frees the libffi thunk when the `CFUNCTYPE` object is collected, but the library only stored the pointer | the generated Python module owns each registration (`_CALLBACKS`), and `py/test_mathkit.py` deletes its own reference and forces `gc.collect()` before pumping the session |
 | Library mutates behind a `const` handle | C's `const` is advisory; the mathkit library does exactly this | documented in the example's C source and in `ABI.md` §3 |
 | Thread-affinity | cannot be checked without the library's help | `ThreadConstraint` metadata + documented default (`creator-thread`) |
 | Python GIL during callbacks | `ctypes` re-acquires the GIL per callback; a long callback blocks other Python threads | documented in `LANGUAGE_SUPPORT_MATRIX.md` |

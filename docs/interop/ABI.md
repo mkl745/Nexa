@@ -108,6 +108,10 @@ Nexa-exported dispatcher `<prefix>_cb_<name>(intptr_t id, …)`. Rules:
 
 * registration functions take the function pointer **and** the `user_data`
   value (two C parameters), so the library never has to guess an id;
+* the *binding* owns the closure: Python's `ctypes` frees a `CFUNCTYPE` thunk as
+  soon as the object is collected, so the generated module keeps every
+  registration alive and passes its id as `user_data`. A library must not invoke
+  a callback after the owning handle is closed;
 * the callback ABI is fixed at generation time, including `user_data`; a
   library may store the pair and call it later (`outlives_call`);
 * Nexa 0.1 cannot construct a C function pointer, so callback-registering

@@ -10,6 +10,7 @@ Every call crosses the C ABI; there is no FFI shim beyond `ctypes`.
 """
 
 import ctypes
+import itertools
 import os
 import threading
 from enum import IntEnum
@@ -78,9 +79,26 @@ SessionPtr = ctypes.POINTER(Session)
 OnProgressCallback = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
 
 _PROTOTYPES = {}
-
+_CALLBACKS = {}
+_NEXT_CALLBACK_ID = itertools.count(1)
 _lib = None
 _lib_lock = threading.Lock()
+
+
+def _hold_callback(cb):
+    """Keeps a registered ctypes callback alive; returns its `user_data` id.
+
+    The C ABI stores only the function pointer, so a closure that Python
+    releases becomes a dangling pointer the moment the library calls back.
+    Every callback registered here stays referenced until the process exits;
+    a library must not invoke a callback after its session is closed.
+    """
+    if cb is None:
+        return 0
+    cb_id = next(_NEXT_CALLBACK_ID)
+    _CALLBACKS[cb_id] = cb
+    return cb_id
+
 
 def load_library(path=None):
     """Loads the shared library lazily and configures prototypes."""
@@ -193,8 +211,13 @@ def session_stats(session):
 def session_watch(session, on_progress=None):
     """Registers a progress callback for the session. The C ABI is the callback typedef plus an opaque `user_data` id; `take`-like lifetimes are handled by the trampoline in the generated shim."""
     lib = load_library()
-    on_progress_cb = OnProgressCallback(on_progress) if on_progress is not None else None
-    on_progress_ud = ctypes.c_void_p(1)
+    if on_progress is None:
+        on_progress_cb = None
+    elif isinstance(on_progress, OnProgressCallback):
+        on_progress_cb = on_progress
+    else:
+        on_progress_cb = OnProgressCallback(on_progress)
+    on_progress_ud = ctypes.c_void_p(_hold_callback(on_progress_cb))
     _code = _PROTOTYPES["session_watch"](session, on_progress_cb, on_progress_ud)
     if _code != 0:
         _raise_status("session_watch", _code, Status)
