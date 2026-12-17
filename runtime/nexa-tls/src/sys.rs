@@ -26,6 +26,10 @@
 //!
 //! Nothing here is a crypto primitive: no hashing, no key exchange, no RNG.
 
+// Clippy sees the two `#[link]` attributes on the `extern` block below as
+// duplicated keys. They are not: one attribute per native library is the only way
+// to name both sonames, and the shared `kind`/`modifiers` are required for each.
+#![allow(clippy::duplicated_attributes)]
 #![allow(non_camel_case_types, dead_code)]
 
 use std::os::raw::{c_char, c_int, c_long, c_void};
