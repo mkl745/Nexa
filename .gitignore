@@ -1,1 +1,4 @@
 /target/
+# Phase 07 interop example build outputs
+examples/interop/mathkit/build/
+**/__pycache__/

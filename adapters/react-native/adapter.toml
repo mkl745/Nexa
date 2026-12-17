@@ -1,0 +1,35 @@
+schema = 1
+id = "react-native"
+framework = "React Native"
+framework_versions = ">=0.72, <0.78"
+nexa_version = ">=0.1, <0.2"
+platforms = ["android", "ios"]
+language = "typescript"
+strategy = "binding-generator"
+entry_points = ["examples/interop/mathkit/generated/mk_mathkit.d.ts",
+                "examples/interop/mathkit/js/addon.c"]
+dependencies = ["react-native", "hermes", "libmathkit.so (example)"]
+permissions = []
+semantic_differences = [
+  "JavaScript numbers are doubles; i64/u64 cross as bigint or decimal strings",
+  "The JS event loop is single-threaded; the N-API addon exposes synchronous calls only in 0.1",
+  "Promises are not created implicitly: an async NIDL function is omitted from the .d.ts until a Future bridge exists",
+  "Errors become thrown Error objects with `code` and `status`; they never abort the process",
+]
+unsupported_apis = [
+  "TurboModules / Fabric codegen",
+  "JSI host objects",
+  "requireNativeComponent",
+  "React hooks bridging",
+]
+verification = "designed"
+
+[[apis]]
+name = "NativeModule"
+mapping = "nexa:interop/napi"
+note = "N-API addon surface is generated as .d.ts; see the Node test for the verified subset"
+
+[[tests]]
+name = "node_addon"
+path = "../../examples/interop/mathkit/js/test_mathkit.mjs"
+verified = false

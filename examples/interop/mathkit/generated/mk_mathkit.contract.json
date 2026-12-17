@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "interop_model_version": 1,
+  "package": "mk:mathkit",
+  "version": "1.0.0",
+  "abi": "System V AMD64",
+  "structs": [
+    {
+      "name": "Point",
+      "c_name": "Point",
+      "size": 8,
+      "align": 4,
+      "fields": [{"name": "x", "type": "float", "offset": 0}, {"name": "y", "type": "float", "offset": 4}]
+    },
+    {
+      "name": "Stats",
+      "c_name": "Stats",
+      "size": 16,
+      "align": 8,
+      "fields": [{"name": "calls", "type": "uint64_t", "offset": 0}, {"name": "last", "type": "double", "offset": 8}]
+    }
+  ],
+  "errors": [{"name": "Status", "variants": ["ok", "bad_input", "overflow", "null_handle"]}],
+  "functions": [
+    {
+      "name": "add",
+      "symbol": "mk_add",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "a", "type": "int32_t", "ownership": "copy", "nullable": false}, {"name": "b", "type": "int32_t", "ownership": "copy", "nullable": false}]
+    },
+    {
+      "name": "scale",
+      "symbol": "mk_scale",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "struct Point", "ownership": "copy"},
+      "params": [{"name": "p", "type": "struct Point", "ownership": "copy", "nullable": false}, {"name": "factor", "type": "float", "ownership": "copy", "nullable": false}]
+    },
+    {
+      "name": "checksum",
+      "symbol": "mk_checksum",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "data_ptr", "type": "const uint8_t *", "ownership": "borrow", "nullable": true}, {"name": "data_len", "type": "size_t", "ownership": "copy", "nullable": false}]
+    },
+    {
+      "name": "session_open",
+      "symbol": "mk_session_open",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "struct mk_mathkit_Session *", "ownership": "take"},
+      "error": "Status",
+      "params": [{"name": "name_ptr", "type": "const uint8_t *", "ownership": "borrow", "nullable": true}, {"name": "name_len", "type": "size_t", "ownership": "copy", "nullable": false}]
+    },
+    {
+      "name": "session_close",
+      "symbol": "mk_session_close",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "session", "type": "struct mk_mathkit_Session *", "ownership": "out", "nullable": true}]
+    },
+    {
+      "name": "session_stats",
+      "symbol": "mk_session_stats",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "session", "type": "const struct mk_mathkit_Session *", "ownership": "borrow", "nullable": true}, {"name": "calls", "type": "uint64_t *", "ownership": "out", "nullable": true}, {"name": "last", "type": "double *", "ownership": "out", "nullable": true}]
+    },
+    {
+      "name": "session_watch",
+      "symbol": "mk_session_watch",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "session", "type": "const struct mk_mathkit_Session *", "ownership": "borrow", "nullable": true}, {"name": "on_progress", "type": "mk_mathkit_on_progress_fn", "ownership": "copy", "nullable": false}, {"name": "on_progress_user_data", "type": "void *", "ownership": "out", "nullable": true}]
+    },
+    {
+      "name": "session_pump",
+      "symbol": "mk_session_pump",
+      "thread": "any",
+      "async": false,
+      "return": {"type": "int32_t", "ownership": "copy"},
+      "error": "Status",
+      "params": [{"name": "session", "type": "const struct mk_mathkit_Session *", "ownership": "borrow", "nullable": true}, {"name": "steps", "type": "uint32_t", "ownership": "copy", "nullable": false}]
+    }
+  ],
+  "links": [{"name": "mathkit", "kind": "static"}],
+  "runtime": [],
+  "generated_by": "nexa nidl 0.1",
+  "serialization": {
+    "version": 1,
+    "encoding": "json",
+    "rules": {
+      "i64": "decimal string (JavaScript numbers cannot hold 64-bit integers)",
+      "u64": "decimal string",
+      "bytes": "base64 string",
+      "string": "UTF-8 JSON string; no NUL terminator implied",
+      "record": "JSON object with every field present in declaration order",
+      "enum": "lower-case variant name as a JSON string",
+      "result": "{\"ok\": value} or {\"err\": variant}",
+      "resource": "not serializable; service bridges pass an integer handle",
+      "ownership": "borrow/take/copy/out do not change the encoding; they decide who frees memory"
+    },
+    "services": [{"interface": "math", "version": "1.0.0", "functions": [{"name": "add", "encoding": "request-response (sync)", "error": "Status"}, {"name": "scale", "encoding": "request-response (sync)", "error": "none"}, {"name": "checksum", "encoding": "request-response (sync)", "error": "Status"}, {"name": "session_open", "encoding": "request-response (sync)", "error": "Status"}, {"name": "session_close", "encoding": "request-response (sync)", "error": "Status"}, {"name": "session_stats", "encoding": "request-response (sync)", "error": "Status"}, {"name": "session_watch", "encoding": "request-response (sync)", "error": "Status"}, {"name": "session_pump", "encoding": "request-response (sync)", "error": "Status"}]}]
+  }
+}

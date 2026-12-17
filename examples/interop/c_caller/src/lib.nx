@@ -1,0 +1,43 @@
+// Exported Nexa functions consumed by a plain C program.
+//
+// Every `pub fn` in a `--emit staticlib` build is emitted with external
+// linkage and the stable C symbol `nx_u_<fn>`. Parameters declared `take` are
+// passed by value, which is what a C caller expects; `borrow` parameters would
+// arrive as `const T *`.
+//
+// The `repr(C)` struct below is the shared ABI type; `nexa_lib.h` in this
+// directory repeats it for the C side and the test compiles both.
+
+#[repr(C)]
+pub struct Vec2 {
+    pub x: F64,
+    pub y: F64,
+}
+
+pub fn nexa_add(take a: I32, take b: I32) -> I32 {
+    a + b
+}
+
+pub fn nexa_scale(take v: Vec2, take k: F64) -> Vec2 {
+    Vec2 { x: v.x * k, y: v.y * k }
+}
+
+// Nexa 0.1 has no raw-pointer indexing or pointer arithmetic, so a byte buffer
+// crossing *into* Nexa is described as a `repr(C)` record. Pointers still cross
+// the boundary (see `mathkit`), but they are opaque handles there, not arrays.
+#[repr(C)]
+pub struct Bytes4 {
+    pub a: U8,
+    pub b: U8,
+    pub c: U8,
+    pub d: U8,
+}
+
+pub fn nexa_checksum(take bytes: Bytes4) -> U32 {
+    let mut sum: U32 = 0
+    sum = sum * 131 + bytes.a as U32
+    sum = sum * 131 + bytes.b as U32
+    sum = sum * 131 + bytes.c as U32
+    sum = sum * 131 + bytes.d as U32
+    sum
+}

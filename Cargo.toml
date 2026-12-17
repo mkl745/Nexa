@@ -13,6 +13,10 @@ members = [
     "compiler/nexa-mir",
     "compiler/nexa-codegen",
     "compiler/nexa-codegen-c",
+    "compiler/nexa-ffi",
+    "compiler/nexa-nidl",
+    "compiler/nexa-cbind",
+    "compiler/nexa-adapter",
     "compiler/nexa-build",
     "compiler/nexa",
 ]
@@ -41,6 +45,10 @@ nexa-hir = { path = "compiler/nexa-hir" }
 nexa-mir = { path = "compiler/nexa-mir" }
 nexa-codegen = { path = "compiler/nexa-codegen" }
 nexa-codegen-c = { path = "compiler/nexa-codegen-c" }
+nexa-ffi = { path = "compiler/nexa-ffi" }
+nexa-nidl = { path = "compiler/nexa-nidl" }
+nexa-cbind = { path = "compiler/nexa-cbind" }
+nexa-adapter = { path = "compiler/nexa-adapter" }
 nexa-build = { path = "compiler/nexa-build" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }

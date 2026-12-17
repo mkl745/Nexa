@@ -1,0 +1,11 @@
+[package]
+name = "mathkit_demo"
+version = "0.1.0"
+edition = "2027"
+surface = "compact"
+
+[targets]
+bin = [{ name = "mathkit_demo", path = "src/main.nx" }]
+
+[runtime]
+profile = "core"

@@ -24,6 +24,31 @@ pub const E_MIR_REF: &str = "E0914";
 /// Unsupported lowering state (Error/UnsizedSlice, Suspend in sync fn, non-FFI extern, mono depth).
 pub const E_MIR_UNSUPPORTED: &str = "E0915";
 
+/// Whether `actual` may be assigned where `expected` is declared.
+///
+/// The only subtyping the MIR admits is the safe pointer widening
+/// `*mut T -> *const T`, which mirrors C's implicit `T * -> const T *`
+/// conversion at an FFI boundary (sema applies the same rule). Everything else
+/// must match exactly.
+fn assignable(types: &MirTypeArena, expected: MirTyId, actual: MirTyId) -> bool {
+    if expected == actual {
+        return true;
+    }
+    match (types.get(expected), types.get(actual)) {
+        (
+            MirTy::RawPtr {
+                mutable: false,
+                inner: e,
+            },
+            MirTy::RawPtr {
+                mutable: true,
+                inner: a,
+            },
+        ) => e == a,
+        _ => false,
+    }
+}
+
 /// Verifies `program` and, on success, returns a [`VerifiedMir`] proof token.
 pub fn verify_mir(program: MirProgram) -> Result<VerifiedMir, Diagnostics> {
     let mut diags = Diagnostics::new();
@@ -742,7 +767,7 @@ fn check_stmt_types(program: &MirProgram, f: &MirFn, stmt: &Statement, diags: &m
             let Some(rhs_ty) = check_rvalue_type(program, f, rv, stmt.span, diags) else {
                 return;
             };
-            if lhs_ty != rhs_ty && !types.is_never(rhs_ty) {
+            if !assignable(types, lhs_ty, rhs_ty) && !types.is_never(rhs_ty) {
                 diags.push(Diagnostic::error(
                     E_MIR_TYPE,
                     Stage::Mir,
@@ -1332,7 +1357,7 @@ fn check_term_types(program: &MirProgram, f: &MirFn, term: &Terminator, diags: &
                     }
                     for (i, &at) in arg_tys.iter().enumerate() {
                         let pt = callee.locals[1 + i].ty;
-                        if pt != at {
+                        if !assignable(types, pt, at) {
                             diags.push(Diagnostic::error(
                                 E_MIR_TYPE,
                                 Stage::Mir,
@@ -1386,7 +1411,7 @@ fn check_term_types(program: &MirProgram, f: &MirFn, term: &Terminator, diags: &
                         return;
                     }
                     for (i, (&pt, &at)) in ext.params.iter().zip(arg_tys.iter()).enumerate() {
-                        if pt != at {
+                        if !assignable(types, pt, at) {
                             diags.push(Diagnostic::error(
                                 E_MIR_TYPE,
                                 Stage::Mir,

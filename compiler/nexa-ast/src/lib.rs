@@ -753,6 +753,10 @@ pub enum UnaryOp {
     BitNot,
     /// Dereference.
     Deref,
+    /// Address-of a place, yielding `*const T`.
+    AddrOf,
+    /// Mutable address-of a place, yielding `*mut T`.
+    AddrOfMut,
 }
 
 /// Binary operators ordered by source spelling, not precedence.

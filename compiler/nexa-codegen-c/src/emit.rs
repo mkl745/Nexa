@@ -268,7 +268,14 @@ impl<'a> CEmitter<'a> {
             MirTy::Char => "uint32_t".into(),
             MirTy::Str => "nx_str".into(),
             MirTy::String => "nx_string".into(),
-            MirTy::Ref(inner) => format!("const {} *", self.c_ty(inner)),
+            MirTy::Ref(inner) => {
+                let inner_ty = self.c_ty(inner);
+                if inner_ty.starts_with("const ") {
+                    format!("{inner_ty} *")
+                } else {
+                    format!("const {inner_ty} *")
+                }
+            }
             MirTy::MutRef(inner) => format!("{} *", self.c_ty(inner)),
             MirTy::RawPtr { mutable, inner } => {
                 if self.types().is_unit(inner) {
@@ -280,7 +287,15 @@ impl<'a> CEmitter<'a> {
                 } else if mutable {
                     format!("{} *", self.c_ty(inner))
                 } else {
-                    format!("const {} *", self.c_ty(inner))
+                    // `*const (*const T)` must not become `const const T * *`;
+                    // only add the qualifier when the pointee is not already
+                    // const-qualified at the outer level.
+                    let inner_ty = self.c_ty(inner);
+                    if inner_ty.starts_with("const ") {
+                        format!("{inner_ty} *")
+                    } else {
+                        format!("const {inner_ty} *")
+                    }
                 }
             }
             MirTy::Box(inner) => format!("{} *", self.c_ty(inner)),

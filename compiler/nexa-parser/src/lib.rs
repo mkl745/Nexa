@@ -677,6 +677,7 @@ impl Parser {
         let mut functions = Vec::new();
         self.skip_separators();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            let item_start = self.position;
             let visibility = if self.take_if(TokenKind::Pub).is_some()
                 || self.take_if(TokenKind::Public).is_some()
             {
@@ -684,12 +685,30 @@ impl Parser {
             } else {
                 Visibility::Private
             };
+            if !self.at(TokenKind::Fn) {
+                self.error_here("E0002", "expected foreign function declaration");
+                // Recover: skip the offending token (or to `;`) and continue so
+                // malformed extern blocks always make progress.
+                while !self.at(TokenKind::Eof)
+                    && !self.at(TokenKind::RBrace)
+                    && !self.at(TokenKind::Semi)
+                {
+                    self.bump();
+                }
+                self.take_if(TokenKind::Semi);
+                self.skip_separators();
+                if self.position == item_start {
+                    self.bump();
+                }
+                continue;
+            }
             self.expect(TokenKind::Fn, "expected foreign function declaration");
             let name = self.parse_name("expected foreign function name");
             self.expect(TokenKind::LParen, "expected `(` in foreign function");
             let mut params = Vec::new();
             self.skip_newlines();
             while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+                let before = self.position;
                 let parameter_name = self.parse_name("expected ABI parameter name");
                 self.expect(TokenKind::Colon, "expected `:` after ABI parameter name");
                 let ty = self.parse_type_or_error("expected ABI parameter type");
@@ -701,6 +720,10 @@ impl Parser {
                     break;
                 }
                 self.skip_newlines();
+                if self.position == before {
+                    // Malformed parameter list: guarantee forward progress.
+                    self.bump();
+                }
             }
             self.expect(TokenKind::RParen, "expected `)` in foreign function");
             self.expect(TokenKind::Arrow, "expected `->` in foreign function");
@@ -1274,6 +1297,24 @@ impl Parser {
         };
         if let Some(op) = op {
             let start = self.bump().span.start.0;
+            let expression = self.parse_unary();
+            let span = Span::new(self.file, start, expression.span.end.0);
+            Expr {
+                id: self.id(),
+                span,
+                kind: ExprKind::Unary {
+                    op,
+                    expr: Box::new(expression),
+                },
+            }
+        } else if self.at(TokenKind::Amp) {
+            // Address-of: `&place` -> `*const T`, `&mut place` -> `*mut T`.
+            let start = self.bump().span.start.0;
+            let op = if self.take_if(TokenKind::Mut).is_some() {
+                UnaryOp::AddrOfMut
+            } else {
+                UnaryOp::AddrOf
+            };
             let expression = self.parse_unary();
             let span = Span::new(self.file, start, expression.span.end.0);
             Expr {

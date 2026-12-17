@@ -1,0 +1,53 @@
+# The C ABI adapter is the only *verified* adapter in Phase 07: it is the
+# mechanism every other adapter builds on, and the example exercises it end to
+# end (Nexa -> C, C -> Nexa, Python -> C, Node -> C).
+schema = 1
+id = "c-abi"
+framework = "C ABI (any C11 library)"
+framework_versions = "C11, SysV x86_64 (verified)"
+nexa_version = ">=0.1, <0.2"
+platforms = ["linux-x86_64"]
+language = "c"
+strategy = "binding-generator"
+entry_points = ["examples/interop/mathkit/generated/mk_mathkit.h",
+                "examples/interop/mathkit/generated/mk_mathkit.nx"]
+dependencies = []
+permissions = []
+semantic_differences = [
+  "Nexa 0.1 has no raw-pointer indexing or pointer arithmetic: byte buffers cross as repr(C) records",
+  "Nexa 0.1 cannot construct a C function pointer, so callback-registering functions are not wrapped",
+  "borrow on an opaque handle is const T* in C; the library may still mutate behind it",
+  "Sizes and alignment follow the System V AMD64 ABI only; Windows x64 is parsed but unverified",
+]
+unsupported_apis = [
+  "variadic C functions",
+  "unions and bitfields inside shared records",
+  "C function pointers as values",
+  "pointers inside records",
+]
+verification = "verified"
+
+[[apis]]
+name = "struct by value"
+mapping = "nexa:record"
+note = "repr(C) layout, checked by _Static_assert on the C side"
+
+[[apis]]
+name = "opaque handle"
+mapping = "nexa:resource"
+note = "struct <prefix>_<Name>*; destroyed by a declared take function"
+
+[[apis]]
+name = "status return + out parameter"
+mapping = "nexa:result"
+note = "enum with ok = 0; success is 0, everything else is an error variant"
+
+[[apis]]
+name = "callback registration"
+mapping = "nexa:callback"
+note = "trampoline + user_data id; C and Python can register, Nexa cannot yet"
+
+[[tests]]
+name = "interop_example"
+path = "../../examples/interop/mathkit/run.sh"
+verified = true

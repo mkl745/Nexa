@@ -2399,6 +2399,19 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     };
                     (self.read_place(place, pty, span), pty)
                 }
+                HirUnaryOp::AddrOf | HirUnaryOp::AddrOfMut => {
+                    let Some((place, pty)) = self.lower_place(inner) else {
+                        return self.unit_op();
+                    };
+                    let mutable = matches!(op, HirUnaryOp::AddrOfMut);
+                    let ptr_ty = self.mono.program.types.intern(MirTy::RawPtr {
+                        mutable,
+                        inner: pty,
+                    });
+                    let tmp = self.alloc_temp(ptr_ty, span);
+                    self.emit_assign_local(tmp, Rvalue::AddressOf { mutable, place }, span);
+                    (self.read_place(Place::local(tmp), ptr_ty, span), ptr_ty)
+                }
                 HirUnaryOp::Not | HirUnaryOp::Neg | HirUnaryOp::BitNot => {
                     let (raw_op, raw_ty) = self.lower_expr(inner, None);
                     let (v, vt) = self.auto_deref_value(raw_op, raw_ty, inner.span);
@@ -2406,7 +2419,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         HirUnaryOp::Not => MirUnaryOp::Not,
                         HirUnaryOp::Neg => MirUnaryOp::Neg,
                         HirUnaryOp::BitNot => MirUnaryOp::BitNot,
-                        HirUnaryOp::Deref => unreachable!(),
+                        HirUnaryOp::Deref | HirUnaryOp::AddrOf | HirUnaryOp::AddrOfMut => {
+                            unreachable!()
+                        }
                     };
                     let tmp = self.alloc_temp(vt, span);
                     self.emit_assign_local(tmp, Rvalue::UnaryOp(mop, v), span);

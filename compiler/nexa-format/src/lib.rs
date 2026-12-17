@@ -791,6 +791,8 @@ impl Formatter {
                     UnaryOp::Plus => "+",
                     UnaryOp::BitNot => "~",
                     UnaryOp::Deref => "*",
+                    UnaryOp::AddrOf => "&",
+                    UnaryOp::AddrOfMut => "&mut ",
                 });
                 self.expr(expr, 10);
             }

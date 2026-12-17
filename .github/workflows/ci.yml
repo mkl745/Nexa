@@ -73,6 +73,37 @@ jobs:
           (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- test)
 
 
+  interop-mathkit:
+    name: Interop example (C, Python, Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - name: Build the nexa driver
+        run: cargo build -p nexa
+      - name: Validate the framework adapter registry
+        run: ./target/debug/nexa adapter list adapters --verify
+      - name: NIDL contract check
+        run: ./target/debug/nexa nidl check examples/interop/mathkit/mathkit.nidl
+      - name: Interop matrix (generation, C, Nexa->C, C->Nexa, Python, Node)
+        # The full log lives behind a storage host that some clients cannot
+        # read, so on failure the tail is re-emitted as a single check
+        # annotation: that is enough to see which leg broke and why.
+        run: |
+          set +e
+          ./examples/interop/mathkit/run.sh --check 2>&1 | tee /tmp/interop.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 60 /tmp/interop.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=interop matrix failed::$msg"
+            exit "$rc"
+          fi
+      - name: Nexa exports to a plain C caller
+        run: ./examples/interop/c_caller/run.sh
+
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
     name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)

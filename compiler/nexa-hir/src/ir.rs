@@ -761,6 +761,10 @@ pub enum HirUnaryOp {
     Neg,
     BitNot,
     Deref,
+    /// Address of a place (`&place`), yields a `*const T`.
+    AddrOf,
+    /// Mutable address of a place (`&mut place`), yields a `*mut T`.
+    AddrOfMut,
 }
 
 /// Resolved binary operator in HIR.

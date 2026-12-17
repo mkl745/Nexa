@@ -1,0 +1,13 @@
+[package]
+name = "nexa-nidl"
+description = "Nexa Interface Definition Language: versioned contract parser, validator, compatibility checker, and code generation for C, Nexa, Python, TypeScript, WIT, and JNI targets."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexa-ffi = { workspace = true }
+
+[lints]
+workspace = true

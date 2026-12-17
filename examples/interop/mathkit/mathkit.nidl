@@ -1,0 +1,75 @@
+/// mathkit — a real, separately compiled C library used by the Phase 07
+/// interoperability example. The library is built twice: as a static archive
+/// (linked into a Nexa executable) and as a shared object (loaded by Python
+/// through ctypes and by Node through an N-API addon).
+nidl 0.1;
+package mk:mathkit@1.0.0;
+
+link "mathkit" (kind = "static");
+
+/// A 2D point. Layout is fixed by `repr(C)` rules and checked at compile time
+/// on the C side by generated `_Static_assert`s.
+record Point {
+    x: f32,
+    y: f32,
+}
+
+/// Running statistics kept by the library.
+record Stats {
+    calls: u64,
+    last: f64,
+}
+
+/// Error contract. `ok = 0` is the success value for every `result` lowering.
+enum Status {
+    ok = 0,
+    bad_input = 1,
+    overflow = 2,
+    null_handle = 3,
+}
+
+/// Opaque session handle. It is only ever passed as a pointer, and the
+/// destructor is the declared `session_close` function (ownership `take`).
+resource Session;
+
+/// Progress callback: the C library invokes it through a generated trampoline
+/// that forwards into the Nexa-exported dispatcher.
+callback OnProgress {
+    (done: u32, total: u32) -> ();
+}
+
+interface math @1.0.0 {
+    /// Adds two 32-bit integers with overflow reporting.
+    #[symbol = "mk_add"]
+    add(a: i32, b: i32) -> result<i32, Status>;
+
+    /// Scales a point by a factor. The point is copied in and out.
+    #[symbol = "mk_scale"]
+    scale(p: copy Point, factor: f32) -> copy Point;
+
+    /// Computes a checksum over a borrowed byte buffer.
+    #[symbol = "mk_checksum"]
+    checksum(data: borrow bytes) -> result<u32, Status>;
+
+    /// Opens a session; the returned handle is owned by the caller.
+    #[symbol = "mk_session_open"]
+    session_open(name: borrow string) -> result<take Session, Status>;
+
+    /// Closes a session exactly once.
+    #[symbol = "mk_session_close"]
+    session_close(session: take Session) -> result<(), Status>;
+
+    /// Reads statistics. Demonstrates an `out` scalar parameter.
+    #[symbol = "mk_session_stats"]
+    session_stats(session: borrow Session, calls: out u64, last: out f64) -> result<(), Status>;
+
+    /// Registers a progress callback for the session. The C ABI is the callback
+    /// typedef plus an opaque `user_data` id; `take`-like lifetimes are handled
+    /// by the trampoline in the generated shim.
+    #[symbol = "mk_session_watch"]
+    session_watch(session: borrow Session, on_progress: OnProgress) -> result<(), Status>;
+
+    /// Pumps the session, invoking the registered progress callback.
+    #[symbol = "mk_session_pump"]
+    session_pump(session: borrow Session, steps: u32) -> result<u32, Status>;
+}

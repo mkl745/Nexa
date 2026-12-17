@@ -70,8 +70,8 @@ pub struct FnEntry {
 }
 
 /// Attribute names recognized by the compiler (LANGUAGE_SPEC §4.2).
-const KNOWN_ATTRIBUTES: [&str; 8] = [
-    "derive", "repr", "cfg", "test", "must_use", "unstable", "pin", "serde",
+const KNOWN_ATTRIBUTES: [&str; 9] = [
+    "derive", "repr", "cfg", "test", "must_use", "unstable", "pin", "serde", "link",
 ];
 
 /// `#[cfg(...)]` keys accepted from the manifest/target environment.
@@ -1155,6 +1155,40 @@ impl crate::Analyzer<'_> {
                             "`repr` applies only to structs and enums",
                             vec![],
                             vec![],
+                        );
+                    }
+                }
+                "link" => {
+                    // `#[link(name = "…", kind = "static"|"dynamic")]` on an
+                    // `extern "C"` block. Declared here, consumed by the driver
+                    // through `nexa_ffi::collect_link_directives`.
+                    if !matches!(kind, ItemKind::Extern(_)) {
+                        self.emit(
+                            codes::E0701,
+                            nexa_diag::Stage::Type,
+                            attribute.span,
+                            "`link` applies only to `extern` blocks",
+                            vec![],
+                            vec![],
+                        );
+                    }
+                    let ok = attribute.arguments.iter().all(|arg| {
+                        matches!(
+                            arg.path.segments.last().map(String::as_str),
+                            Some("name") | Some("kind") | Some("path")
+                        )
+                    });
+                    if !ok {
+                        self.emit(
+                            codes::E0701,
+                            nexa_diag::Stage::Type,
+                            attribute.span,
+                            "unsupported `link` argument",
+                            vec![],
+                            vec![
+                                "supported: `#[link(name = \"lib\", kind = \"static\")]`"
+                                    .to_string(),
+                            ],
                         );
                     }
                 }
@@ -2253,6 +2287,16 @@ impl crate::Analyzer<'_> {
     }
 
     /// Whether a type may cross the bare C ABI (TYPE_SYSTEM §8).
+    ///
+    /// The bare C boundary accepts only types whose C spelling and layout are
+    /// stable: fixed-width integers <= 64 bits, `F32`/`F64`, `Bool`, raw
+    /// pointers, `repr(C)` aggregates of FFI-safe fields, fixed-size arrays of
+    /// FFI-safe elements, opaque foreign types, and unit.
+    ///
+    /// Explicitly rejected at this boundary: `String`, `str`, `Char`,
+    /// references, closures, function types (C callbacks require the
+    /// NIDL-generated callback shim), `Option`/`Result`, and generic
+    /// aggregates without `repr(C)`.
     fn ffi_safe(&self, ty: TyId) -> bool {
         match self.model.types.deep_resolved(ty) {
             Ty::Bool
@@ -2260,47 +2304,28 @@ impl crate::Analyzer<'_> {
             | Ty::I16
             | Ty::I32
             | Ty::I64
-            | Ty::I128
             | Ty::Isize
             | Ty::U8
             | Ty::U16
             | Ty::U32
             | Ty::U64
-            | Ty::U128
             | Ty::Usize
             | Ty::F32
             | Ty::F64
             | Ty::Pointer(_, _)
             | Ty::Unit
             | Ty::Foreign(_) => true,
-            Ty::Char | Ty::Str | Ty::String => false,
             Ty::Array(elem, _) => self.ffi_safe(elem),
-            Ty::Struct(def, args) => {
-                if !crate::builtins::is_builtin_def(def) {
-                    let Some(info) = self.model.defs.get(&def) else {
-                        return false;
-                    };
-                    if !info.repr_c {
-                        return false;
-                    }
-                    info.fields.iter().all(|f| self.ffi_safe(f.ty))
-                } else {
-                    // Builtin aggregates are not FFI-safe unless repr(C).
-                    false
+            Ty::Struct(def, _) => {
+                if crate::builtins::is_builtin_def(def) {
+                    return false;
                 }
-                .then_some(())
-                .is_none_or(|_| false)
-                    || {
-                        if crate::builtins::is_builtin_def(def) {
-                            false
-                        } else {
-                            let info = &self.model.defs[&def];
-                            info.repr_c && info.fields.iter().all(|f| self.ffi_safe(f.ty))
-                        }
-                    } && {
-                        let _ = args;
-                        true
+                match self.model.defs.get(&def) {
+                    Some(info) => {
+                        info.repr_c && info.fields.iter().all(|field| self.ffi_safe(field.ty))
                     }
+                    None => false,
+                }
             }
             _ => false,
         }
