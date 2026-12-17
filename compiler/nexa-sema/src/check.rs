@@ -464,6 +464,13 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 }
             }
             PatternKind::Tuple(patterns) => {
+                // `()` is `Ty::Unit`, not a zero-element tuple: `Ok(())` and
+                // `match value { () => … }` must type-check against unit.
+                if patterns.is_empty()
+                    && matches!(self.analyzer.model.types.deep_resolved(ty), Ty::Unit)
+                {
+                    return;
+                }
                 let elems = match self.analyzer.model.types.deep_resolved(ty) {
                     Ty::Tuple(elems) => Some(elems),
                     Ty::Infer(_) => {
@@ -871,6 +878,13 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 self.record_pattern_type(pattern, ty);
             }
             PatternKind::Tuple(patterns) => {
+                // `()` is `Ty::Unit`, not a zero-element tuple: `Ok(())` and
+                // `match value { () => … }` must type-check against unit.
+                if patterns.is_empty()
+                    && matches!(self.analyzer.model.types.deep_resolved(ty), Ty::Unit)
+                {
+                    return;
+                }
                 let elems = match self.analyzer.model.types.deep_resolved(ty) {
                     Ty::Tuple(elems) => Some(elems),
                     Ty::Infer(_) => {
@@ -1863,6 +1877,50 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             UnaryOp::Plus | UnaryOp::BitNot => {
                 let inner_ty = self.check_expr(inner, expected);
                 self.finish(expr, inner_ty, expected)
+            }
+            UnaryOp::AddrOf | UnaryOp::AddrOfMut => {
+                let mutable = op == UnaryOp::AddrOfMut;
+                let access = if mutable {
+                    AccessKind::BorrowMut
+                } else {
+                    AccessKind::BorrowShared
+                };
+                let inner_ty = self.check_expr(inner, None);
+                let pointee = inner_ty;
+                if mutable {
+                    if let Some(place) = self.expr_place(inner, access) {
+                        self.record_access(place, access, expr.span);
+                    } else {
+                        self.emit(
+                            codes::E0201,
+                            nexa_diag::Stage::Borrow,
+                            expr.span,
+                            "`&mut` requires a mutable place expression",
+                            vec![],
+                            vec![
+                                "bind the value to a local or field before taking its address"
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                } else if let Some(place) = self.expr_place(inner, access) {
+                    self.record_access(place, access, expr.span);
+                } else {
+                    self.emit(
+                        codes::E0201,
+                        nexa_diag::Stage::Borrow,
+                        expr.span,
+                        "`&` requires a place expression",
+                        vec![],
+                        vec!["bind the value to a local before taking its address".to_string()],
+                    );
+                }
+                let ty = self
+                    .analyzer
+                    .model
+                    .types
+                    .intern(Ty::Pointer(mutable, pointee));
+                self.finish(expr, ty, expected)
             }
         }
     }
@@ -4991,7 +5049,13 @@ fn unify_inner(interner: &mut crate::types::TypeInterner, expected: TyId, actual
         (Ty::Reference(am, ai), Ty::Reference(bm, bi)) => {
             am == bm && unify_inner(interner, *ai, *bi)
         }
-        (Ty::Pointer(am, ai), Ty::Pointer(bm, bi)) => am == bm && unify_inner(interner, *ai, *bi),
+        // `*mut T` is usable where `*const T` is expected: dropping write
+        // permission is safe and is exactly what C's implicit
+        // `T * -> const T *` conversion does at the FFI boundary. The reverse
+        // is never allowed, and two `*mut`/two `*const` still unify exactly.
+        (Ty::Pointer(em, ei), Ty::Pointer(am, ai)) => {
+            (!*em || *am) && unify_inner(interner, *ei, *ai)
+        }
         (Ty::Function(ap, ar), Ty::Function(bp, br)) => {
             ap.len() == bp.len()
                 && ap

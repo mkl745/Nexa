@@ -1,0 +1,16 @@
+[package]
+name = "nexa-cbind"
+description = "C header -> NIDL importer (prototype) for the Nexa interoperability toolkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nexa-nidl.workspace = true
+nexa-ffi.workspace = true
+nexa-diag.workspace = true
+nexa-source.workspace = true
+
+[lints]
+workspace = true

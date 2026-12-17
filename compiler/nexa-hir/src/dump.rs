@@ -482,6 +482,8 @@ impl Printer<'_> {
                     HirUnaryOp::Neg => "-",
                     HirUnaryOp::BitNot => "~",
                     HirUnaryOp::Deref => "*",
+                    HirUnaryOp::AddrOf => "&",
+                    HirUnaryOp::AddrOfMut => "&mut ",
                 };
                 self.out.push_str(s);
                 self.write_expr(e, generics, depth);

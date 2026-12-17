@@ -177,6 +177,27 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         return ExitCode::from(1);
     }
 
+    // `#[link(...)]` metadata is declared on `extern "C"` blocks; collect it
+    // here so the driver never guesses a library name. Declared dependencies are
+    // appended to any `--link-arg` values in declaration order.
+    let programs: Vec<nexa_ast::Program> =
+        analysis.units.iter().map(|u| u.program.clone()).collect();
+    let (links, link_diags) = nexa_ffi::collect_link_directives(&programs);
+    if !link_diags.is_empty() {
+        let mut diags = nexa_diag::Diagnostics::new();
+        for d in link_diags {
+            let span = d.span.unwrap_or_else(|| nexa_source::Span::point(file, 0));
+            diags.push(nexa_diag::Diagnostic::error(
+                d.code,
+                nexa_diag::Stage::Link,
+                span,
+                format!("{}: {}", d.item.unwrap_or_else(|| "link".into()), d.message),
+            ));
+        }
+        emit_diagnostics(&diags, &sources, gopts.diag_format);
+        return ExitCode::from(1);
+    }
+
     let (hir, hir_diags) = lower_to_hir(&analysis);
     if hir_diags.has_errors() {
         emit_diagnostics(&hir_diags, &sources, gopts.diag_format);
@@ -253,6 +274,9 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
     cg_opts.sanitizers = opts.sanitizers.clone();
     cg_opts.cc = opts.cc.clone();
     cg_opts.link_args = opts.link_args.clone();
+    for link in &links {
+        cg_opts.link_args.extend(link.linker_args());
+    }
     cg_opts.keep_temps = opts.keep_temps;
     cg_opts.opt_stats = opt_stats;
     cg_opts.reproducible = !gopts.no_repro;

@@ -9,6 +9,7 @@ license.workspace = true
 nexa-source.workspace = true
 nexa-diag.workspace = true
 nexa-ast.workspace = true
+nexa-ffi.workspace = true
 nexa-parser.workspace = true
 nexa-sema.workspace = true
 nexa-hir.workspace = true

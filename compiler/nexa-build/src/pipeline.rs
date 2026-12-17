@@ -401,6 +401,31 @@ pub fn compile_target(
         _ => unreachable!("handled above"),
     };
 
+    // `#[link(...)]` on `extern "C"` blocks is link metadata, not a hint: the
+    // driver collects it here so declared libraries are always on the link line.
+    let programs: Vec<nexa_ast::Program> =
+        analysis.units.iter().map(|u| u.program.clone()).collect();
+    let (links, link_diags) = nexa_ffi::collect_link_directives(&programs);
+    if !link_diags.is_empty() {
+        let mut diags = nexa_diag::Diagnostics::new();
+        for d in link_diags {
+            let span = d
+                .span
+                .unwrap_or_else(|| nexa_source::Span::new(nexa_source::FileId(0), 0, 0));
+            diags.push(nexa_diag::Diagnostic::error(
+                d.code,
+                nexa_diag::Stage::Link,
+                span,
+                format!(
+                    "{}: {}",
+                    d.item.unwrap_or_else(|| "link".to_string()),
+                    d.message
+                ),
+            ));
+        }
+        return Err(CompileFailure::diag(diags, sources));
+    }
+
     let mut cg_opts = CodegenOptions::for_host(settings.output_path.clone(), settings.profile);
     cg_opts.target = settings.target.clone();
     cg_opts.artifact_kind = artifact_kind;
@@ -412,6 +437,9 @@ pub fn compile_target(
     cg_opts.sanitizers = settings.sanitizers.clone();
     cg_opts.cc = settings.cc.clone();
     cg_opts.link_args = settings.link_args.clone();
+    for link in &links {
+        cg_opts.link_args.extend(link.linker_args());
+    }
     cg_opts.emit_c_path = settings.emit_c_path.clone();
     cg_opts.keep_temps = settings.keep_temps;
     cg_opts.reproducible = settings.reproducible;

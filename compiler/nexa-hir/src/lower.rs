@@ -1278,6 +1278,18 @@ impl<'a> LowerCtx<'a> {
                         ty,
                         span,
                     },
+                    UnaryOp::AddrOf | UnaryOp::AddrOfMut => HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: if *op == UnaryOp::AddrOfMut {
+                                HirUnaryOp::AddrOfMut
+                            } else {
+                                HirUnaryOp::AddrOf
+                            },
+                            expr: Box::new(operand),
+                        },
+                        ty,
+                        span,
+                    },
                 }
             }
             ExprKind::Binary { op, left, right } => {

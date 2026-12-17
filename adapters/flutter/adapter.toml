@@ -1,0 +1,34 @@
+schema = 1
+id = "flutter"
+framework = "Flutter"
+framework_versions = ">=3.10, <4.0"
+nexa_version = ">=0.1, <0.2"
+platforms = ["android", "ios", "linux", "macos", "windows"]
+language = "dart"
+strategy = "runtime-bridge"
+boundary = "in-process"
+entry_points = ["docs/interop/ADAPTERS.md"]
+dependencies = ["libflutter.so", "libnexa_flutter_bridge.so", "Dart VM"]
+permissions = []
+semantic_differences = [
+  "Flutter rebuilds widgets synchronously on the platform thread; Nexa calls are plain function calls",
+  "Dart isolates do not share memory; only handles and copied records cross the bridge",
+  "Dart's event loop is single-threaded; blocking Nexa calls must be dispatched to a helper isolate",
+]
+unsupported_apis = [
+  "PlatformView",
+  "custom RenderObjects",
+  "hot reload of Nexa code",
+  "Dart FFI `@Native` structs with unions",
+]
+verification = "designed"
+
+[[apis]]
+name = "MethodChannel"
+mapping = "nexa:interop/channel"
+note = "String and byte payloads only in 0.1"
+
+[[tests]]
+name = "flutter_bridge"
+path = "../../docs/interop/LANGUAGE_SUPPORT_MATRIX.md"
+verified = false

@@ -6,19 +6,33 @@ version = 4
 name = "nexa"
 version = "0.1.0"
 dependencies = [
+ "nexa-adapter",
  "nexa-ast",
  "nexa-build",
+ "nexa-cbind",
  "nexa-codegen",
  "nexa-codegen-c",
  "nexa-diag",
+ "nexa-ffi",
  "nexa-format",
  "nexa-hir",
  "nexa-lexer",
  "nexa-mir",
+ "nexa-nidl",
  "nexa-parser",
  "nexa-sema",
  "nexa-source",
  "nexa-token",
+]
+
+[[package]]
+name = "nexa-adapter"
+version = "0.1.0"
+dependencies = [
+ "nexa-diag",
+ "nexa-ffi",
+ "nexa-nidl",
+ "nexa-source",
 ]
 
 [[package]]
@@ -36,10 +50,21 @@ dependencies = [
  "nexa-codegen",
  "nexa-codegen-c",
  "nexa-diag",
+ "nexa-ffi",
  "nexa-hir",
  "nexa-mir",
  "nexa-parser",
  "nexa-sema",
+ "nexa-source",
+]
+
+[[package]]
+name = "nexa-cbind"
+version = "0.1.0"
+dependencies = [
+ "nexa-diag",
+ "nexa-ffi",
+ "nexa-nidl",
  "nexa-source",
 ]
 
@@ -70,6 +95,15 @@ dependencies = [
 name = "nexa-diag"
 version = "0.1.0"
 dependencies = [
+ "nexa-source",
+]
+
+[[package]]
+name = "nexa-ffi"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-diag",
  "nexa-source",
 ]
 
@@ -114,6 +148,13 @@ dependencies = [
  "nexa-parser",
  "nexa-sema",
  "nexa-source",
+]
+
+[[package]]
+name = "nexa-nidl"
+version = "0.1.0"
+dependencies = [
+ "nexa-ffi",
 ]
 
 [[package]]

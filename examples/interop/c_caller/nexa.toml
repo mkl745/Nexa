@@ -1,0 +1,11 @@
+[package]
+name = "nexa_c_caller"
+version = "0.1.0"
+edition = "2027"
+surface = "compact"
+
+[targets]
+lib = { name = "nexa_c_caller", path = "src/lib.nx" }
+
+[runtime]
+profile = "core"

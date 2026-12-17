@@ -1,0 +1,36 @@
+schema = 1
+id = "kotlin-jvm"
+framework = "Kotlin (JVM)"
+framework_versions = ">=1.9, <2.1"
+nexa_version = ">=0.1, <0.2"
+platforms = ["jvm-17", "jvm-21"]
+language = "kotlin"
+strategy = "source-transformer"
+# A real compiler API, never a regex pass: kotlin-compiler-embeddable exposes
+# PSI trees; the transformation runs on the PSI, not on text.
+parser = "kotlin-compiler-embeddable (PSI)"
+entry_points = ["compiler/nexa-nidl/src/codegen/jni.rs"]
+dependencies = ["kotlin-stdlib", "jni"]
+permissions = []
+semantic_differences = [
+  "Kotlin nullability is erased at the JVM boundary; NIDL option<T> is the only way to express it",
+  "Checked exceptions do not exist in Kotlin; Nexa result values become explicit sealed results",
+  "JVM finalizers are non-deterministic; `take` resources must be closed explicitly",
+]
+unsupported_apis = [
+  "Kotlin DSL builders",
+  "inline/reified generics",
+  "operator overloading semantics",
+  "reflection and annotations processing",
+]
+verification = "designed"
+
+[[apis]]
+name = "data class"
+mapping = "nexa:record"
+note = "Field order is declaration order; JVM serial UID is ignored"
+
+[[tests]]
+name = "jvm_linkage"
+path = "../../docs/interop/LANGUAGE_SUPPORT_MATRIX.md"
+verified = false

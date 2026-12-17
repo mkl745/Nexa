@@ -1,0 +1,35 @@
+schema = 1
+id = "python-embedded"
+framework = "CPython"
+framework_versions = ">=3.8, <3.14"
+nexa_version = ">=0.1, <0.2"
+platforms = ["linux-x86_64", "macos-arm64"]
+language = "python"
+strategy = "runtime-bridge"
+boundary = "in-process"
+entry_points = ["examples/interop/mathkit/generated/mk_mathkit.py"]
+dependencies = ["libpython3.so (embedded mode)", "libmathkit.so (example)"]
+permissions = []
+semantic_differences = [
+  "GIL: ctypes releases it around foreign calls, but Python callbacks re-acquire it",
+  "Python exceptions cannot cross into Nexa; status codes are translated into NexaInteropError",
+  "Reference counting means lifetimes are explicit: `take` resources are closed by the caller",
+  "Cell values from a Nexa arena are copied, never referenced by Python after the call returns",
+]
+unsupported_apis = [
+  "embedding a Python interpreter inside the Nexa runtime",
+  "asyncio event-loop integration",
+  "numpy dtype bridging",
+  "pickling of handles",
+]
+verification = "experimental"
+
+[[apis]]
+name = "ctypes bindings"
+mapping = "nexa:interop/ctypes"
+note = "Generated module; the shared object is loaded lazily on first call"
+
+[[tests]]
+name = "python_ctypes"
+path = "../../examples/interop/mathkit/py/test_mathkit.py"
+verified = false

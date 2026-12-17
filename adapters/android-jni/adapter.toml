@@ -1,0 +1,33 @@
+schema = 1
+id = "android-jni"
+framework = "Android SDK/NDK (Java or Kotlin)"
+framework_versions = ">=21 (API level), NDK r25+"
+nexa_version = ">=0.1, <0.2"
+platforms = ["android-arm64-v8a", "android-x86_64"]
+language = "kotlin"
+strategy = "direct"
+entry_points = ["compiler/nexa-nidl/src/codegen/jni.rs"]
+dependencies = ["libjnigraphics.so", "liblog.so"]
+permissions = []
+semantic_differences = [
+  "JNI attaches each native thread to the JVM; the generated glue caches the JavaVM and never assumes a single thread",
+  "Kotlin exceptions must not cross the JNI boundary: status codes are translated into Java exceptions explicitly",
+  "Android's Garbage Collector may move objects; only handles and primitive arrays cross the boundary, never raw object pointers",
+]
+unsupported_apis = [
+  "android.view.View subclasses",
+  "Kotlin coroutines (no Future/Task bridging in 0.1)",
+  "Reflection-based API access",
+  "Android Binder/AIDL service definitions",
+]
+verification = "designed"
+
+[[apis]]
+name = "Activity lifecycle"
+mapping = "nexa:interop/lifecycle"
+note = "Documented only; requires the NDK toolchain and a device farm to verify"
+
+[[tests]]
+name = "jni_smoke"
+path = "../../docs/interop/LANGUAGE_SUPPORT_MATRIX.md"
+verified = false
