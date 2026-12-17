@@ -196,6 +196,7 @@ impl Sha256 {
                 self.block_len = 0;
             }
         }
+        #[allow(unknown_lints)] // not every supported toolchain knows this lint (MSRV 1.97)
         #[allow(clippy::chunks_exact_to_as_chunks)]
         let mut chunks = data.chunks_exact(64);
         for chunk in &mut chunks {

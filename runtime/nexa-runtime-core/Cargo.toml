@@ -1,0 +1,12 @@
+[package]
+name = "nexa-runtime-core"
+description = "Nexa runtime core: lifecycle, configuration, resource accounting, modules, diagnostics (ADR-0006 nxr-core)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

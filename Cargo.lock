@@ -43,6 +43,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-async"
+version = "0.1.0"
+dependencies = [
+ "nexa-runtime-core",
+]
+
+[[package]]
+name = "nexa-bench"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-db",
+ "nexa-http",
+ "nexa-net",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-build"
 version = "0.1.0"
 dependencies = [
@@ -92,6 +110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-db"
+version = "0.1.0"
+dependencies = [
+ "nexa-http",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-diag"
 version = "0.1.0"
 dependencies = [
@@ -128,6 +154,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-http"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-net",
+ "nexa-runtime-core",
+ "nexa-tls",
+]
+
+[[package]]
 name = "nexa-lexer"
 version = "0.1.0"
 dependencies = [
@@ -151,6 +187,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-net"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-nidl"
 version = "0.1.0"
 dependencies = [
@@ -169,6 +213,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-platform"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-db",
+ "nexa-http",
+ "nexa-net",
+ "nexa-runtime-core",
+]
+
+[[package]]
+name = "nexa-runtime-core"
+version = "0.1.0"
+
+[[package]]
 name = "nexa-sema"
 version = "0.1.0"
 dependencies = [
@@ -179,8 +238,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-server"
+version = "0.1.0"
+dependencies = [
+ "nexa-async",
+ "nexa-db",
+ "nexa-http",
+ "nexa-platform",
+ "nexa-runtime-core",
+]
+
+[[package]]
 name = "nexa-source"
 version = "0.1.0"
+
+[[package]]
+name = "nexa-tls"
+version = "0.1.0"
+dependencies = [
+ "nexa-net",
+]
 
 [[package]]
 name = "nexa-token"

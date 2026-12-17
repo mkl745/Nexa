@@ -1,0 +1,13 @@
+{
+  "profile": "development",
+  "http": {
+    "bind": "127.0.0.1:8080",
+    "workers": 2,
+    "max_body_bytes": 8388608,
+    "access_log": true
+  },
+  "runtime": { "workers": 2 },
+  "db": { "path": "./data/nexa.db", "pool_size": 2 },
+  "log": { "level": "debug", "format": "text" },
+  "modules": { "http": true, "db": true }
+}

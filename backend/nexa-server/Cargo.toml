@@ -1,0 +1,21 @@
+[package]
+name = "nexa-server"
+description = "Nexa notes service: the Phase 8 backend sample application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexa-server"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-async = { workspace = true }
+nexa-http = { workspace = true }
+nexa-db = { workspace = true }
+nexa-platform = { workspace = true }

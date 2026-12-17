@@ -1,0 +1,18 @@
+[package]
+name = "nexa-tls"
+description = "TLS transport for Nexa, delegated to the system OpenSSL 3 (no custom cryptography)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+# This crate is the single audited FFI boundary of the runtime: it wraps
+# OpenSSL 3, which is a reviewed TLS implementation. Custom cryptography is
+# explicitly forbidden by the architecture (ADR-0006, SECURITY_MODEL).
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[dependencies]
+nexa-net = { workspace = true }

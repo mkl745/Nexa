@@ -1,0 +1,20 @@
+[package]
+name = "nexa-platform"
+description = "Nexa runtime composition root: profiles, module selection, packaging and graceful shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# One narrow `unsafe` surface: `signal(2)`/`raise(3)` in `src/signals.rs`. The
+# handler performs a single atomic store, which is async-signal-safe.
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-async = { workspace = true }
+nexa-net = { workspace = true }
+nexa-http = { workspace = true }
+nexa-db = { workspace = true }

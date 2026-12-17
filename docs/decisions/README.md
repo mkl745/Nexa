@@ -27,3 +27,7 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0013](ADR-0013-rust-toolchain-provisioning.md) | Rust Toolchain Provisioning & Pinning (`1.100.1`) | **Accepted (Policy Complete; Binary Gate Pending in Sandbox)** | Phases 03–12 (`OQ-1`) |
 | [ADR-0014](ADR-0014-android-ndk-experiment-9a-protocol.md) | Android NDK r30 Provisioning & Experiment 9A Protocol | **Accepted Protocol — `OQ-3` NOT CLEARED (Blocked)** | Phase 09 (`OQ-3`) |
 | [ADR-0015](ADR-0015-package-resolver-and-mirror-format.md) | Package Resolver (PubGrub) & `nexa-index/v1` Mirror Format | **Accepted — `OQ-4` Design Gate Cleared** | Phase 11 (`OQ-4`) |
+| [ADR-0016](ADR-0016-phase-08-implementation-deviations.md) | Phase 08 Implementation Deviations (no reactor, hand-written JSON traits, direct SQLite FFI, TLS not terminated in-server, systemd packaging) | **Accepted** | Phase 08–09 |
+| [ADR-0017](ADR-0017-toolchain-policy.md) | Toolchain Policy: pinned `1.100.1` is authoritative, `1.97` is the MSRV floor, CI runs both | **Accepted** | Phases 03–12 (`OQ-1`) |
+| [ADR-0018](ADR-0018-performance-and-concurrency.md) | Performance Measurement Method & Thread-per-Connection Concurrency Envelope | **Accepted** | Phase 08–09 |
+| [ADR-0019](ADR-0019-async-io-policy.md) | Async I/O Policy: Task-Level Concurrency Only, All I/O Blocking | **Accepted** | Phases 08–10 |

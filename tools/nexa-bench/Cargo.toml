@@ -1,0 +1,17 @@
+[package]
+name = "nexa-bench"
+description = "Measurement harness for the Nexa runtime and backend stack (Phase 8H)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-async = { workspace = true }
+nexa-net = { workspace = true }
+nexa-http = { workspace = true }
+nexa-db = { workspace = true }

@@ -1,6 +1,8 @@
 # ADR-0013: Rust Toolchain Provisioning & Pinning (OQ-1)
 
 - **Status:** Accepted (Provisioning Policy Decided; Runtime Installation Pending in Sandbox)
+- **Refined by:** [ADR-0017](ADR-0017-toolchain-policy.md) — the pin stays
+  authoritative; `rust-version = "1.97"` is the MSRV floor and CI runs both.
 - **Date:** 2026-12-16
 - **Resolves:** OQ-1 (Phase 03 Gate — design & pinning complete; binary execution gate **NOT YET CLEARED** in current Arena sandbox)
 

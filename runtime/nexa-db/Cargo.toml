@@ -1,0 +1,19 @@
+[package]
+name = "nexa-db"
+description = "Nexa database adapter: SQLite 3 through a reviewed C library, with pooling, transactions and migrations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+# Second (and last) audited FFI boundary of the platform, next to nexa-tls. All
+# `unsafe` lives in `src/ffi.rs` plus the documented call sites in `src/conn.rs`;
+# there is no SQL string interpolation helper anywhere in this crate.
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[dependencies]
+nexa-runtime-core = { workspace = true }
+nexa-http = { workspace = true }

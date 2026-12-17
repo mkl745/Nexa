@@ -60,9 +60,14 @@ jobs:
           rustc --version | grep -q "1.100.1"
       - name: Build, lint, and test complete workspace
         run: |
+          cargo build --workspace
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+      # Explicit so the requirement survives someone narrowing the step above
+      # to `--lib --tests`. ADR-0017: doc-tests are checked where rustdoc exists.
+      - name: "Doc-tests (pinned toolchain has rustdoc)"
+        run: cargo test --workspace --doc
       - name: Verify Phase 06 package CLI smoke flow
         run: |
           tmp="$(mktemp -d)"
@@ -72,6 +77,29 @@ jobs:
           (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- build --locked)
           (cd "$tmp/smoke" && cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p nexa -- test)
 
+
+  # ADR-0017: the declared MSRV floor (`rust-version = "1.97"`) must also build,
+  # format and lint cleanly. This is the toolchain the Phase 08 sandbox had, and
+  # it is where `unknown_lints` (e.g. `clippy::chunks_exact_to_as_chunks` on
+  # 1.100.1) would otherwise break `-D warnings`.
+  msrv-floor-1.97:
+    name: "MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          components: rustfmt, clippy
+      - name: Verify MSRV toolchain
+        run: |
+          rustc --version
+          rustc --version | grep -q "1.97.0"
+      - name: Format, lint and test on the MSRV floor
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --lib --tests
 
   interop-mathkit:
     name: Interop example (C, Python, Node)

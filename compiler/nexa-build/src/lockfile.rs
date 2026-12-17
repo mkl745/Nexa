@@ -383,6 +383,7 @@ pub fn parse_digest(digest: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
+    #[allow(unknown_lints)] // not every supported toolchain knows this lint (MSRV 1.97)
     #[allow(clippy::chunks_exact_to_as_chunks)]
     for (i, byte) in hex.as_bytes().chunks_exact(2).enumerate() {
         let pair = std::str::from_utf8(byte).ok()?;
