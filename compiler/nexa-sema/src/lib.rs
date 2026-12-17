@@ -292,6 +292,45 @@ pub fn analyze_full_with_config(
     // Builtin function signatures (`print`, `split_at_mut`, ...) are called
     // through `model.signatures` like user functions.
     model.signatures.extend(builtins.fn_sigs.clone());
+    // Builtin UI elements (§4.7): surface them in the component side table
+    // with property types already normalized through `apply_mode`.
+    {
+        let ui_module = builtins
+            .modules
+            .get(&vec!["ui".to_string()])
+            .copied()
+            .unwrap_or(ModuleId(u32::MAX));
+        for builtin in &builtins.components {
+            let props: Vec<crate::model::ComponentPropInfo> = builtin
+                .props
+                .iter()
+                .map(|(name, mode, ty)| crate::model::ComponentPropInfo {
+                    name: name.clone(),
+                    mode: *mode,
+                    ty: *ty,
+                    span: Span::default(),
+                })
+                .collect();
+            let children_index = props.iter().position(|p| p.name == "children");
+            model.components.insert(
+                builtin.symbol,
+                crate::model::ComponentInfo {
+                    symbol: builtin.symbol,
+                    module: ui_module,
+                    name: builtin.name.clone(),
+                    visibility: nexa_ast::Visibility::Private,
+                    generics: builtin.generics.clone(),
+                    bounds: builtin.bounds.clone(),
+                    props,
+                    children_index,
+                    slots: Vec::new(),
+                    hooks: Vec::new(),
+                    builtin: true,
+                    decl: None,
+                },
+            );
+        }
+    }
     let mut analyzer = Analyzer {
         sources: &*sources,
         model,
@@ -325,6 +364,8 @@ pub fn analyze_full_with_config(
 
     // Body checking (includes MVP ownership checks).
     check::check_bodies(&mut analyzer);
+
+    // UI component checking (9A.1.3): elements, state, hooks, handlers.
 
     let Analyzer {
         model,

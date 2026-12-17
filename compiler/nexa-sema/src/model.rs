@@ -109,6 +109,8 @@ pub struct DefInfo {
     pub variants: Vec<VariantInfo>,
     /// `#[derive(Copy)]` present (user types only).
     pub derive_copy: bool,
+    /// `#[derive(Clone)]` present (user types only).
+    pub derive_clone: bool,
     /// `#[repr(C)]` present.
     pub repr_c: bool,
     /// Builtin opaque library type (no visible variants/fields).
@@ -395,6 +397,55 @@ pub enum RetOrigin {
     Ambiguous(Span, Span),
 }
 
+/// One declared property of a UI component, with its normalized semantic
+/// type (9A.1.3 Step 1: `apply_mode(mode, ty)` — never compare `PropParam.ty`
+/// structurally between Compact and Pro).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentPropInfo {
+    /// Property name.
+    pub name: String,
+    /// Ownership mode (`borrow` or `take`).
+    pub mode: ParamMode,
+    /// Semantic property type: `apply_mode(mode, resolved ty)` with
+    /// reference normalization applied by interning.
+    pub ty: TyId,
+    /// Declaration span.
+    pub span: Span,
+}
+
+/// Registered UI component (user or builtin): the side table of §9.1/§9.6
+/// (`ComponentInfo`) keyed by its function symbol.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentInfo {
+    /// Declaring symbol (a function symbol flagged as a component).
+    pub symbol: SymbolId,
+    /// Declaring module.
+    pub module: ModuleId,
+    /// Component name.
+    pub name: String,
+    /// Visibility from `Item.visibility`.
+    pub visibility: Visibility,
+    /// Generic parameters.
+    pub generics: Vec<ParamId>,
+    /// Trait bounds on the generic parameters (checked at element sites).
+    pub bounds: Vec<Bound>,
+    /// Properties with normalized semantic types (empty for builtins until
+    /// signature resolution fills them).
+    pub props: Vec<ComponentPropInfo>,
+    /// Index of the `children` property, if declared (`take children:
+    /// Vec<ui::Node>` — validated by E1013 at declaration).
+    pub children_index: Option<usize>,
+    /// State slots `(name, owned type)` filled during the type pass.
+    pub slots: Vec<(String, TyId)>,
+    /// Lifecycle hooks declared (kinds, source order; duplicates rejected
+    /// with E1016).
+    pub hooks: Vec<nexa_ast::HookKind>,
+    /// Whether this is a compiler builtin element (§4.7).
+    pub builtin: bool,
+    /// AST declaration (`None` for builtins).
+    pub decl: Option<nexa_ast::ComponentDecl>,
+}
+
 /// The typed semantic representation of one analyzed package.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SemanticModel {
@@ -436,6 +487,8 @@ pub struct SemanticModel {
     pub pattern_resolutions: BTreeMap<(FileId, u32, u32), (DefId, Option<usize>)>,
     /// Folded values of local constants keyed by `SymbolId`.
     pub local_const_values: BTreeMap<SymbolId, ConstValue>,
+    /// UI components (9A.1.3) keyed by their function symbol.
+    pub components: BTreeMap<SymbolId, ComponentInfo>,
 }
 
 /// The resolved callee of an `ExprKind::Call` expression.

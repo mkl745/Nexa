@@ -77,6 +77,8 @@ pub(crate) const E0502: &str = "E0502";
 // Async/concurrency family (E0600–E0699).
 /// `.await` outside an `async` function or block.
 pub(crate) const E0601: &str = "E0601";
+/// Spawn outside a task scope (e.g. `ui::spawn` outside a component).
+pub(crate) const E0602: &str = "E0602";
 
 // Attribute family (E0700–E0799).
 /// Unknown or invalid attribute.

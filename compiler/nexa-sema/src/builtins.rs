@@ -83,6 +83,34 @@ pub const DEF_LOCAL_CELL: DefId = DefId(26);
 pub const DEF_CANCELLATION_TOKEN: DefId = DefId(27);
 /// `SystemTime`.
 pub const DEF_SYSTEM_TIME: DefId = DefId(28);
+/// `IterMut<T>` (mutable iterator handle returned by `Vec::iter_mut`).
+pub const DEF_ITER_MUT: DefId = DefId(29);
+
+// UI library types (Phase 09, §4.7 of docs/ui/UI_LANGUAGE.md).
+/// `ui::Node` — opaque result of every component.
+pub const DEF_UI_NODE: DefId = DefId(49);
+/// `ui::State<T>` — reactive state handle (`Copy`, `!Send`, `!Sync`).
+pub const DEF_UI_STATE: DefId = DefId(50);
+/// `ui::Handler<E>` — erased, repeatable event handler.
+pub const DEF_UI_HANDLER: DefId = DefId(51);
+/// `ui::Key` — component instance identity key.
+pub const DEF_UI_KEY: DefId = DefId(52);
+/// `ui::Context` — hidden instance handle (not nameable in UI-2027).
+pub const DEF_UI_CONTEXT: DefId = DefId(53);
+/// `ui::ClickEvent {}`.
+pub const DEF_UI_CLICK_EVENT: DefId = DefId(54);
+/// `ui::InputEvent { value: String }`.
+pub const DEF_UI_INPUT_EVENT: DefId = DefId(55);
+/// `ui::FocusEvent { focused: Bool }`.
+pub const DEF_UI_FOCUS_EVENT: DefId = DefId(56);
+/// `ui::SubmitEvent {}`.
+pub const DEF_UI_SUBMIT_EVENT: DefId = DefId(57);
+/// `ui::Align { Start, Center, End, Stretch }`.
+pub const DEF_UI_ALIGN: DefId = DefId(58);
+/// `ui::Axis { Vertical, Horizontal }`.
+pub const DEF_UI_AXIS: DefId = DefId(59);
+/// `ui::TextRole { Body, Heading, Caption }`.
+pub const DEF_UI_TEXT_ROLE: DefId = DefId(60);
 
 /// `trait Copy`.
 pub const TRAIT_COPY: DefId = DefId(32);
@@ -149,6 +177,19 @@ pub fn def_name(def: DefId) -> Option<&'static str> {
         26 => "LocalCell",
         27 => "CancellationToken",
         28 => "SystemTime",
+        29 => "IterMut",
+        49 => "Node",
+        50 => "State",
+        51 => "Handler",
+        52 => "Key",
+        53 => "Context",
+        54 => "ClickEvent",
+        55 => "InputEvent",
+        56 => "FocusEvent",
+        57 => "SubmitEvent",
+        58 => "Align",
+        59 => "Axis",
+        60 => "TextRole",
         32 => "Copy",
         33 => "Clone",
         34 => "Send",
@@ -250,6 +291,23 @@ pub enum BuiltinTypeRef {
     Nominal(DefId),
 }
 
+/// A builtin UI element (§4.7 of docs/ui/UI_LANGUAGE.md) with property
+/// types already normalized through `apply_mode`.
+#[derive(Clone, Debug)]
+pub struct BuiltinComponent {
+    /// Symbol declared in the `ui` module (also inserted into the prelude).
+    pub symbol: SymbolId,
+    /// Element name (`Column`, `Button`, ...).
+    pub name: String,
+    /// Properties in declaration order: `(name, mode, semantic type)` where
+    /// the semantic type already has the mode applied.
+    pub props: Vec<(String, ParamMode, TyId)>,
+    /// Generic parameters (only `Text<T>` has one).
+    pub generics: Vec<ParamId>,
+    /// Bounds on the generic parameters.
+    pub bounds: Vec<Bound>,
+}
+
 /// The complete builtin registry for one analysis run.
 #[derive(Clone, Debug, Default)]
 pub struct Builtins {
@@ -277,6 +335,8 @@ pub struct Builtins {
     pub traits: BTreeMap<DefId, TraitInfo>,
     /// Builtin nominal definitions.
     pub defs: BTreeMap<DefId, DefInfo>,
+    /// Builtin UI elements (§4.7).
+    pub components: Vec<BuiltinComponent>,
 }
 
 impl Builtins {
@@ -327,6 +387,7 @@ impl Builtins {
                     fields: Vec::new(),
                     variants: variant_infos,
                     derive_copy: false,
+                    derive_clone: false,
                     repr_c: false,
                     opaque,
                     span,
@@ -335,7 +396,7 @@ impl Builtins {
             );
         };
 
-        let opaque_structs: [(DefId, &str, u32); 9] = [
+        let opaque_structs: [(DefId, &str, u32); 10] = [
             (DEF_PATH, "Path", 0),
             (DEF_FILE, "File", 0),
             (DEF_DURATION, "Duration", 0),
@@ -345,6 +406,7 @@ impl Builtins {
             (DEF_CANCELLATION_TOKEN, "CancellationToken", 0),
             (DEF_LOCK_GUARD, "LockGuard", 1),
             (DEF_ITER, "Iter", 1),
+            (DEF_ITER_MUT, "IterMut", 1),
         ];
         for (def, name, arity) in opaque_structs {
             register_def(
@@ -468,6 +530,106 @@ impl Builtins {
             Vec::new(),
         );
 
+        // -- UI library types (docs/ui/UI_LANGUAGE.md §4.7) ---------------------
+        for (def, name, arity, opaque) in [
+            (DEF_UI_NODE, "Node", 0u32, true),
+            (DEF_UI_STATE, "State", 1, true),
+            (DEF_UI_HANDLER, "Handler", 1, true),
+            (DEF_UI_KEY, "Key", 0, true),
+            (DEF_UI_CONTEXT, "Context", 0, true),
+        ] {
+            register_def(
+                &mut defs,
+                &mut def_generics,
+                interner,
+                def,
+                name,
+                NominalKind::Struct,
+                arity,
+                opaque,
+                Vec::new(),
+            );
+        }
+        for (def, name) in [
+            (DEF_UI_CLICK_EVENT, "ClickEvent"),
+            (DEF_UI_INPUT_EVENT, "InputEvent"),
+            (DEF_UI_FOCUS_EVENT, "FocusEvent"),
+            (DEF_UI_SUBMIT_EVENT, "SubmitEvent"),
+        ] {
+            register_def(
+                &mut defs,
+                &mut def_generics,
+                interner,
+                def,
+                name,
+                NominalKind::Struct,
+                0,
+                false,
+                Vec::new(),
+            );
+        }
+        register_def(
+            &mut defs,
+            &mut def_generics,
+            interner,
+            DEF_UI_ALIGN,
+            "Align",
+            NominalKind::Enum,
+            0,
+            false,
+            vec![("Start", 0), ("Center", 0), ("End", 0), ("Stretch", 0)],
+        );
+        register_def(
+            &mut defs,
+            &mut def_generics,
+            interner,
+            DEF_UI_AXIS,
+            "Axis",
+            NominalKind::Enum,
+            0,
+            false,
+            vec![("Vertical", 0), ("Horizontal", 0)],
+        );
+        register_def(
+            &mut defs,
+            &mut def_generics,
+            interner,
+            DEF_UI_TEXT_ROLE,
+            "TextRole",
+            NominalKind::Enum,
+            0,
+            false,
+            vec![("Body", 0), ("Heading", 0), ("Caption", 0)],
+        );
+        // `ui::State<T>` handles are `Copy` (§4.7); `ui::Handler<E>` is
+        // `Clone` but not `Copy`.
+        if let Some(info) = defs.get_mut(&DEF_UI_STATE) {
+            info.derive_copy = true;
+            info.derive_clone = true;
+        }
+        if let Some(info) = defs.get_mut(&DEF_UI_HANDLER) {
+            info.derive_clone = true;
+        }
+        // Event payload fields (§7.2).
+        let string_ty_id = interner.intern(Ty::String);
+        let bool_ty_id = interner.intern(Ty::Bool);
+        if let Some(info) = defs.get_mut(&DEF_UI_INPUT_EVENT) {
+            info.fields.push(crate::model::FieldInfo {
+                name: "value".to_string(),
+                ty: string_ty_id,
+                visibility: Visibility::Public,
+                span,
+            });
+        }
+        if let Some(info) = defs.get_mut(&DEF_UI_FOCUS_EVENT) {
+            info.fields.push(crate::model::FieldInfo {
+                name: "focused".to_string(),
+                ty: bool_ty_id,
+                visibility: Visibility::Public,
+                span,
+            });
+        }
+
         // -- module tree --------------------------------------------------------
         fn module_for(def: DefId, modules: &BTreeMap<Vec<String>, ModuleId>) -> ModuleId {
             let m = |path: &[&str]| -> ModuleId {
@@ -476,6 +638,18 @@ impl Builtins {
             };
             match def {
                 DEF_IO_ERROR => m(&["std", "console"]),
+                DEF_UI_NODE
+                | DEF_UI_STATE
+                | DEF_UI_HANDLER
+                | DEF_UI_KEY
+                | DEF_UI_CONTEXT
+                | DEF_UI_CLICK_EVENT
+                | DEF_UI_INPUT_EVENT
+                | DEF_UI_FOCUS_EVENT
+                | DEF_UI_SUBMIT_EVENT
+                | DEF_UI_ALIGN
+                | DEF_UI_AXIS
+                | DEF_UI_TEXT_ROLE => m(&["ui"]),
                 DEF_PATH | DEF_FILE => m(&["std", "filesystem"]),
                 DEF_TASK_SCOPE
                 | DEF_TASK
@@ -493,7 +667,7 @@ impl Builtins {
             }
         }
 
-        let module_paths: [&[&str]; 11] = [
+        let module_paths: [&[&str]; 12] = [
             &["std"],
             &["std", "console"],
             &["std", "string"],
@@ -505,6 +679,7 @@ impl Builtins {
             &["std", "time"],
             &["std", "numeric"],
             &["nxr_async"],
+            &["ui"],
         ];
         for path in module_paths {
             let ids: Vec<String> = path.iter().map(|s| s.to_string()).collect();
@@ -608,7 +783,7 @@ impl Builtins {
         }
 
         // -- nominal builtin type symbols ---------------------------------------
-        let nominal: [(DefId, &str, NominalKind, bool); 26] = [
+        let nominal: [(DefId, &str, NominalKind, bool); 39] = [
             (DEF_OPTION, "Option", NominalKind::Enum, true),
             (DEF_RESULT, "Result", NominalKind::Enum, true),
             (DEF_VEC, "Vec", NominalKind::Struct, false),
@@ -632,9 +807,22 @@ impl Builtins {
             (DEF_SENDER, "Sender", NominalKind::Struct, false),
             (DEF_RECEIVER, "Receiver", NominalKind::Struct, false),
             (DEF_ITER, "Iter", NominalKind::Struct, false),
+            (DEF_ITER_MUT, "IterMut", NominalKind::Struct, false),
             (DEF_HASH_MAP, "HashMap", NominalKind::Struct, false),
             (DEF_HASH_SET, "HashSet", NominalKind::Struct, false),
             (DEF_REF_CELL, "RefCell", NominalKind::Struct, false),
+            (DEF_UI_NODE, "Node", NominalKind::Struct, false),
+            (DEF_UI_STATE, "State", NominalKind::Struct, false),
+            (DEF_UI_HANDLER, "Handler", NominalKind::Struct, false),
+            (DEF_UI_KEY, "Key", NominalKind::Struct, false),
+            (DEF_UI_CONTEXT, "Context", NominalKind::Struct, false),
+            (DEF_UI_CLICK_EVENT, "ClickEvent", NominalKind::Struct, false),
+            (DEF_UI_INPUT_EVENT, "InputEvent", NominalKind::Struct, false),
+            (DEF_UI_FOCUS_EVENT, "FocusEvent", NominalKind::Struct, false),
+            (DEF_UI_SUBMIT_EVENT, "SubmitEvent", NominalKind::Struct, false),
+            (DEF_UI_ALIGN, "Align", NominalKind::Enum, false),
+            (DEF_UI_AXIS, "Axis", NominalKind::Enum, false),
+            (DEF_UI_TEXT_ROLE, "TextRole", NominalKind::Enum, false),
         ];
         for (def, name, kind, prelude) in nominal {
             let module = module_for(def, &builtins.modules);
@@ -1628,6 +1816,136 @@ impl Builtins {
             );
         }
 
+        // UI State<T> API (docs/ui/UI_LANGUAGE.md §6.2).
+        {
+            let t = interner.new_param("T", 911_000);
+            let t_ty = interner.intern(Ty::Param(t));
+            let r = interner.new_param("R", 911_001);
+            let r_ty = interner.intern(Ty::Param(r));
+            let state_t = interner.intern(Ty::Struct(DEF_UI_STATE, vec![t_ty]));
+            let unit_ty = unit(interner);
+            let borrow_t = interner.intern(Ty::Reference(RefMode::Borrow, t_ty));
+            let mut_t = interner.intern(Ty::Reference(RefMode::Mut, t_ty));
+            let (_with_id, with_fn) = interner.new_closure(vec![borrow_t], r_ty);
+            let (_upd_id, update_fn) = interner.new_closure(vec![mut_t], unit_ty);
+            method!(
+                named("State"),
+                "get",
+                ParamMode::Borrow,
+                state_t,
+                [t],
+                [],
+                t_ty,
+                false
+            );
+            method!(
+                named("State"),
+                "get_clone",
+                ParamMode::Borrow,
+                state_t,
+                [t],
+                [],
+                t_ty,
+                false
+            );
+            method!(
+                named("State"),
+                "with",
+                ParamMode::Borrow,
+                state_t,
+                [t, r],
+                [(ParamMode::Borrow, with_fn)],
+                r_ty,
+                false
+            );
+            method!(
+                named("State"),
+                "set",
+                ParamMode::Borrow,
+                state_t,
+                [t],
+                [(ParamMode::Take, t_ty)],
+                unit_ty,
+                false
+            );
+            method!(
+                named("State"),
+                "update",
+                ParamMode::Borrow,
+                state_t,
+                [t],
+                [(ParamMode::Borrow, update_fn)],
+                unit_ty,
+                false
+            );
+            method!(
+                named("State"),
+                "replace",
+                ParamMode::Borrow,
+                state_t,
+                [t],
+                [(ParamMode::Take, t_ty)],
+                t_ty,
+                false
+            );
+        }
+        // ui::Handler<E>::call (§7.3).
+        {
+            let e = interner.new_param("E", 911_010);
+            let e_ty = interner.intern(Ty::Param(e));
+            let handler_e = interner.intern(Ty::Struct(DEF_UI_HANDLER, vec![e_ty]));
+            let unit_ty = unit(interner);
+            method!(
+                named("Handler"),
+                "call",
+                ParamMode::Borrow,
+                handler_e,
+                [e],
+                [(ParamMode::Take, e_ty)],
+                unit_ty,
+                false
+            );
+        }
+        // Vec iterators and removal (used by the §10 UI examples).
+        {
+            let t = interner.new_param("T", 911_020);
+            let t_ty = interner.intern(Ty::Param(t));
+            let vec_t = interner.intern(Ty::Struct(DEF_VEC, vec![t_ty]));
+            let usize_ty = interner.intern(Ty::Usize);
+            let iter_t = interner.intern(Ty::Struct(DEF_ITER, vec![t_ty]));
+            let iter_mut_t = interner.intern(Ty::Struct(DEF_ITER_MUT, vec![t_ty]));
+            method!(
+                named("Vec"),
+                "iter",
+                ParamMode::Borrow,
+                vec_t,
+                [t],
+                [],
+                iter_t,
+                false
+            );
+            method!(
+                named("Vec"),
+                "iter_mut",
+                ParamMode::Borrow,
+                vec_t,
+                [t],
+                [],
+                iter_mut_t,
+                false
+            );
+            method!(
+                named("Vec"),
+                "remove",
+                ParamMode::Mut,
+                vec_t,
+                [t],
+                [(ParamMode::Borrow, usize_ty)],
+                t_ty,
+                false
+            );
+        }
+
         // -- associated functions -------------------------------------------------
         macro_rules! assoc {
             ($owner:expr, $name:expr, [$($g:expr),*], [$(($pm:expr, $pt:expr)),*], $ret:expr) => {{
@@ -1658,6 +1976,30 @@ impl Builtins {
             let t_ty = interner.intern(Ty::Param(t));
             let vec_t = interner.intern(Ty::Struct(DEF_VEC, vec![t_ty]));
             assoc!(named("Vec"), "new", [t], [], vec_t);
+        }
+        // Handler::new / Handler::new_async (§7.3/§7.4 — rule H lowering).
+        {
+            let e = interner.new_param("E", 907_010);
+            let e_ty = interner.intern(Ty::Param(e));
+            let unit_ty = unit(interner);
+            let (_c1, sync_fn) = interner.new_closure(vec![e_ty], unit_ty);
+            let future_unit = interner.intern(Ty::Future(unit_ty));
+            let (_c2, async_fn) = interner.new_closure(vec![e_ty], future_unit);
+            let handler_e = interner.intern(Ty::Struct(DEF_UI_HANDLER, vec![e_ty]));
+            assoc!(
+                named("Handler"),
+                "new",
+                [e],
+                [(ParamMode::Take, sync_fn)],
+                handler_e
+            );
+            assoc!(
+                named("Handler"),
+                "new_async",
+                [e],
+                [(ParamMode::Take, async_fn)],
+                handler_e
+            );
         }
         for (owner, def) in [
             (named("Box"), DEF_BOX),
@@ -1697,6 +2039,217 @@ impl Builtins {
                 ret,
                 any_int_input: true,
             });
+        }
+
+        // -- ui::spawn (§7.4.1) ---------------------------------------------------
+        let ui_module = builtins.modules[&vec!["ui".to_string()]];
+        {
+            let unit_ty = unit(interner);
+            let future_unit = interner.intern(Ty::Future(unit_ty));
+            let spawn_sig = FnSig {
+                generics: Vec::new(),
+                bounds: Vec::new(),
+                params: vec![ParamDecl {
+                    name: "future".into(),
+                    mode: ParamMode::Take,
+                    ty: future_unit,
+                    symbol: SymbolId(u32::MAX),
+                    receiver: false,
+                }],
+                ret: Some(unit_ty),
+                is_async: false,
+            };
+            let id = declare_symbol(
+                table,
+                ui_module,
+                "spawn",
+                crate::symbols::SymbolKind::Function,
+                span,
+            );
+            builtins.fn_sigs.insert(id, spawn_sig);
+            builtins.fn_paths.insert(id, "ui::spawn");
+        }
+
+        // -- builtin UI elements (docs/ui/UI_LANGUAGE.md §4.7) --------------------
+        // Property types are stored with the declared mode already applied
+        // (`apply_mode`), so Compact `label: borrow str` and Pro
+        // `borrow label: str` normalize to the same semantic type.
+        {
+            let f32_ty = interner.intern(Ty::F32);
+            let bool_ty = interner.intern(Ty::Bool);
+            let str_ty = interner.intern(Ty::Str);
+            let node_ty = interner.intern(Ty::Struct(DEF_UI_NODE, Vec::new()));
+            let nodes_ty = interner.intern(Ty::Struct(DEF_VEC, vec![node_ty]));
+            let string_inner = interner.intern(Ty::String);
+            let state_string = interner.intern(Ty::Struct(DEF_UI_STATE, vec![string_inner]));
+            let opt = |interner: &mut TypeInterner, inner: TyId| {
+                interner.intern(Ty::Enum(DEF_OPTION, vec![inner]))
+            };
+            let align_ty = interner.intern(Ty::Enum(DEF_UI_ALIGN, Vec::new()));
+            let axis_ty = interner.intern(Ty::Enum(DEF_UI_AXIS, Vec::new()));
+            let role_ty = interner.intern(Ty::Enum(DEF_UI_TEXT_ROLE, Vec::new()));
+            let click_ty = interner.intern(Ty::Struct(DEF_UI_CLICK_EVENT, Vec::new()));
+            let input_ty = interner.intern(Ty::Struct(DEF_UI_INPUT_EVENT, Vec::new()));
+            let submit_ty = interner.intern(Ty::Struct(DEF_UI_SUBMIT_EVENT, Vec::new()));
+            let focus_ty = interner.intern(Ty::Struct(DEF_UI_FOCUS_EVENT, Vec::new()));
+            let handler = |interner: &mut TypeInterner, e: TyId| {
+                interner.intern(Ty::Struct(DEF_UI_HANDLER, vec![e]))
+            };
+            let borrow =
+                |interner: &mut TypeInterner, t: TyId| -> TyId {
+                    crate::types::apply_mode(interner, crate::types::RefModeKind::Borrow, t)
+                };
+            let text_t = interner.new_param("T", 912_000);
+            let text_param = interner.intern(Ty::Param(text_t));
+
+            // Precompute every property type (sequential interner borrows).
+            let opt_f32 = opt(interner, f32_ty);
+            let gap_ty = borrow(interner, opt_f32);
+            let opt_align = opt(interner, align_ty);
+            let align_opt = borrow(interner, opt_align);
+            let opt_axis = opt(interner, axis_ty);
+            let axis_opt = borrow(interner, opt_axis);
+            let opt_role = opt(interner, role_ty);
+            let role_opt = borrow(interner, opt_role);
+            let opt_bool = opt(interner, bool_ty);
+            let bool_opt = borrow(interner, opt_bool);
+            let str_b = borrow(interner, str_ty);
+            let opt_str = opt(interner, str_ty);
+            let str_opt = borrow(interner, opt_str);
+            let click_handler = handler(interner, click_ty);
+            let on_click_b = borrow(interner, click_handler);
+            let input_handler = handler(interner, input_ty);
+            let opt_input = opt(interner, input_handler);
+            let on_input_b = borrow(interner, opt_input);
+            let submit_handler = handler(interner, submit_ty);
+            let opt_submit = opt(interner, submit_handler);
+            let on_submit_b = borrow(interner, opt_submit);
+            let focus_handler = handler(interner, focus_ty);
+            let opt_focus = opt(interner, focus_handler);
+            let on_focus_b = borrow(interner, opt_focus);
+            let value_b = borrow(interner, state_string);
+            let text_b = borrow(interner, text_param);
+            let text_bound = Bound {
+                subject: interner.intern(Ty::Param(text_t)),
+                trait_def: TRAIT_DISPLAY,
+                args: Vec::new(),
+                span,
+            };
+
+            // (name, props, generics, bounds)
+            let elements: Vec<(&str, Vec<(String, ParamMode, TyId)>, Vec<ParamId>, Vec<Bound>)> =
+                vec![
+                    (
+                        "Column",
+                        vec![
+                            ("gap".into(), ParamMode::Borrow, gap_ty),
+                            ("padding".into(), ParamMode::Borrow, gap_ty),
+                            ("align".into(), ParamMode::Borrow, align_opt),
+                            ("children".into(), ParamMode::Take, nodes_ty),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Row",
+                        vec![
+                            ("gap".into(), ParamMode::Borrow, gap_ty),
+                            ("padding".into(), ParamMode::Borrow, gap_ty),
+                            ("align".into(), ParamMode::Borrow, align_opt),
+                            ("children".into(), ParamMode::Take, nodes_ty),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Stack",
+                        vec![
+                            ("padding".into(), ParamMode::Borrow, gap_ty),
+                            ("children".into(), ParamMode::Take, nodes_ty),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Scroll",
+                        vec![
+                            ("axis".into(), ParamMode::Borrow, axis_opt),
+                            ("children".into(), ParamMode::Take, nodes_ty),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Fragment",
+                        vec![("children".into(), ParamMode::Take, nodes_ty)],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Spacer",
+                        vec![("size".into(), ParamMode::Borrow, gap_ty)],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Text",
+                        vec![
+                            ("text".into(), ParamMode::Borrow, text_b),
+                            ("role".into(), ParamMode::Borrow, role_opt),
+                        ],
+                        vec![text_t],
+                        vec![text_bound],
+                    ),
+                    (
+                        "Button",
+                        vec![
+                            ("label".into(), ParamMode::Borrow, str_b),
+                            ("on_click".into(), ParamMode::Borrow, on_click_b),
+                            ("enabled".into(), ParamMode::Borrow, bool_opt),
+                            ("a11y_label".into(), ParamMode::Borrow, str_opt),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "TextField",
+                        vec![
+                            ("value".into(), ParamMode::Borrow, value_b),
+                            ("placeholder".into(), ParamMode::Borrow, str_opt),
+                            ("on_input".into(), ParamMode::Borrow, on_input_b),
+                            ("on_submit".into(), ParamMode::Borrow, on_submit_b),
+                            ("on_focus".into(), ParamMode::Borrow, on_focus_b),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Image",
+                        vec![
+                            ("source".into(), ParamMode::Borrow, str_b),
+                            ("a11y_label".into(), ParamMode::Borrow, str_opt),
+                        ],
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                ];
+            for (name, props, generics, bounds) in elements {
+                let id = declare_symbol(
+                    table,
+                    ui_module,
+                    name,
+                    crate::symbols::SymbolKind::Function,
+                    span,
+                );
+                builtins.prelude.insert(name.to_string(), id);
+                builtins.components.push(BuiltinComponent {
+                    symbol: id,
+                    name: name.to_string(),
+                    props,
+                    generics,
+                    bounds,
+                });
+            }
         }
 
         builtins.methods = methods;
