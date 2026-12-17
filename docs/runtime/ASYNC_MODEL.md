@@ -1,8 +1,32 @@
 # Async model
 
-Status: **implemented** (`runtime/nexa-async`, crate `nexa-async`, 27 lib + 24
-integration tests; measured in `tools/nexa-bench`). This document describes what
-the executor actually does — including the parts that are deliberately coarse.
+Status: **implemented** (`runtime/nexa-async`, crate `nexa-async`, 27 lib + 25
+integration tests, including one mirroring the crate-level doc example; measured
+in `tools/nexa-bench`). This document describes what the executor actually does —
+including the parts that are deliberately coarse. Read the scope section below
+first: this is **task-level** concurrency, not async I/O.
+
+## Scope of Async Runtime
+
+Nexa's async runtime provides **task-level concurrency**, not I/O-level async.
+This is the deliberate boundary of the Phase 08 deliverable, not an omission to
+be discovered later.
+
+Provided:
+
+- Tasks, spawn, cancel, join, channels, timers
+- Blocking task isolation (blocking I/O runs in dedicated threads)
+- Structured shutdown
+
+Not provided (and not claimed):
+
+- Async I/O (epoll, kqueue, readiness, non-blocking sockets)
+- Reason: epoll/kqueue require libc/unsafe, restricted to three audited
+  crates by policy (see ADR-0018 §1 and ADR-0019)
+- Consequence: all I/O is blocking, executed thread-per-connection
+- Documented envelope: keep-alive to 32 clients; connection-per-request
+  to ~8 clients (see ADR-0018 §2)
+- Async I/O is a future milestone requiring a policy change
 
 ## Shape
 
@@ -155,7 +179,8 @@ in 45 ms means the driver is batching deadlines rather than sleeping per timer.
   `TimeoutLayer` documents this and refuses requests that already exceeded the
   budget rather than pretending to interrupt them).
 * **No `io_uring`/`epoll` reactor.** Socket readiness is not integrated: network
-  I/O is blocking with deadlines (`nexa-net`), driven from pooled threads.
+  I/O is blocking with deadlines (`nexa-net`), driven from pooled threads. See
+  [Scope of Async Runtime](#scope-of-async-runtime) and ADR-0019.
 * **Timers have millisecond granularity** and the driver sleeps to the nearest
   deadline; sub-millisecond precision is not promised.
 * **No async trait objects for user code** beyond boxed futures (`BoxedTask`).

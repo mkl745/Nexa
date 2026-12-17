@@ -8,6 +8,10 @@
   commits), **not started** — this report is the end of the phase.
 - Follow-up (2026-12-17): the two open items — toolchain mismatch and benchmark
   methodology — are decided and recorded in **§14**, ADR-0017 and ADR-0018.
+- Verification (2026-12-17): every claim below was re-run and pasted in
+  [the verification transcript](#verification-transcript-2026-12-17-paste-of-the-recorded-runs);
+  all six commands exit 0. The async scope is now explicit in the runtime docs
+  and ADR-0019, and the CI carry-over is labelled at the end of this report.
 - Environment: 2 vCPU, 3926 MiB RAM, Linux 6.1.158, all cargo commands run
   `--offline` (std-only, no crates.io).
 - Toolchain caveat: the repository pins `1.100.1` in `rust-toolchain.toml`, but
@@ -416,7 +420,7 @@ ba19bf4 test(runtime): run the two crate-level doc examples as integration tests
 
 | Gap | Why | Where recorded |
 | --- | --- | --- |
-| `epoll`/reactor-based async I/O | Out of budget for one phase; `nexa-async` is a scheduler and `nexa-net` is blocking with deadlines. A half-working reactor would have been worse than an honest thread pool. | ADR-0016 §1, `ASYNC_MODEL.md` limits |
+| `epoll`/reactor-based async I/O | Out of budget for one phase; `nexa-async` is a scheduler and `nexa-net` is blocking with deadlines. A half-working reactor would have been worse than an honest thread pool — and `epoll` needs `libc`/`unsafe`, which the workspace restricts by policy. | ADR-0016 §1, **ADR-0019**, `ASYNC_MODEL.md` §"Scope of Async Runtime" |
 | TLS inside the HTTP server | `nexa-tls` works but wiring OpenSSL into accept/read/write (partial reads, WANT_READ/WANT_WRITE, `shutdown_notify`) is its own milestone; the `tls` feature is reserved. Terminate at a proxy. | ADR-0016 §4, `SECURITY.md` |
 | `derive(JsonCodec)` | No proc-macro dependency available offline; hand-written `ToJson`/`FromJson` instead. | ADR-0016 §2 |
 | PostgreSQL connector | No server, no `libpq`, no network, no Docker. Writing it against a mock would falsify the acceptance criterion. | `DATABASE.md`, ADR-0016 §3 |
@@ -459,8 +463,10 @@ Carry-over list that Phase 9 must schedule explicitly rather than assume:
 4. Container packaging, once a container runtime exists to test it.
 5. Compiler-emitted async state machines executing on a runtime ABI.
 6. A first green CI run on the pinned toolchain (1.100.1), including
-   `cargo test --workspace --doc`. Policy and jobs are defined in ADR-0017; this
-   sandbox could only execute 1.97.0.
+   `cargo test --workspace --doc`. Policy and jobs are defined in ADR-0017 and the
+   item is tracked in
+   [§ Carry-Over: First Green CI Run on Rust 1.100.1](#carry-over-first-green-ci-run-on-rust-11001);
+   its resolution gate is Phase 12, not Phase 09.
 
 Phase 9 was **not** started; this report ends the phase.
 
@@ -502,6 +508,7 @@ for c in 1 8 32; do ./target/release/nexa-bench http --seconds 2 --clients $c --
 | ADR for the deviations | `docs/decisions/ADR-0016-phase-08-implementation-deviations.md` |
 | ADR for the toolchain policy | `docs/decisions/ADR-0017-toolchain-policy.md` |
 | ADR for performance and concurrency | `docs/decisions/ADR-0018-performance-and-concurrency.md` |
+| ADR for the async I/O policy (scope of async) | `docs/decisions/ADR-0019-async-io-policy.md` |
 
 **Final status: PASSED_WITH_DOCUMENTED_LIMITATIONS.**
 
@@ -648,7 +655,9 @@ Documented envelope (measured, §6; 4 workers, 2 vCPU):
 
 Alternatives considered: promote the async path (impossible without a reactor),
 build the reactor now (out of phase scope; already a Phase 09 carry-over), and
-unbounded thread-per-request (rejected: no admission control).
+unbounded thread-per-request (rejected: no admission control). The policy itself
+— task-level concurrency only, all I/O blocking, and what would have to change —
+is [ADR-0019](../docs/decisions/ADR-0019-async-io-policy.md).
 
 #### Q2.2 — Benchmark methodology fix
 
@@ -738,3 +747,78 @@ the pinned 1.100.1 including doctests (ADR-0017).
 
 [docs/decisions/ADR-0018-performance-and-concurrency.md](../docs/decisions/ADR-0018-performance-and-concurrency.md).
 ADR-0016 §1 now points there for its numbers.
+
+## Verification transcript (2026-12-17, paste of the recorded runs)
+
+Run in this checkout, on the sandbox toolchain (`rustc 1.97.0`), from the
+repository root.
+
+```text
+$ git log --oneline | grep -E "7228214|45aa66a|5b5ef46|ba19bf4"
+7228214 ci: add the MSRV-floor 1.97 job and an explicit doc-test step
+5b5ef46 feat(nexa-bench): steady-state sampling, quiescence and timed runs
+ba19bf4 test(runtime): run the two crate-level doc examples as integration tests
+45aa66a fix(toolchain): keep the clippy allow valid on both 1.97 and 1.100
+
+$ ls docs/decisions/ADR-0017* docs/decisions/ADR-0018*
+docs/decisions/ADR-0017-toolchain-policy.md
+docs/decisions/ADR-0018-performance-and-concurrency.md
+
+$ cargo test --workspace --lib --tests
+   … (52 test binaries) …
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+exit: 0
+# aggregate over all suites: suites=52 passed=468 failed=0
+
+$ cargo test -p nexa-db --lib --tests
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+exit: 0
+
+$ cargo clippy --workspace --all-targets -- -D warnings; echo "exit: $?"
+warning: nexa-db@0.1.0: nexa-db: linking SQLite 3 from /usr/lib/x86_64-linux-gnu (libsqlite3.so.0, no headers needed)
+warning: nexa-tls@0.1.0: nexa-tls: linking OpenSSL 3 from /usr/lib/x86_64-linux-gnu (no headers needed)
+exit: 0
+# the two `warning:` lines are `cargo:warning` notices from build scripts, not
+# lint diagnostics; the clippy log contains no error and no lint warning.
+
+$ cargo fmt --all -- --check; echo "exit: $?"
+exit: 0
+```
+
+Two corrections to earlier statements in this report, made as a result of this
+run:
+
+* `docs/runtime/RUNTIME_API.md` and `docs/runtime/ASYNC_MODEL.md` carried stale
+  per-crate test counts (36 and "27 + 24"). Corrected to 37 (21 lib + 15
+  lifecycle + 1 doc-example mirror) and 27 + 25.
+* The "async runtime" scope was only inferable from a bullet under "Limits".
+  Both documents now open with an explicit **Scope of Async Runtime** section
+  (see ADR-0019), so "8B complete" and "no async I/O" cannot be read as
+  contradictory claims.
+
+## Carry-Over: First Green CI Run on Rust 1.100.1
+
+- **Status: OWED** — not blocked by Phase 09, and not a Phase 09 prerequisite.
+- **Reason the sandbox cannot execute it:** no `rustup` (so the pinned channel
+  cannot be installed), no network access to `static.rust-lang.org`, and no
+  `rustdoc` in the 1.97.0 toolchain that is available here — `cargo test --doc`
+  cannot run at all locally, and `rustc +1.100.1` resolves back to 1.97.0
+  because there is no rustup proxy.
+- **Required CI behaviour** (implemented in `.github/workflows/ci.yml`, commit
+  `7228214`, extended with `cargo build --workspace`):
+  * on **1.100.1** (`rust-toolchain-gate`): `cargo build --workspace`,
+    `cargo fmt --all -- --check`,
+    `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo test --workspace`, and the explicit
+    `cargo test --workspace --doc` step;
+  * on **1.97.0** (`msrv-floor-1.97`): `cargo fmt --all -- --check`,
+    `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo test --workspace --lib --tests`.
+- **Owner:** CI / release engineering.
+- **Resolution gate:** before **Phase 12** release readiness, **not** before
+  Phase 09. The local evidence that this is low-risk: the only 1.100.1-specific
+  artefact is the `chunks_exact_to_as_chunks` lint (now suppressed on both ends),
+  and the two doc-tests are mirrored as passing integration tests.

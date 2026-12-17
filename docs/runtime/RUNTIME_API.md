@@ -1,9 +1,9 @@
 # Runtime API
 
 Status: **implemented** (`runtime/nexa-runtime-core`, crate `nexa-runtime-core`,
-36 tests). Everything below is exported from the crate root and exercised by the
-tests named at the end of this document. Anything *not* listed here does not
-exist yet — see [Limits](#limits).
+37 tests: 21 lib + 15 lifecycle + 1 doc-example mirror). Everything below is
+exported from the crate root and exercised by the tests named at the end of this
+document. Anything *not* listed here does not exist yet — see [Limits](#limits).
 
 There are two runtimes in the tree, and they are not the same thing:
 
@@ -15,6 +15,34 @@ There are two runtimes in the tree, and they are not the same thing:
 The C layer is the ABI the compiler targets. The Rust layer is the platform a
 service is built on. Phase 08 implements both; it does **not** merge them (no
 Rust → C callback bridge and no C → Rust embedding API exist).
+
+## Scope of Async Runtime
+
+Nexa's async runtime provides **task-level concurrency**, not I/O-level async.
+`nexa-runtime-core` owns lifecycle; `nexa-async` owns tasks. Neither performs
+I/O.
+
+Provided:
+
+- Tasks, spawn, cancel, join, channels, timers
+- Blocking task isolation (blocking I/O runs in dedicated threads)
+- Structured shutdown
+
+Not provided (and not claimed):
+
+- Async I/O (epoll, kqueue, readiness, non-blocking sockets)
+- Reason: epoll/kqueue require libc/unsafe, restricted to three audited
+  crates by policy (see ADR-0018 §1 and ADR-0019)
+- Consequence: all I/O is blocking, executed thread-per-connection
+- Documented envelope: keep-alive to 32 clients; connection-per-request
+  to ~8 clients (see ADR-0018 §2)
+- Async I/O is a future milestone requiring a policy change
+
+Equivalently: a `nexa-http` handler may be declared `async` and is driven by
+`AsyncRuntime::block_on`, but the socket read underneath it is a blocking
+`read(2)` on a worker thread — the `async` keyword schedules the *handler*, it
+does not make the socket non-blocking. See
+[`ASYNC_MODEL.md`](ASYNC_MODEL.md#scope-of-async-runtime).
 
 ## C runtime contract (compiler target)
 
@@ -219,6 +247,8 @@ These are the tests, not snippets: they run in CI-less form with
 * **No RAII for foreign handles.** Native handles (OPENSSL objects, `sqlite3*`)
   are owned by the crates that create them (`nexa-tls`, `nexa-db`), not by the
   ledger.
+* **No async I/O anywhere in the runtime.** See
+  [Scope of Async Runtime](#scope-of-async-runtime) and ADR-0019.
 * **No structured concurrency in the core.** Task trees live in `nexa-async`
   (`TaskScope`); the core only owns modules and resources.
 * **No signal handling in the core.** `nexa-platform` installs

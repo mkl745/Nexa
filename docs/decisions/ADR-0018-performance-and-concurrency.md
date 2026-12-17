@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-12-17
 - **Related:** ADR-0011 (concurrency model), ADR-0012 (backend MVP),
-  ADR-0016 (Phase 08 deviations, §1), ADR-0017 (toolchain policy)
+  ADR-0016 (Phase 08 deviations, §1), ADR-0017 (toolchain policy),
+  ADR-0019 (async I/O policy — the scope this envelope belongs to)
 - **Amends:** ADR-0016 §1 (keeps the decision, replaces the numbers and adds the
   measurement method)
 
@@ -29,7 +30,7 @@ A third artifact appeared only after the harness learned to run timed load: a
 and the generator counted the closed connection as an error instead of
 reconnecting. 8 clients × 1001 requests = 8008.
 
-## Decision 1 — keep thread-per-connection as the server model
+## §1 — Decision: keep thread-per-connection as the server model
 
 There is **no async I/O path to promote**. `nexa-async` is a task scheduler: it
 has zero OS readiness primitives (`grep` for
@@ -84,7 +85,7 @@ Reading:
 * **Unverified:** anything above 32 clients, more than 4 workers, other hardware,
   or a single vCPU. No claim is made there.
 
-## Decision 2 — measurement methodology
+## §2 — Decision: measurement methodology
 
 The harness (`tools/nexa-bench`) now enforces, and the report must use:
 
