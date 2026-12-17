@@ -60,6 +60,7 @@ jobs:
           rustc --version | grep -q "1.100.1"
       - name: Build, lint, and test complete workspace
         run: |
+          cargo build --workspace
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
