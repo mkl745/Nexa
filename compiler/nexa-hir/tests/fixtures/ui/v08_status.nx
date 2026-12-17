@@ -1,0 +1,33 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+#[derive(Clone)]
+pub enum Load { Idle, Busy, Done(String), Failed(String) }
+
+pub component Status(borrow label: str) {
+    state load: Load = Load::Idle;
+    let title: String = String::from(label);
+
+    on mount { load.set(Load::Busy); }
+    on update { if load.get_clone().is_busy() { let ignored: Result<(), std::console::IoError> = std::console::write("still loading"); } }
+    on unmount { let ignored: Result<(), std::console::IoError> = std::console::write("status unmounted"); }
+
+    view {
+        Column(gap: 6.0) {
+            Text(text: title);
+            match load.get_clone() {
+                Load::Idle => Text(text: "idle"),
+                Load::Busy => Text(text: "loading"),
+                Load::Done(body) => Text(text: body),
+                Load::Failed(reason) => {
+                    Text(text: reason);
+                    Button(label: "retry", on_click: move |e: ClickEvent| load.set(Load::Busy));
+                },
+            };
+        };
+    }
+}
+
+impl Load {
+    pub fn is_busy(borrow self) -> Bool { match self { Load::Busy => true, _ => false } }
+}

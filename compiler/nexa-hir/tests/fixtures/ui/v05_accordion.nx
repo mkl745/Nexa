@@ -1,0 +1,26 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+#[derive(Clone)]
+pub struct Section { title: String, body: String }
+
+pub component Accordion(heading: borrow str, take sections: Vec<Section>) {
+    state items: Vec<Section> = sections
+    state open: Option<String> = None
+
+    view {
+        Column(gap: 2.0) {
+            Text(text: heading, role: ui::TextRole::Heading)
+            for section in items.get_clone().iter() key section.title.as_str() {
+                let title = section.title.clone()
+                let is_open = open.with(|o| match o { Some(t) => t.as_str() == title.as_str(), None => false })
+                Column(gap: 0.0) {
+                    Button(label: section.title.as_str(), on_click: move |_| {
+                        if is_open { open.set(None) } else { open.set(Some(title.clone())) }
+                    })
+                    if is_open { Text(text: section.body) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+use std::collections::Vec;
+use ui::{State, Handler, ClickEvent};
+
+pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
+    state page: I32 = 0;
+    let notify: Handler<I32> = on_page.clone();
+    on update { if page.get() >= page_count { page.set(0); } }
+    view {
+        if page_count == 0 {
+            Text(text: "No pages");
+        } else {
+            Row(gap: 4.0) {
+                Button(label: "prev", enabled: page.get() > 0, on_click: move |e: ClickEvent| {
+                    page.set(page.get() - 1);
+                    on_page.call(page.get());
+                });
+                Text(text: page.get() + 1);
+                Button(label: "next", enabled: page.get() + 1 < page_count, on_click: move |e: ClickEvent| {
+                    page.set(page.get() + 1);
+                    notify.call(page.get());
+                });
+            };
+        };
+    };
+}

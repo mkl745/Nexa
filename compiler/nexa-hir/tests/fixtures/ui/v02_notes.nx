@@ -1,0 +1,46 @@
+use std::collections::Vec;
+use ui::{State, SubmitEvent, ClickEvent};
+
+#[derive(Clone)]
+pub struct Note { id: I64, text: String }
+
+fn remove_note(mut notes: Vec<Note>, id: I64) -> () {
+    let mut i: Usize = 0;
+    while i < notes.len() {
+        let hit = match notes.get(i) { Some(n) => n.id == id, None => false };
+        if hit { let gone = notes.remove(i); } else { i += 1; }
+    }
+}
+
+pub component Notes(take initial: Vec<Note>) {
+    state notes: Vec<Note> = initial
+    state draft: String = String::new()
+    state next_id: I64 = 1
+
+    let count = notes.with(|n| n.len())
+
+    view {
+        Column(gap: 8.0) {
+            TextField(value: draft, placeholder: "New note", on_submit: move |_| {
+                let text = draft.get_clone()
+                if !text.is_empty() {
+                    let id = next_id.get()
+                    notes.update(|n| n.push(Note { id, text: text.clone() }))
+                    next_id.set(id + 1)
+                    draft.set(String::new())
+                }
+            })
+            if count == 0 {
+                Text(text: "No notes yet")
+            } else {
+                for note in notes.get_clone().iter() key note.id {
+                    let id = note.id
+                    Row(gap: 4.0) {
+                        Text(text: note.text)
+                        Button(label: "x", on_click: move |_| notes.update(|n| remove_note(n, id)))
+                    }
+                }
+            }
+        }
+    }
+}

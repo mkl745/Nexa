@@ -1,0 +1,49 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+#[derive(Clone, Eq)]
+pub enum Filter { All, Open, Done }
+
+#[derive(Clone)]
+pub struct Todo { id: I64, title: String, done: Bool }
+
+pub component TodoList(take todos: Vec<Todo>) {
+    state items: Vec<Todo> = todos
+    state filter: Filter = Filter::All
+
+    let f = filter.get_clone()
+    let visible = items.with(|all| {
+        let mut out: Vec<Todo> = Vec::new()
+        for t in all.iter() {
+            let keep = match f { Filter::All => true, Filter::Open => !t.done, Filter::Done => t.done }
+            if keep { out.push(t.clone()) }
+        }
+        out
+    })
+
+    view {
+        Column(gap: 8.0) {
+            Row(gap: 4.0) {
+                Button(label: "All",  on_click: move |_| filter.set(Filter::All))
+                Button(label: "Open", on_click: move |_| filter.set(Filter::Open))
+                Button(label: "Done", on_click: move |_| filter.set(Filter::Done))
+            }
+            match visible.len() {
+                0 => Text(text: "Nothing to show"),
+                n => {
+                    Text(text: n)
+                    for todo in visible.iter() key todo.id {
+                        let id = todo.id
+                        Row(gap: 4.0) {
+                            Text(text: todo.title)
+                            if todo.done { Text(text: "done") } else { Text(text: "open") }
+                            Button(label: "toggle", on_click: move |_| items.update(|all| {
+                                for t in all.iter_mut() { if t.id == id { t.done = !t.done } }
+                            }))
+                        }
+                    }
+                },
+            }
+        }
+    }
+}

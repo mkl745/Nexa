@@ -1,0 +1,13 @@
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Card(title: borrow str, take children: Vec<ui::Node>) {
+    state expanded = true
+    let title_len = title.len_bytes()
+    view {
+        Column(gap: 4.0, padding: 12.0) {
+            Row { Text(text: title); Button(label: "toggle", on_click: move |_| expanded.set(!expanded.get())) }
+            if expanded.get() { { children } } else { Text(text: title_len) }
+        }
+    }
+}

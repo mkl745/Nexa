@@ -1236,13 +1236,15 @@ Slot ordinals (`σ`) are assigned to element occurrences in a pre-order walk of 
 
 #### 9.3.4 Root
 
-If the view's entries (ignoring `let`s) consist of exactly one element, that element's lowering is the function's tail expression. Otherwise the function ends with
+If the view's entries (ignoring `let`s) consist of exactly one element and there are no `let` entries after it, that element's lowering is the function's tail expression. If one or more `let` entries follow the sole element, lowering evaluates the element at its source position into a synthetic local, lowers the trailing entries in order, and returns that local as the function tail. Otherwise the function ends with
 
 ```nx
 let mut __kids: Vec<ui::Node> = Vec::new()
 ⟦ENTRIES⟧ into __kids
 ui::Fragment(__ctx.child(σ_root, ui::Key::none()), __kids)
 ```
+
+**Ordinal gap (implementation limitation, not a validity rule).** §9.3.3 assigns `σ` to element occurrences, but does not define whether the synthetic root `Fragment` reserves an ordinal, shares the element ordinal sequence, or otherwise receives `σ_root`. Until that identity rule is specified, the Phase 09 Part 5 HIR lowerer reports `E0901` and omits the component function for a view that requires this implicit Fragment; it does not guess an ordinal. Such a component remains valid under parsing and semantic analysis. V-13 is the canonical example and its Compact/Pro lowering diagnostics are required to agree until this gap is resolved.
 
 #### 9.3.5 Handlers and optionals (rules H and O)
 

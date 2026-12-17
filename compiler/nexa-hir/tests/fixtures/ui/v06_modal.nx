@@ -1,0 +1,23 @@
+use std::collections::Vec;
+use ui::{State, Handler, ClickEvent};
+
+pub component Modal(title: borrow str, take on_close: Handler<()>, take children: Vec<ui::Node>) {
+    state confirming = false
+
+    view {
+        Stack(padding: 16.0) {
+            Column(gap: 8.0) {
+                Text(text: title, role: ui::TextRole::Heading)
+                { children }
+                if confirming.get() {
+                    Row(gap: 4.0) {
+                        Button(label: "Close anyway", on_click: move |_| on_close.call(()))
+                        Button(label: "Stay", on_click: move |_| confirming.set(false))
+                    }
+                } else {
+                    Button(label: "Close", on_click: move |_| confirming.set(true))
+                }
+            }
+        }
+    }
+}
