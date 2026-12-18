@@ -303,6 +303,17 @@ impl<T: Clone> State<T> {
     }
 }
 
+impl<T: Copy> State<T> {
+    /// `state.with(f)` (§3.1–3.2): lend a synchronous shared borrow and
+    /// return the closure's owned result.  The `RefCell` borrow remains active
+    /// for the call, so nested reads/with calls are allowed while a same-slot
+    /// `set` panics just as it does in the C runtime.
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let cell = self.cell.borrow();
+        f(&cell.value)
+    }
+}
+
 /// Event handler handle (§7.3 `Handler<E>`): an escaping closure stored by
 /// `ui::Handler::new` (rule H, §9.3.5).
 #[derive(Clone)]

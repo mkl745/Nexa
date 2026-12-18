@@ -39,6 +39,9 @@ typedef struct {
     uint8_t *bytes;
     size_t size;
     bool fresh;
+    /* Number of active shared `with` borrows on this slot.  Reads and nested
+     * `with` calls are allowed; writes while this is nonzero are rejected. */
+    size_t with_depth;
 } nx_ui_state_rec;
 
 typedef struct {
@@ -212,14 +215,23 @@ uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size) {
         memset(rec->bytes, 0, size);
     }
     rec->fresh = true;
+    rec->with_depth = 0;
     return (uint64_t)nxui_states.len;
 }
 
-static nx_ui_state_rec *nxui_state(uint64_t state) {
+static nx_ui_state_rec *nxui_state_try(uint64_t state) {
     if (state == 0 || state > nxui_states.len) {
-        nx_panic_cstr("invalid ui state handle", "<nxr-ui>", 0);
+        return NULL;
     }
     return &nxui_states.items[state - 1];
+}
+
+static nx_ui_state_rec *nxui_state(uint64_t state) {
+    nx_ui_state_rec *rec = nxui_state_try(state);
+    if (rec == NULL) {
+        nx_panic_cstr("invalid ui state handle", "<nxr-ui>", 0);
+    }
+    return rec;
 }
 
 bool nx_ui_state_is_fresh(uint64_t state) {
@@ -244,9 +256,38 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
     if (rec->size != size) {
         nx_panic_cstr("ui state write with mismatched size", "<nxr-ui>", 0);
     }
+    if (rec->with_depth > 0) {
+        /* STATE_MODEL §3.2 / UI_LANGUAGE §6.2: a with/update closure must
+         * not mutate its receiver reentrantly.  Reads remain allowed. */
+        nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
+    }
     if (size > 0) {
         memcpy(rec->bytes, value, size);
     }
+}
+
+int64_t nx_ui_state_with(uint64_t state, size_t size,
+                         nx_ui_with_adapter adapter,
+                         void *env, void *out) {
+    nx_ui_state_rec *rec = nxui_state_try(state);
+    if (rec == NULL) {
+        return 1;
+    }
+    if (rec->size != size) {
+        return 2;
+    }
+    if (adapter == NULL || out == NULL) {
+        return 3;
+    }
+
+    rec->with_depth++;
+    /* The adapter runs inline and cannot retain either pointer.  Reacquire
+     * the record afterwards: a closure may create another slot, growing the
+     * state arena and invalidating the old record pointer (not the bytes). */
+    adapter(env, rec->bytes, out);
+    rec = nxui_state(state);
+    rec->with_depth--;
+    return 0;
 }
 
 /* -- handlers and hooks --------------------------------------------------- */

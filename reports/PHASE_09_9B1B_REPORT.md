@@ -179,3 +179,26 @@ the corresponding commits are completed.
   non-capturing closures: the expected typed adapters and calls were emitted.
   The complete pre-existing workspace suite remains **605/0**.
 - Commit: this commit (hash recorded in §13 after the final report update).
+
+## 9. Step 5 — Runtime C ABI
+
+- Added `nx_ui_with_adapter` and
+  `int64_t nx_ui_state_with(uint64_t state, size_t size, nx_ui_with_adapter adapter, void *env, void *out)`
+  to `runtime/nexa-ui/nxr_ui.h`. The handle-based signature intentionally
+  follows the existing read/write ABI; see the Step 2 checkout discrepancy
+  note for why the illustrative `(ctx, ordinal)` form was not used.
+- `nxr_ui.c` looks up the state record without panicking for a C validation
+  error, checks size and required pointers, increments a per-slot shared-borrow
+  depth, invokes the adapter synchronously, reacquires the record after the
+  call (arena growth is possible), decrements the depth, and returns 0. Invalid
+  handle/size/callback/output return nonzero; generated code turns that into
+  the specified panic.
+- `nx_ui_state_write` now panics on a same-slot write while `with_depth > 0`.
+  This covers `set` and `replace` (and future `update`) without changing reads;
+  nested `get`/`with` and writes to other slots remain allowed.
+- Added the safe Rust mirror `State<T: Copy>::with`, holding a shared
+  `RefCell` borrow for the synchronous closure. Nested reads/with calls work;
+  same-slot `set` naturally panics through `borrow_mut`.
+- `cargo build --offline -p nexa` and `cargo test -p nexa-ui --lib --tests`
+  pass after the runtime change (8 Rust unit + 2 C integration tests).
+- Commit: this commit (hash recorded in §13 after the final report update).
