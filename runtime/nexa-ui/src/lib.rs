@@ -502,8 +502,9 @@ impl<T: Clone> State<T> {
     /// the innermost component's temporary read set.
     #[must_use]
     pub fn get(&self) -> T {
+        let value = self.cell.borrow().value.clone();
         self.dependencies.record_read(&self.id);
-        self.cell.borrow().value.clone()
+        value
     }
 
     /// `state.get_clone()` records the same whole-slot dependency as `get`
@@ -543,8 +544,8 @@ impl<T> State<T> {
     /// remains active for the call, so nested reads/with calls are allowed
     /// while a same-slot `set` panics just as it does in the C runtime.
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        self.dependencies.record_read(&self.id);
         let cell = self.cell.borrow();
+        self.dependencies.record_read(&self.id);
         f(&cell.value)
     }
 }
@@ -1813,5 +1814,144 @@ mod tests {
         // The handler still works after the tree was built.
         handler.call(());
         assert!(open.get(), "closure captured the state handle");
+    }
+
+    #[test]
+    fn dependency_read_collection_commits_get_get_clone_and_with() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root().child(0, Key::none());
+        let number = rt.state_slot(&ctx, 0, || 4i32);
+        let other = rt.state_slot(&ctx, 1, || 9i32);
+        let number_id = number.state_id().clone();
+        let other_id = other.state_id().clone();
+
+        // Repeated reads of one slot are one edge; get, get_clone, and with
+        // all participate, while a second slot adds a second edge.
+        rt.render_begin(&ctx);
+        assert_eq!(number.get(), 4);
+        assert_eq!(number.get_clone(), 4);
+        assert_eq!(number.with(|value| *value + 1), 5);
+        assert_eq!(other.get(), 9);
+        assert_eq!(rt.dependency_read_count(&ctx), 0, "temporary until commit");
+        rt.render_commit(&ctx);
+
+        assert_eq!(rt.dependency_read_count(&ctx), 2);
+        assert!(rt.dependency_has_read(&ctx, &number_id));
+        assert!(rt.dependency_has_read(&ctx, &other_id));
+        assert!(rt.dependency_has_reader(&number_id, &ctx));
+        assert!(rt.dependency_has_reader(&other_id, &ctx));
+        assert_eq!(rt.dependency_reader_count(&number_id), 1);
+    }
+
+    #[test]
+    fn dependency_commit_replaces_branch_reads_and_abort_preserves_old_set() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root();
+        let first = rt.state_slot(&ctx, 0, || true);
+        let second = rt.state_slot(&ctx, 1, || 7i32);
+        let first_id = first.state_id().clone();
+        let second_id = second.state_id().clone();
+
+        rt.render_begin(&ctx);
+        assert!(first.get());
+        rt.render_commit(&ctx);
+        assert!(rt.dependency_has_read(&ctx, &first_id));
+
+        // A successful render that skips the first branch removes its edge.
+        rt.render_begin(&ctx);
+        assert_eq!(second.get(), 7);
+        rt.render_commit(&ctx);
+        assert!(!rt.dependency_has_read(&ctx, &first_id));
+        assert!(!rt.dependency_has_reader(&first_id, &ctx));
+        assert!(rt.dependency_has_read(&ctx, &second_id));
+
+        // An aborted render may read anything it likes, but cannot replace the
+        // last successful set or its reverse edges.
+        rt.render_begin(&ctx);
+        assert!(first.get());
+        rt.render_abort(&ctx);
+        assert!(!rt.dependency_has_read(&ctx, &first_id));
+        assert!(rt.dependency_has_read(&ctx, &second_id));
+        assert!(!rt.dependency_has_reader(&first_id, &ctx));
+        assert!(rt.dependency_has_reader(&second_id, &ctx));
+    }
+
+    #[test]
+    fn dependency_nested_and_shared_readers_are_independent() {
+        let mut rt = UiRuntime::new();
+        let parent = Context::root();
+        let child = parent.child(3, Key::none());
+        let other = parent.child(4, Key::none());
+        let shared = rt.state_slot(&child, 0, || 11i32);
+        let parent_state = rt.state_slot(&parent, 0, || 12i32);
+        let shared_id = shared.state_id().clone();
+        let parent_id = parent_state.state_id().clone();
+
+        rt.render_begin(&parent);
+        assert_eq!(parent_state.get(), 12);
+        rt.render_begin(&child);
+        assert_eq!(shared.get(), 11);
+        rt.render_commit(&child);
+        assert!(rt.dependency_has_read(&child, &shared_id));
+        assert!(!rt.dependency_has_read(&parent, &shared_id));
+        assert!(rt.dependency_has_reader(&shared_id, &child));
+        assert!(!rt.dependency_has_reader(&shared_id, &parent));
+        rt.render_commit(&parent);
+        assert!(rt.dependency_has_read(&parent, &parent_id));
+        assert!(!rt.dependency_has_read(&parent, &shared_id));
+
+        // A second component reading the same slot extends only the reverse
+        // reader set; it does not duplicate or steal the first component edge.
+        rt.render_begin(&other);
+        assert_eq!(shared.get(), 11);
+        rt.render_commit(&other);
+        assert_eq!(rt.dependency_reader_count(&shared_id), 2);
+        assert!(rt.dependency_has_reader(&shared_id, &child));
+        assert!(rt.dependency_has_reader(&shared_id, &other));
+        assert!(!rt.dependency_has_reader(&shared_id, &parent));
+    }
+
+    #[test]
+    fn dependency_non_render_reads_and_graph_cleanup() {
+        let mut rt = UiRuntime::new();
+        let first_ctx = Context::root().child(0, Key::none());
+        let second_ctx = Context::root().child(1, Key::none());
+        let state = rt.state_slot(&first_ctx, 0, || String::from("owned"));
+        let id = state.state_id().clone();
+
+        // Handler/hook/task-like host reads have no active render frame.
+        assert_eq!(state.get_clone(), "owned");
+        assert_eq!(state.with(|value| value.len()), 5);
+
+        let handler_state = state.clone();
+        let handler = rt.handler_new(move |_: ()| {
+            let _ = handler_state.get();
+        });
+        handler.call(());
+        let hook_state = state.clone();
+        rt.hook_mount(&second_ctx, move || {
+            let _ = hook_state.get();
+        });
+        rt.hook_invoke(&second_ctx, HookKind::Mount);
+        assert_eq!(rt.dependency_read_count(&second_ctx), 0);
+        assert_eq!(rt.dependency_reader_count(&id), 0);
+
+        rt.render_begin(&second_ctx);
+        assert_eq!(state.get_clone(), "owned");
+        rt.render_commit(&second_ctx);
+        assert!(rt.dependency_has_read(&second_ctx, &id));
+        assert!(rt.dependency_has_reader(&id, &second_ctx));
+
+        rt.dependency_remove_state(&id);
+        assert!(!rt.dependency_has_read(&second_ctx, &id));
+        assert_eq!(rt.dependency_reader_count(&id), 0);
+
+        rt.render_begin(&first_ctx);
+        assert_eq!(state.get(), "owned");
+        rt.render_commit(&first_ctx);
+        assert!(rt.dependency_has_reader(&id, &first_ctx));
+        rt.dependency_remove_component(&first_ctx);
+        assert_eq!(rt.dependency_read_count(&first_ctx), 0);
+        assert!(!rt.dependency_has_reader(&id, &first_ctx));
     }
 }
