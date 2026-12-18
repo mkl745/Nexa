@@ -1707,6 +1707,15 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
+            RuntimeOp::UiStateReplace => {
+                // Step 1 stub: MIR/lowering landed first; emission arrives in
+                // the follow-up codegen commit (9B.1a step 2).
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "State::replace emission not implemented yet".to_string(),
+                );
+            }
             RuntimeOp::UiHandlerNew => {
                 let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {
                     return;

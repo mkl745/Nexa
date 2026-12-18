@@ -862,6 +862,12 @@ pub enum RuntimeOp {
     UiStateGet,
     /// `state.set(v)` → `nx_ui_state_write`; args = `[state, value]`.
     UiStateSet,
+    /// `state.replace(v)` → read-then-write: `nx_ui_state_read` into the
+    /// destination, then `nx_ui_state_write` of the new value; args =
+    /// `[state, value]`, dest = the previous `T` (docs/ui/STATE_MODEL.md
+    /// §3.1–3.2). Copy-only in 9B.1a: the destination and the stored value
+    /// are independent value copies, so no drop/clone glue is emitted.
+    UiStateReplace,
     /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,
