@@ -847,6 +847,7 @@ impl<'a> CEmitter<'a> {
         for &tid in &drop_tys {
             let ct = self.c_ty(tid);
             let _ = writeln!(self.out, "static void nx_drop_{}({ct} *p);", tid.0);
+            let _ = writeln!(self.out, "static void {}(void *v);", self.drop_fn_name(tid));
         }
 
         // Pre-render all function bodies into a temporary buffer so any lazy
@@ -862,6 +863,7 @@ impl<'a> CEmitter<'a> {
             .push_str("\n/* === Drop helper definitions === */\n");
         for &tid in &drop_tys {
             self.emit_drop_helper(tid);
+            self.emit_drop_fn(tid);
         }
 
         if !self.helpers.is_empty() {
@@ -891,6 +893,30 @@ impl<'a> CEmitter<'a> {
         }
         self.drop_helpers = set.clone();
         set.into_iter().collect()
+    }
+
+    /// Erased drop-function name for a monomorphized MIR type.
+    ///
+    /// This is the per-type `void *` adapter that `DROP_GLUE_DESIGN.md` Q4
+    /// specifies as the shape stored in a state slot's `drop_fn` callback
+    /// (`void (*)(void *)`). The unique monomorphized `MirTyId` is embedded in
+    /// the name so two instantiations with the same base name (e.g.
+    /// `Vec<I32>` vs `Vec<String>`) can never collide; see `DROP_GLUE_DESIGN.md`
+    /// Q6 concern 3 (generated adapters must be unique per type).
+    fn drop_fn_name(&self, tid: MirTyId) -> String {
+        format!("nx_drop_{}_void", tid.0)
+    }
+
+    /// Emits the erased `void *` adapter for one monomorphized drop-bearing
+    /// type alongside its typed `nx_drop_<id>` helper. Only types selected by
+    /// `needs_drop` (via `collect_drop_types`) get an adapter.
+    fn emit_drop_fn(&mut self, tid: MirTyId) {
+        let ct = self.c_ty(tid);
+        let name = self.drop_fn_name(tid);
+        let _ = writeln!(self.out, "static void {name}(void *v) {{");
+        self.out.push_str("    if (v == NULL) return;\n");
+        let _ = writeln!(self.out, "    nx_drop_{}(({ct} *)v);", tid.0);
+        self.out.push_str("}\n");
     }
 
     fn c_ty(&mut self, id: MirTyId) -> String {

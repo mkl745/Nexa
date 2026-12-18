@@ -96,6 +96,7 @@ overflow.
 | All other ADTs | `nx_t_<name>_<id>` |
 | `extern "C"` fn | Unmangled C identifier (`Linkage::External` or `Linkage::Exported`) |
 | Closure / synthetic helper | `nx_cl_<id>` / `nx_drop_<id>` / `nx_fn_<id>` |
+| Erased per-type drop adapter | `nx_drop_<id>_void(void *)` — wraps `nx_drop_<id>` for `void *` callbacks (Phase 09 9B.1e) |
 
 ### Ownership, drop flags, and `defer`
 
