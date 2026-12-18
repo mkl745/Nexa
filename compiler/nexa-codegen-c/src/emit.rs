@@ -1626,6 +1626,53 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    /// Conservatively detect an owned operand originating in a partial
+    /// aggregate move. The lowerer materializes call operands in fresh locals,
+    /// so inspect their MIR `Use(Move(place))` definitions transitively rather
+    /// than only the final runtime-call operand.
+    fn is_partial_move_operand(&self, f: &MirFn, operand: &Operand) -> bool {
+        fn projected_field(place: &Place) -> bool {
+            place.projections.iter().any(|projection| {
+                matches!(
+                    projection,
+                    Projection::Field(..) | Projection::VariantField { .. } | Projection::Index(..)
+                )
+            })
+        }
+
+        let Operand::Move(place) = operand else {
+            return false;
+        };
+        if projected_field(place) {
+            return true;
+        }
+        if !place.projections.is_empty() {
+            return false;
+        }
+
+        let mut partial_locals = BTreeSet::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for statement in f.blocks.iter().flat_map(|block| &block.statements) {
+                let StatementKind::Assign(target, Rvalue::Use(Operand::Move(source))) =
+                    &statement.kind
+                else {
+                    continue;
+                };
+                if !target.projections.is_empty() {
+                    continue;
+                }
+                let source_is_partial = projected_field(source)
+                    || (source.projections.is_empty() && partial_locals.contains(&source.local));
+                if source_is_partial && partial_locals.insert(target.local) {
+                    changed = true;
+                }
+            }
+        }
+        partial_locals.contains(&place.local)
+    }
+
     fn emit_call(
         &mut self,
         f: &MirFn,
@@ -1635,6 +1682,18 @@ impl<'a> CEmitter<'a> {
         target: Option<BlockId>,
         span: Span,
     ) {
+        if matches!(
+            func,
+            Callee::Runtime(RuntimeOp::UiStateSet | RuntimeOp::UiStateReplace)
+        ) && args.get(1).is_some_and(|value| self.is_partial_move_operand(f, value))
+        {
+            self.err(
+                E_CODEGEN,
+                span,
+                "E0920: State::set/replace cannot consume a partial move from an aggregate field; move a whole owned value instead (Core drop-flag limitation)".to_string(),
+            );
+            return;
+        }
         let dest_ty = place_ty(self.types(), f, dest).unwrap_or(MirTyId(0));
         let dst = self.emit_place(f, dest);
         // Evaluate arguments left-to-right into temporaries (`LANGUAGE_SPEC §3`).
@@ -2076,30 +2135,34 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "      {dst} = _sv{h}; }}");
             }
             RuntimeOp::UiStateSet => {
-                // `set` writes the payload through the same bytewise ABI as
-                // `get`; reject non-Copy payloads before that write can alias
-                // ownership.  The destination is `()`, so the payload type
-                // comes from the value argument (as in the existing write
-                // emission below).
+                // The destination is `()`, so recover the payload type from
+                // the value argument. Keep the recursive Core-enum E0920 gate
+                // before selecting either the Copy or drop-aware path.
                 let payload_ty = self.strip_ref_ty(args[1].1).0;
-                if !self.types().is_copy(payload_ty) {
-                    let payload = self.types().format(payload_ty);
-                    self.err(
-                        E_CODEGEN,
-                        span,
-                        format!(
-                            "State<T>::set requires a Copy payload; T = {payload} is not Copy"
-                        ),
-                    );
+                if !self.check_state_enum_payload("set", payload_ty, span) {
                     return;
                 }
                 let st = &args[0].0;
                 let v = &args[1].0;
                 let vc = self.c_ty(payload_ty);
-                let _ = writeln!(
-                    self.out,
-                    "    nx_ui_state_write({st}, &({v}), sizeof({vc}));"
-                );
+                if self.types().is_copy(payload_ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_state_write({st}, &({v}), sizeof({vc}));"
+                    );
+                } else if self.types().needs_drop(payload_ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_state_write_drop({st}, &({v}), sizeof({vc}));"
+                    );
+                } else {
+                    // Non-Copy but drop-free values still transfer their
+                    // representation. There is no old-value cleanup to run.
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_state_write({st}, &({v}), sizeof({vc}));"
+                    );
+                }
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UiStateReplace => {

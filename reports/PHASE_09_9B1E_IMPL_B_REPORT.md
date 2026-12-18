@@ -47,11 +47,22 @@ INCOMPLETE
 
 ## 7. Step 3 — Codegen for Non-Copy Set
 
-Pending.
+- Files changed: `compiler/nexa-codegen-c/src/emit.rs`; `compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs`; `compiler/nexa-codegen-c/tests/state_enum_gate.rs`.
+- Copy path unchanged: yes; Copy `T` still emits `nx_ui_state_write`.
+- Non-Copy path: recursively applies the existing non-Copy enum E0920 boundary, then uses `nx_ui_state_write_drop` for `needs_drop(T)` and raw write for a non-Copy drop-free value.
+- Temp handling (move suppression): `emit_call` materializes each MIR operand into `_aN` before dispatch; `set` passes its address. MIR has already marked the moved source local/temporary as moved, so its scope cleanup is suppressed; `_aN` is a C ABI staging temporary, not a MIR-owned local.
+- Slot_drop emission at state decl: yes, implemented in Step 1.
+- Tests added: sanitized State<String>, State<Vec<I32>>, and owned struct set with whole local moves and immediately observable post-set values; set Option<String>/user enum stays rejected; get/update Copy guards and Copy regression retained. Focused C tests passed (State runtime 9/9; enum gate currently 20/20 after additions).
+- Commit hash: pending.
 
 ## 8. Step 4 — Partial-Move Guard
 
-Pending.
+- Option chosen: A (reject partial moves).
+- Detection mechanism: inspect the call's MIR operand, then trace temporary local definitions through `Rvalue::Use(Operand::Move(...))` assignments to detect a projected field/index origin. This covers MIR's fresh call-argument temporary that otherwise hides `holder.field` from the final call operand. Applies to both UiStateSet and UiStateReplace.
+- Files changed: `compiler/nexa-codegen-c/src/emit.rs` (guard is included with Step 3 to ensure no unsafe interim code path is committed); focused diagnostics tests and report remain pending.
+- Diagnostic message: E0920 — State::set/replace cannot consume a partial move from an aggregate field; move a whole owned value instead (Core drop-flag limitation).
+- Note: `State<String>::replace(holder.name)` was already unsound from 9B.1d (pre-existing limitation, not new).
+- Commit hash: pending.
 
 ## 9. Step 5 — Tests
 
@@ -69,7 +80,8 @@ Pending.
 
 - `d2c036a` — `docs(report): record impl-b design resolutions` — initial report containing Part A decisions.
 - `ec56064` — `feat(runtime): per-slot drop callback ABI` — header, C runtime slot metadata/registration, initial codegen registration, report.
-- Write_drop ABI commit pending.
+- `5d02d92` — `feat(runtime): add drop-aware state write ABI` — runtime implementation/header, C ABI smoke test, report.
+- Non-Copy set codegen / partial-move guard commit pending.
 
 ## 13. What Was NOT Done
 

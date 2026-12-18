@@ -118,6 +118,28 @@ fn option_string_replace_is_rejected_by_state_enum_gate() {
 }
 
 #[test]
+fn option_string_set_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Option<String>",
+        "",
+        "Some(String::from(\"a\"))",
+        "let result: () = value.set(Some(String::from(\"b\")))",
+        "set",
+    );
+}
+
+#[test]
+fn user_enum_set_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Choice",
+        "enum Choice { Empty, Number(I32) }",
+        "Choice::Number(1)",
+        "let result: () = value.set(Choice::Empty)",
+        "set",
+    );
+}
+
+#[test]
 fn option_string_with_is_rejected_by_state_enum_gate() {
     assert_state_enum_rejected(
         "Option<String>",
@@ -269,13 +291,9 @@ fn struct_string_replace_and_with_emit_after_copy_guard_restriction() {
 }
 
 #[test]
-fn option_string_get_set_update_keep_existing_copy_guards() {
+fn option_string_get_update_keep_existing_copy_guards() {
     for (method, operation) in [
         ("get", "let copied: Option<String> = value.get()"),
-        (
-            "set",
-            "let result: () = value.set(Some(String::from(\"b\")))",
-        ),
         ("update", "let result: () = value.update(|_| ())"),
     ] {
         let source = state_source("", "Option<String>", "Some(String::from(\"a\"))", operation);
