@@ -746,7 +746,23 @@ fn ui_component_in_server_profile_builds_object() {
     // Embedded runtime + generated calls for each builtin family (V-01).
     assert!(c.contains("NXR_UI_EMBEDDED"), "nxr_ui must be embedded");
     assert!(c.contains("nx_ui_state_slot(_"), "state slot call");
-    assert!(c.contains("nx_ui_handler_new("), "handler new call");
+    assert!(
+        c.contains("nx_ui_handler_new_erased(_nx_handler_adapter_"),
+        "handler construction must use the erased handle-table ABI"
+    );
+    assert!(
+        !c.contains("nx_ui_handler_new((nx_ui_thunk)"),
+        "generated Handler::new must not use the legacy thunk ABI"
+    );
+    assert!(c.contains("_nx_handler_adapter_"), "per-closure adapter emitted");
+    assert!(
+        c.lines().any(|line| {
+            line.contains("nx_ui_handler_new_erased(_nx_handler_adapter_")
+                && line.contains(", NULL,")
+        }),
+        "all-Copy captured env must use NULL drop glue"
+    );
+    assert!(c.contains("nx_ui_handler_drop(*p)"), "Handler drop helper emitted");
     assert!(c.contains("nx_ui_element(_"), "element call");
     assert!(c.contains("nx_ui_context_child(_"), "context child call");
     let _ = fs::remove_dir_all(&dir);
@@ -755,6 +771,106 @@ fn ui_component_in_server_profile_builds_object() {
 /// The X-27 backstop must catch UI handle types with generics
 /// (`Handler<T>` — `display_name` carries the arguments), not just the
 /// monomorphic `Node`/`Context` signatures.
+#[test]
+fn erased_handler_adapter_call_and_owned_env_drop_end_to_end() {
+    let dir = tmp_dir("handler_erased_e2e");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use std::string::String;\n\
+         use ui::Handler;\n\
+         pub fn make_handler() -> Handler<Usize> {\n\
+         \x20   let captured: String = String::from(\"four\")\n\
+         \x20   Handler::new(move |event| { std::assert(event == captured.len_bytes()); })\n\
+         }\n\
+         pub fn call_through_language() -> () {\n\
+         \x20   let handler = make_handler()\n\
+         \x20   handler.call(4)\n\
+         }\n\
+         pub fn call_owned_event() -> () {\n\
+         \x20   let handler = Handler::new(move |event: String| { std::assert(event.len_bytes() == 1); })\n\
+         \x20   handler.call(String::from(\"x\"))\n\
+         }\n",
+    )
+    .unwrap();
+    let obj = dir.join("handler.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("Handler::new and Handler::call must compile in the server profile");
+    let mut c = out.emitted_c.expect("emitted C source");
+    assert!(c.contains("static void _nx_handler_adapter_"));
+    assert!(c.contains("void *event_ptr, size_t event_size)"));
+    assert!(c.contains("nx_ui_handler_new_erased(_nx_handler_adapter_"));
+    assert!(
+        c.lines().any(|line| {
+            line.contains("nx_ui_handler_new_erased(_nx_handler_adapter_")
+                && line.contains("nx_drop_")
+                && !line.contains(", NULL,")
+        }),
+        "non-Copy String environment must register generated drop glue"
+    );
+    assert!(c.contains("nx_ui_handler_call("), "Handler::call reaches handle ABI");
+    assert!(
+        c.lines()
+            .any(|line| line.contains("nx_ui_handler_call_with_drop(*(")),
+        "drop-needing event calls use call_with_drop"
+    );
+    assert!(c.contains("nx_ui_handler_drop(*p)"), "Handler scope-drop helper");
+    assert!(!c.contains("nx_ui_handler_new((nx_ui_thunk)"));
+    c.push_str(
+        r#"
+int main(void) {
+    uint64_t handle = nx_u_make_handler();
+    size_t event = 4u;
+    nx_ui_handler_call(handle, &event, sizeof(event));
+    nx_ui_handler_drop(handle);
+    nx_u_call_through_language();
+    return 0;
+}
+"#,
+    );
+    let c_path = dir.join("handler_e2e.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("handler_e2e");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+            "-Wno-unused-label", "-Wno-unused-but-set-variable", "-Wno-unused-variable",
+            "-Wno-unused-parameter", "-fsanitize=address", "-fno-omit-frame-pointer",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("spawn C compiler for generated handler harness");
+    assert!(
+        comp.status.success(),
+        "generated handler C must compile with -Wall -Wextra -Werror:\\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let run = Command::new(&bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .expect("run generated handler harness");
+    assert!(
+        run.status.success(),
+        "handler env must survive return, call correctly, and be dropped:\\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn handler_typed_component_in_core_profile_rejected_with_e0801() {
     let dir = tmp_dir("uihandler");
@@ -901,7 +1017,7 @@ int main(void) {{
         stdout,
         "count=2\n\
          Column(gap: 4, padding: <none>, align: <none>)\n\
-         \x20 Button(label: \"toggle\", on_click: <handler#1>, enabled: <none>, a11y_label: <none>)\n",
+         \x20 Button(label: \"toggle\", on_click: <handler#4294967297>, enabled: <none>, a11y_label: <none>)\n",
         "V-01 tree dump must match exactly (child not embedded while closed)"
     );
     let _ = fs::remove_dir_all(&dir);

@@ -237,6 +237,33 @@ See `docs/ui/STATE_MODEL.md` for the abstract State model,
 `docs/release/KNOWN_LIMITATIONS.md` for current deviations, and
 `reports/PHASE_09_9B1D_REPORT.md` for the phase evidence and exact test matrix.
 
+### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
+
+Generated `Handler<E>` values are opaque `uint64_t` handles (packed slot index
+and generation), not `nx_ui_thunk` values. `Handler::new(closure)` emits a
+per-closure adapter with the uniform
+`void (*)(void *env, void *event_ptr, size_t event_size)` signature, plus an
+environment drop callback when the captured closure environment needs drop.
+Codegen passes the closure's stack-local environment and size to
+`nx_ui_handler_new_erased`; the runtime heap-copies the environment and owns
+that copy. Capture-less or all-Copy environments pass a NULL drop callback.
+The old `nx_ui_handler_new(nx_ui_thunk)` entry point remains for the separate
+legacy lifecycle-hook path; it is no longer emitted for `Handler::new`.
+
+A `Handler<E>` owner is non-Copy and releases exactly one handle-table
+reference at scope exit/reassignment through `nx_ui_handler_drop`. The generated
+drop helper calls that function. `Handler::call(event)` is recognized by sema
+and MIR and emits `nx_ui_handler_call(handle, &event, sizeof(event))`; for a
+drop-needing event type, codegen selects
+`nx_ui_handler_call_with_drop(..., nx_drop_<type>_void)` so stale-handle abort
+can destroy the event first. The runtime validates the generation and keeps a
+temporary retain during the synchronous adapter invocation. The table and
+non-atomic refcounts remain UI-executor confined.
+
+This C-level creation/call/drop path does not yet dispatch real UI events from
+the committed tree. Runtime event routing and `ui::run` remain 9B.4 work; hook
+thunks are also still a separate legacy path and are not dispatched.
+
 ## Rust runtime core
 
 ### Lifecycle
