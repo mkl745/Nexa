@@ -231,7 +231,31 @@ void nx_ui_handler_replace(uint64_t old_handle, uint64_t new_handle);
 void nx_ui_handler_drop(uint64_t handle);
 
 /* -- lifecycle hooks (§9.3.1 `ui::__hook_*`) ----------------------------- */
+/* LEGACY thunk form. Kept for source/ABI compatibility; it stores the thunk
+ * by value but does not own its env, invoke it, or drop it. New codegen uses
+ * the erased-env form below. */
 void nx_ui_hook(uint64_t ctx, int kind, nx_ui_thunk thunk);
+
+/* Zero-argument lifecycle-hook adapter. Hooks have no event parameter; the
+ * adapter converts the erased runtime-owned env back to its closure type. */
+typedef void (*nx_ui_hook_adapter)(void *env);
+
+/* Erased-env lifecycle hooks, keyed by the stable (ctx, kind) pair (no
+ * generation handle is needed). The runtime copies env_size bytes at
+ * registration, so generated code may pass a stack-local environment. A
+ * non-NULL drop_fn receives that owned copy exactly once when replaced or
+ * cleared. Replacement installs the new closure and releases the old one.
+ *
+ * Invoke runs synchronously. The runtime keeps a temporary retain across the
+ * adapter, so replacement/clear of the same key from inside the adapter is
+ * safe and defers the old env drop until the invocation returns. Invoking an
+ * empty slot and clearing an empty slot are no-ops. */
+void nx_ui_hook_set_erased(uint64_t ctx, int kind,
+                           nx_ui_hook_adapter adapter,
+                           nx_ui_erased_drop drop_fn,
+                           const void *env, size_t env_size);
+void nx_ui_hook_invoke(uint64_t ctx, int kind);
+void nx_ui_hook_clear(uint64_t ctx, int kind);
 
 /* -- inspection (test/preview observable output) ------------------------- */
 /* Number of nodes in the subtree rooted at `node` (1 for a leaf). */

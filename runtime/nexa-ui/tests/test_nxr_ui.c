@@ -5,7 +5,8 @@
  * profile as generated code (-Wall -Wextra -Werror). Exercises every
  * builtin family from C: context frames, keys, element construction with
  * typed props and children, state slots (freshness + typed read/write),
- * handler storage, hook registration, and tree inspection/dump.
+ * handler storage, legacy/erased hook registration and invocation, and tree
+ * inspection/dump.
  */
 #include <assert.h>
 #include <string.h>
@@ -57,6 +58,82 @@ static void reenter_during_drop(void *value) {
 static void count_drop(void *value) {
     (void)value;
     ++drop_counter;
+}
+
+typedef struct {
+    int value;
+    int *drops;
+    uint64_t ctx;
+} hook_test_env;
+
+static int hook_seen_value;
+
+static void hook_record(void *opaque) {
+    const hook_test_env *env = (const hook_test_env *)opaque;
+    hook_seen_value = env->value;
+}
+
+static void hook_count_drop(void *opaque) {
+    hook_test_env *env = (hook_test_env *)opaque;
+    if (env->drops != NULL) {
+        ++*env->drops;
+    }
+}
+
+static void hook_replace_during_invoke(void *opaque) {
+    hook_test_env *env = (hook_test_env *)opaque;
+    hook_test_env replacement = { 52, env->drops, env->ctx };
+    hook_seen_value = env->value;
+    nx_ui_hook_set_erased(env->ctx, NX_UI_HOOK_UPDATE, hook_record,
+                          hook_count_drop, &replacement, sizeof replacement);
+    /* The active adapter's temporary retain postpones its environment drop. */
+    assert(*env->drops == 0);
+}
+
+static void hook_register_from_stack(uint64_t ctx, int *drops) {
+    hook_test_env source = { 41, drops, ctx };
+    nx_ui_hook_set_erased(ctx, NX_UI_HOOK_MOUNT, hook_record,
+                          hook_count_drop, &source, sizeof source);
+    source.value = -1; /* runtime must have copied the source bytes */
+}
+
+static void test_erased_hooks(uint64_t ctx) {
+    int drops = 0;
+    hook_seen_value = -1;
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_MOUNT);
+    assert(hook_seen_value == -1); /* empty invoke is a no-op */
+
+    hook_register_from_stack(ctx, &drops);
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_MOUNT);
+    assert(hook_seen_value == 41);
+    assert(drops == 0);
+
+    hook_test_env replacement = { 42, &drops, ctx };
+    nx_ui_hook_set_erased(ctx, NX_UI_HOOK_MOUNT, hook_record,
+                          hook_count_drop, &replacement, sizeof replacement);
+    assert(drops == 1); /* replacing releases the old environment */
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_MOUNT);
+    assert(hook_seen_value == 42);
+    nx_ui_hook_clear(ctx, NX_UI_HOOK_MOUNT);
+    assert(drops == 2);
+    nx_ui_hook_clear(ctx, NX_UI_HOOK_MOUNT);
+    assert(drops == 2); /* clearing empty is idempotent */
+    hook_seen_value = -1;
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_MOUNT);
+    assert(hook_seen_value == -1); /* invoke after clear is a no-op */
+
+    int reentrant_drops = 0;
+    hook_test_env first = { 51, &reentrant_drops, ctx };
+    nx_ui_hook_set_erased(ctx, NX_UI_HOOK_UPDATE,
+                          hook_replace_during_invoke, hook_count_drop,
+                          &first, sizeof first);
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_UPDATE);
+    assert(hook_seen_value == 51);
+    assert(reentrant_drops == 1); /* old drop is deferred to return */
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_UPDATE);
+    assert(hook_seen_value == 52);
+    nx_ui_hook_clear(ctx, NX_UI_HOOK_UPDATE);
+    assert(reentrant_drops == 2);
 }
 
 static void increment(void *env, void *slot) {
@@ -222,7 +299,7 @@ int main(int argc, char **argv) {
     nx_ui_state_read(fslot, &fold, sizeof fold);
     assert(fold == 2.5f);
 
-    /* -- handler + hooks (stored, never invoked in this build) ----------- */
+    /* -- legacy handler + hook thunk (storage only) -------------------- */
     nx_ui_thunk thunk;
     thunk.fn = 0x1234u;
     thunk.env = NULL;
@@ -232,6 +309,7 @@ int main(int argc, char **argv) {
     nx_ui_hook(root, NX_UI_HOOK_MOUNT, thunk);
     nx_ui_hook(root, NX_UI_HOOK_UPDATE, thunk);
     nx_ui_hook(root, NX_UI_HOOK_UNMOUNT, thunk);
+    test_erased_hooks(root);
 
     /* -- element tree: Column(gap: 4) { Text, Button } ------------------- */
     uint64_t text_ctx = nx_ui_context_child(child, 1, nx_ui_key_none());
