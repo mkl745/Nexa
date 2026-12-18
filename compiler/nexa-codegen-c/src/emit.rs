@@ -1708,13 +1708,26 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UiStateReplace => {
-                // Step 1 stub: MIR/lowering landed first; emission arrives in
-                // the follow-up codegen commit (9B.1a step 2).
-                self.err(
-                    E_CODEGEN,
-                    span,
-                    "State::replace emission not implemented yet".to_string(),
+                // Read-then-write using the existing size-checked ABI
+                // (docs/ui/STATE_MODEL.md §3.1–3.2). 9B.1a is Copy-only: the
+                // old value is copied out before the new one is stored, so
+                // the destination owns an independent value copy and no
+                // drop/clone glue is involved (non-Copy: 9B.1c).
+                let st = &args[0].0;
+                let v = &args[1].0;
+                let tc = self.c_ty(dest_ty);
+                let vc = self.c_ty(self.strip_ref_ty(args[1].1).0);
+                let h = self.next_tmp();
+                let _ = writeln!(self.out, "    {{ {tc} _sr{h} = ({tc}){{0}};");
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_state_read({st}, &_sr{h}, sizeof({tc}));"
                 );
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_state_write({st}, &({v}), sizeof({vc}));"
+                );
+                let _ = writeln!(self.out, "      {dst} = _sr{h}; }}");
             }
             RuntimeOp::UiHandlerNew => {
                 let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {
