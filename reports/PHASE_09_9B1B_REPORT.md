@@ -158,3 +158,24 @@ the corresponding commits are completed.
 - A temporary E0920 codegen stub keeps the exhaustive match buildable for this
   MIR-only commit. The full 605-test workspace suite remains green.
 - Commit: this commit (hash recorded in §13 after the final report update).
+
+## 8. Step 4 — Codegen
+
+- Replaced the temporary stub in `compiler/nexa-codegen-c/src/emit.rs` with
+  `ui_with_adapter` and a `RuntimeOp::UiStateWith` emission arm.
+- The generated adapter has the exact `void(void *env, void *slot, void *out)`
+  shape. It casts the slot to `const T *`, passes the captured environment when
+  present, calls the concrete `nx_fn_closure_N`, and writes `R` through `out`.
+  Empty environments pass `NULL`; capturing environments pass the generated
+  closure object's address.
+- The call site allocates an `R` temporary, calls `nx_ui_state_with`, checks
+  its status, and assigns the result to the MIR destination. The adapter is
+  emitted only into the helper section and is synchronously consumed; no
+  escaping thunk is stored (OQ-UI-16 remains open).
+- The Copy guard uses `slot` (payload `T`), not `dest_type` (`R`), and emits
+  the same E0920 family as get/set. A conservative view/reference result
+  check is also present because frozen sema does not enforce the escape rule.
+- Verified a server-profile `--emit c` probe with both capturing and
+  non-capturing closures: the expected typed adapters and calls were emitted.
+  The complete pre-existing workspace suite remains **605/0**.
+- Commit: this commit (hash recorded in §13 after the final report update).
