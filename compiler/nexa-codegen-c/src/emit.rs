@@ -296,11 +296,7 @@ impl<'a> CEmitter<'a> {
     /// Whether an owned State payload structurally contains interior-mutable
     /// `Mutex<T>`. This separate policy predicate preserves the 9B.1d enum gate
     /// unchanged while keeping Mutex outside the State payload boundary.
-    fn state_payload_contains_mutex(
-        &self,
-        ty: MirTyId,
-        visiting: &mut BTreeSet<MirTyId>,
-    ) -> bool {
+    fn state_payload_contains_mutex(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
         if !visiting.insert(ty) {
             return false;
         }
@@ -1746,7 +1742,9 @@ impl<'a> CEmitter<'a> {
         if matches!(
             func,
             Callee::Runtime(RuntimeOp::UiStateSet | RuntimeOp::UiStateReplace)
-        ) && args.get(1).is_some_and(|value| self.is_partial_move_operand(f, value))
+        ) && args
+            .get(1)
+            .is_some_and(|value| self.is_partial_move_operand(f, value))
         {
             self.err(
                 E_CODEGEN,
@@ -2163,10 +2161,7 @@ impl<'a> CEmitter<'a> {
                 } else {
                     format!("nx_ui_state_slot({c}, (uint64_t)({ord}), sizeof({retc}))")
                 };
-                let _ = writeln!(
-                    self.out,
-                    "    {{ uint64_t _ss{h} = {slot_call};"
-                );
+                let _ = writeln!(self.out, "    {{ uint64_t _ss{h} = {slot_call};");
                 let _ = writeln!(
                     self.out,
                     "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_write(_ss{h}, &_sv{h}, sizeof({retc})); }}"

@@ -77,13 +77,45 @@ byte storage. The generated-C contract after Phase 09 9B.1d is:
 
 | Operation | C ABI | Current generated-C payload scope |
 | --- | --- | --- |
-| slot creation | `nx_ui_state_slot(ctx, ordinal, size)` + `nx_ui_state_is_fresh` | one fresh-guarded initializer run per `(instance, ordinal)` |
+| slot creation | `nx_ui_state_slot(ctx, ordinal, size)` or `nx_ui_state_slot_with_drop(ctx, ordinal, size, drop_fn)` + `nx_ui_state_is_fresh` | one fresh-guarded initializer run per `(instance, ordinal)`; drop callback and size are fixed for the slot |
 | `get` | `nx_ui_state_read(state, &out, size)` | `T: Copy` only; non-Copy payloads remain E0920 |
-| `set` | `nx_ui_state_write(state, &value, size)` | `T: Copy` only in this backend; non-Copy displaced-value destruction is not implemented |
-| `replace` | size-checked read into `old`, then `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T` |
+| `set` | Copy: `nx_ui_state_write(state, &value, size)`; drop-bearing non-Copy: `nx_ui_state_write_drop(state, &value, size)` | Copy and tested non-Copy non-enum payloads (`String`, `Vec<I32>`, owned structs); drop old initialized value before storing incoming owner |
+| `replace` | size-checked read into `old`, then raw `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T`; never uses drop-write |
 | `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | Copy and supported non-Copy **non-enum** payloads; synchronous shared borrow |
 | `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | `T: Copy` only; non-Copy mutable lifecycle work remains unimplemented |
 | `get_clone` | no MIR RuntimeOp/C ABI path | unavailable; no bytewise fallback or Copy/non-Copy implementation is claimed |
+
+#### Non-Copy `set` drop ABI and contract
+
+```c
+typedef void (*nx_ui_drop_fn)(void *value);
+uint64_t nx_ui_state_slot_with_drop(uint64_t ctx, uint64_t ordinal,
+                                    size_t size, nx_ui_drop_fn drop_fn);
+void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size);
+```
+
+The generated callback is the monomorphized `nx_drop_<MirTyId>_void` adapter.
+For a `needs_drop(T)` slot, codegen registers that exact callback when creating
+the slot. The runtime validates both callback identity and byte size when the
+same `(ctx, ordinal)` is reacquired. Copy payloads continue using the legacy
+slot/write ABI; `nx_ui_state_slot` and `nx_ui_state_write` remain available and
+raw writes retain their no-drop meaning.
+
+A successful raw initializer/replace write marks a separate `initialized` bit;
+`nx_ui_state_is_fresh` does not determine initialization. `nx_ui_state_write_drop`
+checks the handle, size, registration, and existing with/update access guards
+before calling user cleanup. If initialized, it clears the bit, marks the slot
+as dropping, invokes the callback on the previous slot bytes, then copies the
+incoming owned temporary and marks the slot initialized. A fresh first write
+skips destruction. Drop occurs before the new value is stored; same-slot reads
+or writes from a destructor panic, while access to other slots is not blocked.
+`replace` remains raw because its read result owns the old value.
+
+Non-Copy `set` is enabled for tested `String`, `Vec<I32>`, and owned structs
+containing owned fields. The backend rejects projected partial moves into both
+`set` and `replace` with E0920 to bound the pre-existing Core drop-flag defect.
+This is not slot teardown: the current state arena retains slots for process
+lifetime, so no final slot drop or leak-free lifetime is claimed. Mutex payloads are rejected by a separate recursive State-payload E0920 check at slot emission; the existing Option/Result/enum gate is unchanged. OQ-UI-18 is open.
 
 #### Enabled non-Copy `replace`/`with` contract
 
@@ -103,7 +135,7 @@ payloads require their existing lifecycle analysis; OQ-UI-18 is unchanged. See
 
 #### Mandatory structural non-Copy enum gate
 
-Before emitting `replace` or `with`, codegen recursively walks owned payload
+Before emitting `set`, `replace`, or `with`, codegen recursively walks owned payload
 structure (including structs, tuples, arrays, Vec/Box/Shared/Mutex wrappers,
 ranges, futures, and closure environments). If it finds an enum for which MIR's
 nominal `is_copy` is false, emission stops with **E0920** at the State operation.
@@ -120,9 +152,9 @@ Option/Result functions, locals, arguments, structs, or returns. The separate
 Core enum ownership defect and the older retained-user-enum declaration
 workaround remain in force; this gate is additive and is not a Core fix.
 
-Get/set/update retain their existing Copy guards. `get` remains permanently
+`get` and `update` retain their Copy guards; `get` remains permanently
 Copy-only. `get_clone` has no backend operation to enable or guard. Non-Copy
-`set` and `update` must not be inferred from the replace/with expansion.
+`update` remains outside this milestone.
 
 #### Adapters, reentrancy, and verification boundary
 
