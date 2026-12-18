@@ -16,7 +16,7 @@ use nexa_mir::{
     MirTy, MirTyId, MirTypeArena, MirUnaryOp, Operand, Place, Projection, RuntimeOp, Rvalue,
     StatementKind, TerminatorKind, VerifiedMir, operand_ty, place_ty,
 };
-use nexa_sema::builtins::{DEF_LOCAL_CELL, DEF_LOCAL_SHARED, DEF_REF_CELL, DEF_WEAK};
+use nexa_sema::builtins::{DEF_LOCAL_CELL, DEF_LOCAL_SHARED, DEF_REF_CELL, DEF_UI_STATE, DEF_WEAK};
 use nexa_source::{SourceMap, Span};
 
 const NXR_CORE_H: &str = include_str!("../../../runtime/nxr-core/nxr_core.h");
@@ -61,6 +61,7 @@ pub fn emit_c11(
         return Err(emitter.diagnostics);
     }
     emitter.emit_program();
+    emitter.check_state_handle_types();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
@@ -363,6 +364,21 @@ impl<'a> CEmitter<'a> {
             );
         }
         false
+    }
+
+    /// A State handle can occur in a signature without any slot or operation.
+    /// Check retained State instantiations as a final backstop as well.
+    fn check_state_handle_types(&mut self) {
+        let handles: Vec<_> = self.program.types.adts.iter()
+            .filter(|adt| adt.source_def == Some(DEF_UI_STATE))
+            .filter_map(|adt| adt.type_args.first().copied().map(|payload| (adt.id, payload, adt.span)))
+            .collect();
+        for (id, payload, fallback) in handles {
+            let span = self.program.functions.iter().flat_map(|f| f.locals.iter())
+                .find(|local| matches!(self.types().get(local.ty), MirTy::Adt(aid) if *aid == id))
+                .map_or(fallback, |local| local.span);
+            self.check_state_interior_payload(payload, span);
+        }
     }
 
     /// Reject a non-Copy enum anywhere in an owned State payload before the

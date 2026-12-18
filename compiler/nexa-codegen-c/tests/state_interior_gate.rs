@@ -184,3 +184,13 @@ pub component Bad(take input: HashMap<I32, RefCell<I32>>) {
 "#;
     reject(src);
 }
+
+#[test]
+fn unused_state_handle_signature_is_rejected() {
+    let src = r#"use std::sync::RefCell;
+use ui::State;
+pub fn bad(s: State<RefCell<I32>>) {
+}
+"#;
+    reject(src);
+}
