@@ -59,9 +59,10 @@ INCOMPLETE
 
 - Option chosen: A (reject partial moves).
 - Detection mechanism: inspect the call's MIR operand, then trace temporary local definitions through `Rvalue::Use(Operand::Move(...))` assignments to detect a projected field/index origin. This covers MIR's fresh call-argument temporary that otherwise hides `holder.field` from the final call operand. Applies to both UiStateSet and UiStateReplace.
-- Files changed: `compiler/nexa-codegen-c/src/emit.rs` (guard is included with Step 3 to ensure no unsafe interim code path is committed); focused diagnostics tests and report remain pending.
+- Files changed: `compiler/nexa-codegen-c/src/emit.rs` (guard is included with Step 3 to ensure no unsafe interim code path is committed); `compiler/nexa-codegen-c/tests/state_enum_gate.rs` now tests both diagnostics.
 - Diagnostic message: E0920 — State::set/replace cannot consume a partial move from an aggregate field; move a whole owned value instead (Core drop-flag limitation).
 - Note: `State<String>::replace(holder.name)` was already unsound from 9B.1d (pre-existing limitation, not new).
+- Focused tests: partial field move into both set and replace rejected; whole String local set remains allowed in Step 3 sanitizer fixture. `cargo test -p nexa-codegen-c --test state_enum_gate` passed (22/22).
 - Commit hash: pending.
 
 ## 9. Step 5 — Tests
@@ -81,7 +82,8 @@ Pending.
 - `d2c036a` — `docs(report): record impl-b design resolutions` — initial report containing Part A decisions.
 - `ec56064` — `feat(runtime): per-slot drop callback ABI` — header, C runtime slot metadata/registration, initial codegen registration, report.
 - `5d02d92` — `feat(runtime): add drop-aware state write ABI` — runtime implementation/header, C ABI smoke test, report.
-- Non-Copy set codegen / partial-move guard commit pending.
+- `e50e873` — `feat(codegen-c): support drop-aware non-copy State::set` — C emitter, sanitized runtime tests, E0920 enum-gate regression tests, report.
+- Focused partial-move guard test commit pending.
 
 ## 13. What Was NOT Done
 

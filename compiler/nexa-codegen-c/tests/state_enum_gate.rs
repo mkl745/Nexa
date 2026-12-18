@@ -238,6 +238,39 @@ fn drop_free_non_copy_user_enum_with_is_rejected_by_state_enum_gate() {
     );
 }
 
+fn assert_partial_move_rejected(method: &str, operation: &str) {
+    let source = format!(
+        r#"use ui::State;
+struct Holder {{ name: String, count: I32 }}
+pub component PartialMove() {{
+    state text: String = String::from("old")
+    let holder: Holder = Holder {{ name: String::from("field"), count: 1 }}
+    {operation}
+    view {{ Text(text: "x") }}
+}}
+"#
+    );
+    let diagnostics = emit(&source).expect_err("partial field move into State must be rejected");
+    assert_eq!(diagnostics.as_slice().len(), 1, "{diagnostics:?}");
+    let diagnostic = &diagnostics.as_slice()[0];
+    assert_eq!(diagnostic.code, E_CODEGEN);
+    assert_eq!(diagnostic.stage, Stage::Codegen);
+    assert!(diagnostic.message.contains("partial move"), "{diagnostic:?}");
+    assert!(diagnostic.message.contains("Core drop-flag limitation"), "{diagnostic:?}");
+    assert!(diagnostic.primary_span.is_some(), "{diagnostic:?}");
+    assert!(matches!(method, "set" | "replace"));
+}
+
+#[test]
+fn partial_field_move_into_set_is_rejected() {
+    assert_partial_move_rejected("set", "let result: () = text.set(holder.name)");
+}
+
+#[test]
+fn partial_field_move_into_replace_is_rejected() {
+    assert_partial_move_rejected("replace", "let old: String = text.replace(holder.name)");
+}
+
 #[test]
 fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
     let source = state_source(
