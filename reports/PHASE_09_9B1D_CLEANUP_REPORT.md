@@ -3,13 +3,14 @@
 ## 1. Executive Summary
 
 Step 0 reproduced the Core non-Copy enum double-free on the unmodified
-baseline with a standalone program containing no UI or state operations. Root
-cause analysis, fix, and regression tests are in progress. No state operation,
-Copy guard, or conflicting state test has been touched.
+baseline with a standalone program containing no UI or state operations. Step 1
+traced the failure to match binding/ownership lowering and found additional
+lifecycle failures. Fix selection is in progress. No state operation, Copy
+guard, or conflicting state test has been touched.
 
 ## 2. Session Status
 
-INCOMPLETE — Step 0 reproduction committed; Steps 1–4 pending.
+IN PROGRESS — Steps 0 and 1 are complete; Step 2 fix selection is next.
 
 ## 3. Toolchain
 
@@ -166,7 +167,87 @@ INCOMPLETE — Step 0 reproduction committed; Steps 1–4 pending.
 
 ## 5. Step 1 — Root Cause
 
-Pending detailed ownership-path analysis and fix selection.
+### Owning stage and exact mechanism
+
+The immediate double-free is owned by **MIR match binding/temp-copy lowering**,
+not by the enum discriminant or C drop helper:
+
+1. `LANGUAGE_SPEC.md` §4.3 requires an owned match to consume a non-Copy
+   scrutinee, but a borrowed place to be inspected by borrow, with non-Copy
+   payloads bound as scoped borrows and Copy payloads copied. `MEMORY_MODEL.md`
+   §1 likewise defines default arguments as shared borrows and prohibits an
+   escaping borrow.
+2. `compiler/nexa-mir/src/lower.rs`, `lower_match`, first lowers the scrutinee
+   and then strips every `MirTy::Ref`/`MirTy::MutRef` by appending `Deref`
+   projections. It passes only the stripped place/type to
+   `bind_pattern_vars`; the information needed to select borrowed binding
+   behavior is not passed onward.
+3. `bind_irrefutable_pattern` handles every `HirPatternKind::Binding` by
+   allocating a local of the projected payload type and calling `read_place`.
+   For a non-Copy payload, `read_place` returns `Operand::Move`. The new local
+   therefore has `needs_drop=true`, and arm cleanup emits `drop(_s)`.
+4. In the repro, the payload projection is `(*_2)@v0.0`, where `_2: &E`.
+   MIR consequently contains `_5 = move (*_2)@v0.0` followed by `drop(_5)`.
+   C emits a shallow `nx_string` copy and `nx_drop_7(&_l5)`. The caller still
+   owns the enum and later `nx_drop_9` frees the same allocation. The enum drop
+   helper correctly switches on the tag and drops only variant 0; codegen is
+   faithfully emitting the invalid ownership operation.
+5. `read_place` marks a moved local only when `place.is_local()`. A projected
+   payload move does not mark its root, and the owned scrutinee temporary is
+   allocated with `alloc_temp`, not as a scoped owner. This also explains the
+   owned-match leak probes below: bound fields become owning locals, but the
+   root is forgotten and wildcard/unbound owning fields have no owner.
+
+Frozen sema/HIR also erase the distinction needed for a complete repair.
+`check_match` applies `auto_deref_ty` before `declare_pattern`, so payload
+bindings are typed as owned values. HIR `ExprKind::Match` applies
+`strip_refs(scrut.ty)` and lowers variant payload patterns from the variant's
+owned field types. No frozen file has been edited.
+
+### Lifecycle probes on the unmodified baseline
+
+Each probe was built separately, compiled with `-fsanitize=address,undefined`,
+and run with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`. Sources and full
+logs are under `/tmp/nexa-enum-cleanup/probes/`.
+
+| Probe | Baseline result | Meaning |
+| --- | --- | --- |
+| `create_drop` | run 0 | Plain owned enum creation/drop is clean. |
+| `borrow_observe` | ASan double-free, run 1 | Required minimal observation fails. |
+| `borrow_pass` | ASan double-free, run 1 | Passing the payload to a default-borrow parameter fails. |
+| `borrow_consume` | ASan double-free, run 1 | An invalid `take String` transfer from a borrowed payload is accepted. |
+| `borrow_return_owned` | ASan double-free, run 1 | An invalid owned return from a borrowed payload is accepted. |
+| `borrow_struct` | ASan double-free, run 1 | Invalid owned struct-field storage from a borrowed payload is accepted. |
+| `borrow_bind` / `borrow_bind_inferred` | ASan double-free, run 1 | A scoped borrowed payload bind is mis-lowered as an owned move. |
+| `borrow_return_borrow_valid` | build error E0914 | Returning a borrow derived from the single enum parameter is rejected as a local return. |
+| `owned_observe` | run 0 | Simple owned single-payload observation is clean. |
+| `owned_consume` | run 0 | Simple owned payload consumption is clean. |
+| `owned_return` | run 0 | Simple owned payload return is clean. |
+| `owned_bind` | run 0 | Simple owned match-result binding is clean. |
+| `owned_struct` | run 0 | Simple owned struct-field storage is clean. |
+| `owned_wildcard` | LeakSanitizer, run 1 | Matching `E::A(_)` leaks the String payload. |
+| `owned_partial` | LeakSanitizer, run 1 | Matching `E::A(a, _)` leaks the unbound second String. |
+
+These are separate cases; no general enum-safety claim is inferred from the
+passing owned cases.
+
+### Frozen-type ambiguity relevant to fix selection
+
+The inferred borrowed bind and an explicitly owned bind were compared at HIR:
+
+```nexa
+let t = s                 // should infer the scoped borrow type
+let t: String = s         // should reject moving out of the borrow
+```
+
+After removing source spans, their emitted HIR is identical: both contain
+`let _2: String = _1`. `HirStmtKind::Let` stores only `pattern`, `ty`, and
+`init`; it does not retain whether the annotation was explicit. Their HIR types
+and statement structure therefore provide no semantic distinction. MIR cannot
+use that type information both to accept the valid inferred borrow and to reject
+the invalid explicit owned move; inferring the distinction from source-span
+lengths would be guesswork. This is direct evidence that the complete bind/move
+repair needs frozen type information, not just a C emission change.
 
 ## 6. Step 2 — Fix
 
@@ -182,7 +263,9 @@ None.
 
 ## 9. Commits Created
 
-- Step 0 reproduction report: this commit (hash recorded in the final report).
+- Step 0 reproduction report: `409767f`
+  (`docs(report): record enum double-free reproduction`).
+- Step 1 root-cause report: this commit (hash recorded in the final report).
 
 ## 10. What Was NOT Done
 
