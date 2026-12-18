@@ -1687,6 +1687,20 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
             }
             RuntimeOp::UiStateGet => {
+                // `get` returns the payload by value.  A bytewise read is
+                // sound only for Copy payloads; frozen sema does not encode
+                // that bound, so enforce it here before emitting the read.
+                if !self.types().is_copy(dest_ty) {
+                    let payload = self.types().format(dest_ty);
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        format!(
+                            "State<T>::get requires a Copy payload; T = {payload} is not Copy"
+                        ),
+                    );
+                    return;
+                }
                 let st = &args[0].0;
                 let tc = self.c_ty(dest_ty);
                 let h = self.next_tmp();
@@ -1698,9 +1712,26 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "      {dst} = _sv{h}; }}");
             }
             RuntimeOp::UiStateSet => {
+                // `set` writes the payload through the same bytewise ABI as
+                // `get`; reject non-Copy payloads before that write can alias
+                // ownership.  The destination is `()`, so the payload type
+                // comes from the value argument (as in the existing write
+                // emission below).
+                let payload_ty = self.strip_ref_ty(args[1].1).0;
+                if !self.types().is_copy(payload_ty) {
+                    let payload = self.types().format(payload_ty);
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        format!(
+                            "State<T>::set requires a Copy payload; T = {payload} is not Copy"
+                        ),
+                    );
+                    return;
+                }
                 let st = &args[0].0;
                 let v = &args[1].0;
-                let vc = self.c_ty(self.strip_ref_ty(args[1].1).0);
+                let vc = self.c_ty(payload_ty);
                 let _ = writeln!(
                     self.out,
                     "    nx_ui_state_write({st}, &({v}), sizeof({vc}));"
