@@ -600,3 +600,50 @@ fn async_example_rejected_with_e0801() {
     assert!(!obj.exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// X-27 codegen backstop: emission of a program that references `ui` types
+/// fails with E0801 when the codegen runtime profile does not provide `ui`
+/// (the default `core`), naming the module and the profile. Non-UI programs
+/// under the same default are covered by every other test in this file.
+#[test]
+fn ui_component_in_core_profile_rejected_with_e0801() {
+    let dir = tmp_dir("uigate");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "pub component Greet(label: borrow str) {\n\
+         \x20   view { Text(text: label) }\n\
+         }\n\
+         \n\
+         fn main() -> () {}\n",
+    )
+    .unwrap();
+    let obj = dir.join("out.o");
+    let err = build_file(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .expect_err("UI in core profile must fail with E0801");
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_PROFILE),
+        "expected {E_UNSUPPORTED_PROFILE}, got {:?}",
+        err
+    );
+    assert!(
+        err.as_slice().iter().any(|d| d
+            .message
+            .contains("module `ui` is not available in profile `core`")),
+        "expected the X-27 module/profile message, got {:?}",
+        err
+    );
+    assert!(!obj.exists());
+    let _ = fs::remove_dir_all(&dir);
+}

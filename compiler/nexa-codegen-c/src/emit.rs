@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use nexa_codegen::{ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode};
+use nexa_codegen::{
+    ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode,
+    module_unavailable_message,
+};
 use nexa_diag::{Diagnostic, Diagnostics, Stage};
 use nexa_mir::{
     AdtId, AdtKind, AdtRole, AggregateKind, AssertMessage, BlockId, Callee, CastKind, ClosureId,
@@ -89,6 +92,26 @@ impl<'a> CEmitter<'a> {
     }
 
     fn check_supported(&mut self) {
+        // X-27 (docs/ui/UI_LANGUAGE.md §1.5 / §11.2): emission in a profile
+        // that does not provide `ui` reports E0801 at the first function that
+        // references the module. This is the codegen-level backstop for
+        // callers that do not go through the package build pipeline (which
+        // gates on HIR before MIR). When it fires, no other emission check
+        // runs so the diagnostic names the profile and the module only.
+        if !self.options.runtime_profile.provides_ui()
+            && let Some(f) = self
+                .program
+                .functions
+                .iter()
+                .find(|f| self.fn_references_ui(f))
+        {
+            self.err(
+                E_UNSUPPORTED_PROFILE,
+                f.span,
+                module_unavailable_message("ui", self.options.runtime_profile),
+            );
+            return;
+        }
         for f in &self.program.functions {
             if f.is_async {
                 self.err(
@@ -135,6 +158,63 @@ impl<'a> CEmitter<'a> {
                 Span::default(),
                 "cannot build executable artifact: no `main` entry function found",
             );
+        }
+    }
+
+    /// Whether a MIR function references a `ui`-module type or builtin.
+    ///
+    /// A reference is any local/parameter/return type that resolves to one of
+    /// the opaque `ui` ADTs (`Node`, `State`, `Handler`, `Key`, `Context`), or
+    /// an unsupported-profile placeholder whose symbol is a `ui::…` path
+    /// (produced by MIR lowering for UI builtins that have no runtime op yet).
+    fn fn_references_ui(&self, f: &MirFn) -> bool {
+        let mut seen = BTreeSet::new();
+        f.locals
+            .iter()
+            .any(|l| self.ty_references_ui(l.ty, &mut seen))
+            || f.blocks.iter().any(|bb| {
+                bb.terminator.as_ref().is_some_and(|t| {
+                    matches!(
+                        &t.kind,
+                        TerminatorKind::Call {
+                            func: Callee::Runtime(RuntimeOp::UnsupportedProfile { symbol, .. }),
+                            ..
+                        } if symbol.starts_with("ui::")
+                    )
+                })
+            })
+    }
+
+    fn ty_references_ui(&self, tid: MirTyId, seen: &mut BTreeSet<MirTyId>) -> bool {
+        if !seen.insert(tid) {
+            return false;
+        }
+        match self.types().get(tid).clone() {
+            MirTy::Ref(inner) | MirTy::MutRef(inner) | MirTy::Array(inner, _) => {
+                self.ty_references_ui(inner, seen)
+            }
+            MirTy::Slice(inner) | MirTy::UnsizedSlice(inner) | MirTy::Future(inner) => {
+                self.ty_references_ui(inner, seen)
+            }
+            MirTy::Vec(inner) => self.ty_references_ui(inner, seen),
+            MirTy::Tuple(items) => items.iter().any(|&i| self.ty_references_ui(i, seen)),
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid);
+                if adt.role == AdtRole::Opaque
+                    && matches!(
+                        adt.display_name.as_str(),
+                        "Node" | "State" | "Handler" | "Key" | "Context"
+                    )
+                {
+                    return true;
+                }
+                adt.fields.iter().any(|f| self.ty_references_ui(f.ty, seen))
+                    || adt
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|&t| self.ty_references_ui(t, seen)))
+            }
+            _ => false,
         }
     }
 

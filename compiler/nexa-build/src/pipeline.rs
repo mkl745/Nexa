@@ -9,11 +9,12 @@ use std::path::PathBuf;
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    ArtifactKind, ArtifactMetadata, BuildProfile, CodegenBackend, CodegenOptions, OverflowMode,
-    Sanitizer, TargetSpec,
+    ArtifactKind, ArtifactMetadata, BuildProfile, CodegenBackend, CodegenOptions,
+    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec,
+    module_unavailable_message,
 };
 use nexa_codegen_c::C11Backend;
-use nexa_diag::Diagnostics;
+use nexa_diag::{Diagnostic, Diagnostics, Stage};
 use nexa_hir::{lower_to_hir, verify_hir};
 use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
 use nexa_sema::cfg::CfgEnv;
@@ -401,6 +402,27 @@ pub fn compile_target(
         _ => unreachable!("handled above"),
     };
 
+    // X-27 (docs/ui/UI_LANGUAGE.md §1.5 / §11.2): components in a package
+    // whose manifest profile does not provide `ui` check and lower normally,
+    // but emission of the package reports E0801 at the first component that
+    // would be linked. Textual `--emit hir` / `--emit mir` dumps are
+    // tooling/debug views and stay available everywhere, so the gate runs
+    // only for artifact and C emission.
+    let manifest_profile = graph.root_package().manifest.runtime;
+    let runtime_profile = RuntimeProfile::parse(manifest_profile.as_str()).unwrap_or_default();
+    if !runtime_profile.provides_ui()
+        && let Some(span) = crate::ui_gate::first_ui_reference(&hir)
+    {
+        let mut diags = Diagnostics::new();
+        diags.push(Diagnostic::error(
+            E_UNSUPPORTED_PROFILE,
+            Stage::Codegen,
+            span,
+            module_unavailable_message("ui", runtime_profile),
+        ));
+        return Err(CompileFailure::diag(diags, sources));
+    }
+
     // `#[link(...)]` on `extern "C"` blocks is link metadata, not a hint: the
     // driver collects it here so declared libraries are always on the link line.
     let programs: Vec<nexa_ast::Program> =
@@ -445,6 +467,7 @@ pub fn compile_target(
     cg_opts.reproducible = settings.reproducible;
     cg_opts.source_date_epoch = settings.source_date_epoch;
     cg_opts.opt_stats = opt_stats;
+    cg_opts.runtime_profile = runtime_profile;
 
     if settings.emit == EmitRequest::C {
         match nexa_codegen_c::emit_c11(&verified, &sources, &cg_opts) {

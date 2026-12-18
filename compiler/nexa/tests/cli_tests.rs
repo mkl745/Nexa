@@ -208,3 +208,104 @@ fn cli_package_new_check_build_run_test_and_lockfile() {
     assert!(project.join("nexa.lock").is_file());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// X-27 (docs/ui/UI_LANGUAGE.md §11.2): a `core`-profile package containing a
+/// component must pass `nexa check` (no UI gate at analysis time, §1.5) and
+/// fail emission with E0801 naming the module and the profile. Textual
+/// `--emit hir` dumps stay available everywhere (tooling carve-out).
+#[test]
+fn x27_ui_component_in_core_profile_rejected_with_e0801() {
+    let dir = tmp_dir("x27");
+    let pkg = dir.join("pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("nexa.toml"),
+        "[package]\nname = \"x27pkg\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\
+         surface = \"compact\"\n\n[targets]\n\
+         bin = [{ name = \"x27pkg\", path = \"src/main.nx\" }]\n\n[runtime]\nprofile = \"core\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.nx"),
+        "use std::console::{print, IoError};\n\
+         \n\
+         pub component Greet(label: borrow str) {\n\
+         \x20   view {\n\
+         \x20       Text(text: label)\n\
+         \x20   }\n\
+         }\n\
+         \n\
+         fn main() -> Result<(), IoError> {\n\
+         \x20   print(\"hi\")?\n\
+         \x20   Ok(())\n\
+         }\n",
+    )
+    .unwrap();
+
+    // 1. Check passes: components are analyzed in every profile (§1.5).
+    let check = Command::new(nexa_bin())
+        .arg("check")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "check must pass in core profile: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // 2. Textual HIR emission stays available (debug/tooling view).
+    let hir = Command::new(nexa_bin())
+        .args(["build", "--emit", "hir"])
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        hir.status.success(),
+        "--emit hir must stay available: {}",
+        String::from_utf8_lossy(&hir.stderr)
+    );
+
+    // 3. Emission fails with E0801 naming module and profile.
+    let build = Command::new(nexa_bin())
+        .arg("build")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        !build.status.success(),
+        "core-profile UI build must fail with E0801"
+    );
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(stderr.contains("E0801"), "stderr={stderr}");
+    assert!(
+        stderr.contains("module `ui` is not available in profile `core`"),
+        "stderr={stderr}"
+    );
+
+    // 4. Positive control: the same package without the component builds
+    //    cleanly under `core` (the gate must not fire on non-UI code).
+    fs::write(
+        pkg.join("src/main.nx"),
+        "use std::console::{print, IoError};\n\
+         \n\
+         fn main() -> Result<(), IoError> {\n\
+         \x20   print(\"hi\")?\n\
+         \x20   Ok(())\n\
+         }\n",
+    )
+    .unwrap();
+    let plain = Command::new(nexa_bin())
+        .arg("build")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        plain.status.success(),
+        "non-UI core build must succeed: {}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+

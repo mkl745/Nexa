@@ -20,6 +20,7 @@ pub mod sdk;
 pub mod system;
 pub mod templates;
 pub mod toml;
+pub mod ui_gate;
 pub mod units;
 
 #[cfg(test)]

@@ -3607,6 +3607,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let _ = expected;
         match kind {
             HirCallKind::Function { symbol, substs } => {
+                // Builtin UI elements (`ui::Text`, `ui::Fragment`, …) are
+                // semantic component symbols with no HIR function body; their
+                // canonical path is published in `builtin_fns` (see HIR
+                // lowering). Route them through the builtin path instead of
+                // monomorphizing a function that does not exist (X-27: until
+                // the UI runtime ops land they lower to the unsupported-profile
+                // placeholder, which emission gates on).
+                if let Some(path) = self.mono.hir.builtin_fns.get(symbol).cloned() {
+                    return self.lower_builtin_fn(&path, args, expr.ty, span);
+                }
                 let mut map = BTreeMap::new();
                 for &(p, t) in substs {
                     map.insert(p, self.mono_ty(t, span));
