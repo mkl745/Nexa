@@ -2403,11 +2403,16 @@ impl<'a> CEmitter<'a> {
                     return;
                 }
                 // Keep the existing recursive State payload boundaries. In
-                // particular, Option/Result/user enums and Mutex never reach
-                // the clone_fn call, even though sema has no Clone bound.
-                if !self.check_state_enum_payload("get_clone", slot, span)
-                    || !self.check_state_mutex_payload(slot, span)
-                {
+                // particular, Option/Result/user enums never reach the
+                // clone_fn call, even though sema has no Clone bound.
+                if !self.check_state_enum_payload("get_clone", slot, span) {
+                    return;
+                }
+                // Mutex policy is enforced by UiStateSlot, as it is for the
+                // other State operations. Stop here without issuing a second
+                // diagnostic for the same rejected payload; the slot invariant
+                // guarantees that this gate has already run for source MIR.
+                if self.state_payload_contains_mutex(slot, &mut BTreeSet::new()) {
                     return;
                 }
                 let needs_glue = self.clone_needs_glue(slot, &mut BTreeSet::new());
