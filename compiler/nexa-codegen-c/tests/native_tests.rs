@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nexa_ast::Surface;
 use nexa_codegen::{
     ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
-    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec, discover_toolchain,
+    E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec,
+    discover_toolchain,
     sha256,
 };
 use nexa_codegen_c::C11Backend;
@@ -1098,6 +1099,55 @@ int main(void) {{
          \x20 Text(text: \"f32-ok\", role: <none>)\n\
          \x20 Text(text: \"child\", role: <none>)\n",
         "replace must return the old value and store the new one for I32 (chained), Bool and F32"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Frozen sema registers `State::replace` with no `T: Copy` bound
+/// (docs/ui/STATE_MODEL.md §3.1 specifies no bound in the full version), so
+/// the Copy-only scope of 9B.1a is enforced at emission: a non-Copy payload
+/// must be rejected rather than lowered to a bytewise swap that would alias
+/// ownership. Non-Copy support is 9B.1c.
+#[test]
+fn state_replace_non_copy_payload_rejected_at_codegen() {
+    let dir = tmp_dir("statrepl_noncopy");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use std::collections::Vec;\n\
+         use ui::State;\n\
+         \n\
+         pub component Bad(take children: Vec<ui::Node>) {\n\
+         \x20   state title: String = String::from(\"a\")\n\
+         \x20   let old: String = title.replace(String::from(\"b\"))\n\
+         \n\
+         \x20   view {\n\
+         \x20       Column(gap: 4.0) {\n\
+         \x20           Text(text: \"x\")\n\
+         \x20       }\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    let obj = dir.join("bad.o");
+    let err = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect_err("non-Copy State::replace must be rejected in 9B.1a");
+    assert!(
+        err.as_slice().iter().any(|d| d.code == E_CODEGEN
+            && d.message
+                .contains("State::replace is only supported for Copy payloads")),
+        "expected the Copy-only replace guard, got {:?}",
+        err
     );
     let _ = fs::remove_dir_all(&dir);
 }

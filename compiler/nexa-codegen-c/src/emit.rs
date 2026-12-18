@@ -1713,6 +1713,21 @@ impl<'a> CEmitter<'a> {
                 // old value is copied out before the new one is stored, so
                 // the destination owns an independent value copy and no
                 // drop/clone glue is involved (non-Copy: 9B.1c).
+                //
+                // Frozen sema registers `replace` without a `T: Copy` bound
+                // (docs/ui/STATE_MODEL.md §3.1 leaves the full-version bound
+                // unconstrained), so refuse a non-Copy payload here instead
+                // of emitting a bytewise swap that would alias ownership.
+                if !self.types().is_copy(dest_ty) {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "State::replace is only supported for Copy payloads \
+                         (non-Copy payloads are deferred to 9B.1c)"
+                            .to_string(),
+                    );
+                    return;
+                }
                 let st = &args[0].0;
                 let v = &args[1].0;
                 let tc = self.c_ty(dest_ty);

@@ -90,10 +90,14 @@ store and the expression result is an independent value copy
 runtime panic.
 
 **Scope: `T: Copy` only.** Both `get` and `replace` are implemented for
-`Copy` payloads, where a `memcpy`-based swap is sound. Non-`Copy` payloads
-(`replace`, `get_clone`, `set` with drop glue) need typed ownership, drop and
-clone glue in the ABI and are **not** implemented; `update`/`with` need typed
-synchronous closure adapters and are also not implemented (9B.1b/9B.1c).
+`Copy` payloads, where a `memcpy`-based swap is sound. Frozen sema registers
+`replace` without a `T: Copy` bound (STATE_MODEL §3.1 leaves the full-version
+bound unconstrained), so codegen enforces the scope: a non-`Copy` payload is
+rejected with `E0920` rather than emitted as a bytewise swap that would alias
+ownership. Non-`Copy` payloads (`replace`, `get_clone`, `set` with drop glue)
+need typed ownership, drop and clone glue in the ABI and are **not**
+implemented; `update`/`with` need typed synchronous closure adapters and are
+also not implemented (9B.1b/9B.1c).
 
 ## Rust runtime core
 
