@@ -1,5 +1,37 @@
 # Known Limitations
 
+## State non-Copy replace/with (Phase 09 9B.1d)
+
+The generated-C backend now supports replace/with for the tested non-enum
+non-Copy shapes `String`, `Vec<I32>`, and owned structs containing fields such
+as `String` and `I32`. `replace` transfers the old payload to its result;
+`with` lends a synchronous shared borrow. This does **not** enable non-Copy
+get/set/update or get_clone: get/set/update retain their Copy guards, and
+get_clone has no MIR/C codegen operation.
+
+Current boundaries:
+
+- **Not a universal ownership proof.** Other ownership-bearing types, custom
+  Drop, Box/Shared, and interior mutability are not certified by the String/Vec/
+  struct tests. OQ-UI-18 remains open.
+- **Arena lifetime and drops.** UI state storage remains process-lifetime byte
+  storage without type-directed slot destruction. Sanitizer tests disable leak
+  checking for that reason; they must not be described as leak-free. Non-Copy
+  `set` still needs displaced-value drop semantics and remains rejected.
+- **Enums remain gated.** A recursive State-operation gate rejects nominally
+  non-Copy Option/Result/user enums and owned nested occurrences with E0920
+  before replace/with emission. Copy enums remain eligible. The separate Core
+  enum ownership bug is not fixed, and ordinary non-state non-Copy enum paths
+  retain their existing limitations.
+- **Rust mirror unchanged.** `runtime/nexa-ui/src/lib.rs` has separate bounds
+  and does not gain non-Copy replace/with from this C-backend change.
+- **Hooks are not dispatched.** The component test executes its body and emits
+  `nx_ui_hook` registration, but `nx_ui_hook` currently stores thunks without
+  invoking them. OQ-UI-16 and escaping-handler dispatch remain unresolved.
+
+See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
+`reports/PHASE_09_9B1D_REPORT.md` for test evidence and the 9B.1e handoff.
+
 ## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
 
 **Status: temporary and partially scoped; this is not a Core enum fix.**
@@ -39,16 +71,17 @@ payloads, opaque payloads, and unsupported non-Copy types fail closed.
 - **Builtin and opaque ADTs — confirmed gap for Option/Result:** the
   declaration gate applies to `AdtRole::User` enums. Builtin
   `Option`/`Result`/`IoError`/`TryFromError` and opaque ADTs do not have a user
-  source declaration span in MIR and keep their existing paths. The follow-up
-  ASan probe in `reports/PHASE_09_9B1D_OPTION_RESULT_PROBE.md` confirms that
-  `Option<String>` and `Result<String, I32>` double-free in borrowed
-  observation/consumption, owned return, and struct storage, and leak in owned
-  wildcard matches. This exclusion is therefore a **known soundness gap**, not
-  a safe exemption; other builtin/opaque cases remain unprobed. The existing
-  `State<T>` Copy guards and E0920 diagnostics are unchanged. Attempts to run
-  `State<Option<String>>::replace` and `State<Result<String, I32>>::replace`
-  stop at that guard before C emission, so no state-path ASan result is
-  claimed. Do not add these types to the passing 9B.1d runtime test list.
+  source declaration span in MIR and keep their existing ordinary paths. The
+  follow-up ASan probe in `reports/PHASE_09_9B1D_OPTION_RESULT_PROBE.md`
+  confirms that `Option<String>` and `Result<String, I32>` double-free in
+  borrowed observation/consumption, owned return, and struct storage, and leak
+  in owned wildcard matches. This exclusion is therefore a **known soundness
+  gap**, not a safe exemption; other builtin/opaque cases remain unprobed.
+  The additive 9B.1d State gate now rejects non-Copy builtin and structurally
+  nested enums specifically before `replace`/`with` C emission; get/set/update
+  retain their older Copy guards. This closes the State replace/with gap but
+  does not repair ordinary non-state paths. Rejected enum State cases have no
+  runtime ASan claim and must not be added to the passing runtime matrix.
 - **Not a general enum-safety proof:** the check is a temporary rejection
   boundary for the retained user-enum cases above. It does not repair match
   binding, ownership transfer, drop lowering, or any frontend stage.
@@ -58,12 +91,12 @@ payloads, opaque payloads, and unsupported non-Copy types fail closed.
 Remove `CEmitter::check_enum_payloads`, its helper, and its call from
 `emit_c11` **only when the separately tracked Core sema/HIR/MIR enum ownership
 fix lands** and the enum lifecycle regression tests from
-`reports/PHASE_09_9B1D_CLEANUP_REPORT.md` pass without the gate. At that point
-re-enable the supported non-Copy enum cases and remove this limitation. Do not
-remove the gate merely to start 9B.1d: `State<String>` `replace`/`with` and the
-other deferred state operations remain in their current E0920-land until their
-own separately approved work.
+`reports/PHASE_09_9B1D_CLEANUP_REPORT.md` pass without the gate. The additive
+State structural enum gate has the same removal condition; enabling non-enum
+non-Copy replace/with is not a reason to remove either guard. At that point
+re-enable the supported non-Copy enum cases and remove these limitations.
 
-See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for implementation and test
-evidence, and `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced
-Core defect and required proper fix.
+See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for the original declaration
+guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
+and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
+supported non-enum replace/with boundary.

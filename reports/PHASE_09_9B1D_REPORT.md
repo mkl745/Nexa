@@ -2,13 +2,13 @@
 
 ## 1. Executive Summary
 
-**IN PROGRESS: Steps 0–3 are implemented and the workspace is green; Step 4 is
+**IN PROGRESS: Steps 0–4 are implemented and the workspace is green; Step 5 is
 next.** Step 0 added the mandatory recursive State enum gate. Step 1 enabled
 non-enum non-Copy replace/with while preserving get/set/update guards. Step 2
 converted the three conflicting old rejection tests into successful component
-executions. Step 3 added sanitized String/Vec/struct runtime coverage, captures,
-Copy regressions, expanded enum/guard controls, V-01 verification, and a
-component/hook-registration case.
+executions. Step 3 added sanitized runtime/regression coverage. Step 4 documented
+the current contract and limitations in the runtime API, State Model status, and
+Known Limitations.
 
 The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 was
 **638/0/0 across 59**. Step 1's intentional intermediate run was **637/3/0**,
@@ -18,10 +18,10 @@ Step 3 is **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
 
 ## 2. Session Status
 
-- Current step: **Step 3 complete; full workspace green**.
-- Next step: **Step 4**, documenting the enabled non-Copy replace/with contract,
-  structural enum gate, retained guards, and limitations.
-- Step 5: **not started**.
+- Current step: **Step 4 complete; full workspace green**.
+- Next step: **Step 5**, finalizing the 13-section report with honest limitations
+  and the 9B.1e handoff, then stopping.
+- 9B.1e: **not started**.
 - 9B.1e and all later milestones: **not started**.
 - No parser, sema, HIR-lowering, MIR, runtime, or other frozen-stage change was
   needed or made.
@@ -51,6 +51,11 @@ Step 3 is **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
   `/tmp/nexa-9b1d-step3-build.log`.
 - Step 3 tests: `cargo test --offline --workspace --lib --tests` — **652/0/0**,
   60 result lines; log `/tmp/nexa-9b1d-step3-tests.log`.
+- Step 4 build: `cargo build --offline -p nexa` — passed after the header-comment
+  update; log `/tmp/nexa-9b1d-step4-build.log`.
+- Step 4 tests: `cargo test --offline --workspace --lib --tests` — **652/0/0**,
+  60 result lines; log `/tmp/nexa-9b1d-step4-tests.log`. Documentation
+  cross-reference target checks also passed.
 
 ## 4. Step 0 — Mandatory Option/Result Gate
 
@@ -235,30 +240,52 @@ enum ownership defect is out of scope.
 
 ## 8. Step 4 — Documentation
 
-**PENDING.** `docs/runtime/RUNTIME_API.md` and
-`docs/release/KNOWN_LIMITATIONS.md` have not been changed for the final
-non-Copy contract.
+Updated the API/limitation documents and stale comments without changing the
+abstract State contract or runtime behavior:
+
+- `docs/runtime/RUNTIME_API.md`: operation-by-operation C payload scope;
+  old-ownership transfer for replace; synchronous const-borrow with; the
+  recursive non-Copy enum gate and examples; retained get/set/update guards;
+  unavailable get_clone; reentrancy; sanitizer/leak scope; Rust-mirror and hook
+  boundaries; and a link to Known Limitations.
+- `docs/release/KNOWN_LIMITATIONS.md`: new current 9B.1d section cross-linking
+  the Runtime API and report. It records the tested-shape limit, process-lifetime
+  arenas/no slot destructor, Core enum defect, unchanged Rust mirror, and missing
+  hook dispatch. Outdated statements that String replace/with remain Copy-only
+  were removed. The older user-enum workaround and its removal condition remain,
+  now explicitly alongside the additive State gate.
+- `docs/ui/STATE_MODEL.md`: the old Copy-only status is marked historical and a
+  9B.1d implementation update records the enabled shapes and remaining deviations.
+- `runtime/nexa-ui/nxr_ui.h` and `runtime/nexa-ui/tests/test_nxr_ui.c`: stale
+  Copy-only comments now describe the 9B.1d scope. These are comment-only edits;
+  signatures, ABI, runtime instructions, and test logic are unchanged.
+
+Documentation cross-reference checks passed. The full workspace remains
+**652/0/0 across 60 binaries** (`/tmp/nexa-9b1d-step4-tests.log`).
 
 ## 9. Spec Corrections Made
 
-None. No normative specification or frozen compiler stage was edited. The new
-check is implemented entirely in C codegen as required.
+No abstract signature, ownership rule, or reentrancy rule was changed. Only
+implementation-status/limitation text and comments were updated to match the
+tested backend. No parser, sema, HIR, MIR, runtime executable code/ABI, or other
+frozen-stage source was edited; the runtime header/test edits are comments only.
 
 ## 10. Commits Created
 
 - Step 0: `95c6112` — `fix(codegen): gate non-Copy enum payloads from state ops`.
 - Step 1: `a8e7c5a` — `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
 - Step 2: `203c6ff` — `test(codegen): update 9B.1a-fix tests for non-Copy replace/with`.
-- Step 3, this commit: `test(codegen): non-Copy replace/with tests (String, Vec, Struct)`.
+- Step 3: `f6e38f0` — `test(codegen): non-Copy replace/with tests (String, Vec, Struct)`.
+- Step 4, this commit: `docs(runtime): non-Copy replace/with contract and enum gate`.
 - Starting HEAD for this session: `532eb16` (`docs(report): Option/Result
   non-Copy soundness probe`).
-- No Step 4–5 commit exists yet.
+- No Step 5 commit exists yet.
 
 ## 11. What Was NOT Done
 
 - Get/set/update Copy guards were not removed or weakened; get_clone remains
   unimplemented rather than silently enabled.
-- No test was deleted or ignored. Documentation and the final report remain.
+- No test was deleted or ignored. Only the final Step 5 report remains.
 - No non-Copy set/get/update/get_clone support was added.
 - No Core enum fix, drop suppression, OQ-UI-16/OQ-UI-18 work, handler/hook
   dispatch work, or 9B.1e/9B.1f/9B.1g/9B.2/9B.3 work was started.
@@ -274,9 +301,7 @@ updated after the requested 9B.1d steps are complete.
 
 ## 13. Next Session Handoff (9B.1e)
 
-9B.1e has not been started. The immediate continuation is **9B.1d Step 4**, not
-9B.1e: update `docs/runtime/RUNTIME_API.md` or the equivalent State contract and
-cross-reference `docs/release/KNOWN_LIMITATIONS.md`, including the enum gate,
-retained Copy-only operations, sanitizer/leak scope, and hook-dispatch boundary.
-Then make the separate Step 4 documentation commit. Do not begin 9B.1e until
-the final 9B.1d report explicitly hands off.
+9B.1e has not been started. The immediate continuation is **9B.1d Step 5**, not
+9B.1e: finalize the 13-section report with the complete commit/test evidence,
+honest limitations, and explicit 9B.1e handoff; commit that report and stop.
+Do not begin 9B.1e in this session.

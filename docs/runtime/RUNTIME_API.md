@@ -73,60 +73,96 @@ Verified on 2026-12-17: the command above compiles clean with
 ### UI state ABI (`runtime/nexa-ui/nxr_ui.h`)
 
 The `nxr-ui` C runtime stores each `ui::State<T>` slot as opaque, size-checked
-byte storage. The compiler emits these operations against it
-(docs/ui/STATE_MODEL.md §2–§3):
+byte storage. The generated-C contract after Phase 09 9B.1d is:
 
-| Operation | C ABI | Notes |
+| Operation | C ABI | Current generated-C payload scope |
 | --- | --- | --- |
 | slot creation | `nx_ui_state_slot(ctx, ordinal, size)` + `nx_ui_state_is_fresh` | one fresh-guarded initializer run per `(instance, ordinal)` |
-| `get` | `nx_ui_state_read(state, &out, size)` | value copy; `T: Copy` required by the model |
-| `set` | `nx_ui_state_write(state, &value, size)` | move-in; `()` result |
-| `replace` | read-then-write: `nx_ui_state_read(state, &old, size)` then `nx_ui_state_write(state, &new, size)` | returns the previous value (`old`), stores `new` |
-| `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | synchronous typed closure adapter; returns the closure's `R` |
-| `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | exclusive in-place access; unit result |
+| `get` | `nx_ui_state_read(state, &out, size)` | `T: Copy` only; non-Copy payloads remain E0920 |
+| `set` | `nx_ui_state_write(state, &value, size)` | `T: Copy` only in this backend; non-Copy displaced-value destruction is not implemented |
+| `replace` | size-checked read into `old`, then `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T` |
+| `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | Copy and supported non-Copy **non-enum** payloads; synchronous shared borrow |
+| `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | `T: Copy` only; non-Copy mutable lifecycle work remains unimplemented |
+| `get_clone` | no MIR RuntimeOp/C ABI path | unavailable; no bytewise fallback or Copy/non-Copy implementation is claimed |
+
+#### Enabled non-Copy `replace`/`with` contract
+
+The tested non-Copy shapes are `String`, `Vec<I32>`, and owned structs such as a
+struct containing `String` and `I32`. For `replace`, codegen reads the old
+payload into a distinct temporary, overwrites that temporary completely through
+the size-checked read, writes the new payload, and assigns the old temporary to
+the expression destination. This transfers the old ownership; it does not clone
+the payload or add drop/clone glue. For `with`, a typed adapter receives `const
+T *` and runs inline, so the payload itself is not memcpy'd. The closure result
+must be owned and must not contain a view/borrow into the slot.
+
+This is a tested contract for those shapes, not a universal proof for every
+non-enum type. Custom ownership, `Box`/`Shared`, interior mutability, and other
+payloads require their existing lifecycle analysis; OQ-UI-18 is unchanged. See
+[Known Limitations](../release/KNOWN_LIMITATIONS.md).
+
+#### Mandatory structural non-Copy enum gate
+
+Before emitting `replace` or `with`, codegen recursively walks owned payload
+structure (including structs, tuples, arrays, Vec/Box/Shared/Mutex wrappers,
+ranges, futures, and closure environments). If it finds an enum for which MIR's
+nominal `is_copy` is false, emission stops with **E0920** at the State operation.
+This rejects, among others:
+
+- `State<Option<String>>` and `State<Result<String, I32>>`;
+- `State<Vec<Option<String>>>`;
+- structs containing `Option<String>`; and
+- nominally non-Copy user enums, including drop-free scalar-payload enums.
+
+Copy enums such as `Option<I32>` and derived-Copy user enums remain eligible.
+The gate is State-operation-specific: it does not reject ordinary non-state
+Option/Result functions, locals, arguments, structs, or returns. The separate
+Core enum ownership defect and the older retained-user-enum declaration
+workaround remain in force; this gate is additive and is not a Core fix.
+
+Get/set/update retain their existing Copy guards. `get` remains permanently
+Copy-only. `get_clone` has no backend operation to enable or guard. Non-Copy
+`set` and `update` must not be inferred from the replace/with expansion.
+
+#### Adapters, reentrancy, and verification boundary
 
 ```c
+typedef void (*nx_ui_with_adapter)(void *env, void *slot, void *out);
 typedef void (*nx_ui_update_adapter)(void *env, void *slot);
+int64_t nx_ui_state_with(uint64_t state, size_t size,
+                         nx_ui_with_adapter adapter,
+                         void *env, void *out);
 int64_t nx_ui_state_update(uint64_t state, size_t size,
                            nx_ui_update_adapter adapter, void *env);
 ```
 
-The mutable adapter casts `slot` to `T *` and runs inline once. Neither
-pointer may escape. `env` follows the same convention as `with`. Zero means
-success; invalid handle, size or callback returns nonzero and generated code
-panics. Reentrancy violations panic directly, not via status.
-
-Under STATE_MODEL §3.2, while `update` is active, same-slot `get`, `get_clone`
-(when available), `with`, `set`, `replace` and `update` MUST panic. Other slots
-remain accessible. Panic aborts without rollback. Rust `State<T: Copy>::update`
-holds a mutable `RefCell` borrow throughout the `FnMut(&mut T)` call.
-
-`nx_ui_with_adapter` is `void (*)(void *env, void *slot, void *out)`. The
-adapter receives the borrowed payload at `slot` and writes the owned result at
-`out`; capturing closures receive their generated environment at `env`, while
-non-capturing closures pass `NULL`. The adapter is invoked inline and is never
-stored or dispatched through `nx_ui_thunk`.
-
-`State::replace` adds no new ABI entry point: codegen emits the read into a
-distinct C temporary and then the write, so the previous value survives the
-store and the expression result is an independent value copy
-(docs/ui/STATE_MODEL.md §3.1–3.2). Both helpers reject a size mismatch with a
-runtime panic.
-
-**Scope: `T: Copy` only.** `get`, `set`, `replace`, `update`, and `with` are implemented for
-`Copy` payloads, where the byte representation and synchronous borrows
-are sound. Frozen sema registers these methods without a `T: Copy` bound
-(STATE_MODEL §3.1 leaves the full-version bound unconstrained), so codegen
-enforces the scope: a non-`Copy` payload is rejected with `E0920` rather than
-emitted as a bytewise operation that would alias ownership. Non-`Copy`
-payloads need typed ownership, drop and clone glue in the ABI and are **not**
-implemented. `get_clone` remains out of scope; neither `with` nor `update` does not use general `nx_ui_thunk` dispatch.
+The with adapter receives the borrowed payload at `slot` and writes the owned
+result at `out`; capturing closures receive their generated environment at
+`env`, while non-capturing closures pass `NULL`. The mutable update adapter
+similarly runs inline once. Zero means success; an invalid handle, size, or
+required callback/output returns nonzero and generated code panics. Neither
+pointer may escape, and these adapters are never stored or dispatched through
+`nx_ui_thunk`.
 
 During `with`, nested reads and nested `with` calls on the same slot are
-allowed. A `set`, `replace`, or `update` reaching the same slot while its adapter is
-active panics as forbidden reentrancy; writes to other slots remain permitted.
-The Rust mirror is `State<T: Copy>::with`, which holds a shared `RefCell`
-borrow for the synchronous closure and has the same same-slot write behavior.
+allowed. A `set`, `replace`, or `update` reaching the same slot while its adapter
+is active panics as forbidden reentrancy; writes to other slots remain
+permitted. While `update` is active, same-slot get/get_clone/with/set/replace/
+update must panic. Invalid handles, sizes, and callbacks follow the existing
+panic policy; panic aborts without rollback.
+
+`compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs` exercises the supported
+String/Vec/struct cases, captures, an owned `with` result, Copy regressions, and
+component-body/hook-registration behavior under ASan/UBSan. Leak checking is
+disabled in those runs because UI arenas intentionally retain process-lifetime
+allocations; the tests are **not** evidence of leak-free slot storage. Lifecycle
+hook thunks are currently stored but never invoked, so the component test does
+not claim hook dispatch. The Rust `nexa-ui` mirror is separate and unchanged;
+its bounds and API are not expanded by this generated-C contract.
+
+See `docs/ui/STATE_MODEL.md` for the abstract State model,
+`docs/release/KNOWN_LIMITATIONS.md` for current deviations, and
+`reports/PHASE_09_9B1D_REPORT.md` for the phase evidence and exact test matrix.
 
 ## Rust runtime core
 
