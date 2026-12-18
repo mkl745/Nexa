@@ -1,4 +1,4 @@
-# Nexa Phase 09 9B.1d-cleanup Report — Enum Double-Free Fix
+# Nexa Phase 09 9B.1d-cleanup Report — Enum Double-Free Investigation
 
 ## 1. Executive Summary
 
@@ -12,8 +12,9 @@ conflicting state test has been touched.
 
 ## 2. Session Status
 
-**BLOCKED** — Steps 0 and 1 are committed. Step 2 stopped before implementation;
-Step 3 regression tests could not be added as passing coverage.
+**BLOCKED** — Steps 0, 1, and the Step 2 STOP record are committed. Step 3
+regression tests could not be added as passing coverage. Step 4 records the
+final unchanged-suite verification and handoff.
 
 ## 3. Toolchain
 
@@ -25,6 +26,13 @@ Step 3 regression tests could not be added as passing coverage.
 - Baseline verified (620/0): **yes**. The prescribed PyPI wheels were
   provisioned; `reports/PHASE_09_9B1D_REPORT.md` and
   `docs/ui/STATE_MODEL.md` are present.
+- Final report-only-branch `cargo test --workspace --lib --tests`: **620 passed
+  / 0 failed / 0 ignored**, 57 result lines; log:
+  `/tmp/nexa-enum-cleanup/final-tests.log`.
+- Focused final V-01 checks: `v01_toggle_end_to_end_dumps_tree`,
+  `compact_examples_v01_through_v06_lower_and_verify`, and `v01_toggle_compact`
+  each passed **1/0**. Logs are `/tmp/nexa-enum-cleanup/final-v01-*.log`.
+  These checks confirm unchanged existing behavior, not enum repairs.
 
 ## 4. Step 0 — Reproduction
 
@@ -321,6 +329,11 @@ failure. Each runtime case must run under ASan/UBSan, with leak checking enabled
 for owned cleanup cases. Invalid transfers must be compile-time rejections, not
 tests that execute a known double-free.
 
+Final existing-suite result on the report-only branch: **620/0 across 57
+binaries**, unchanged from baseline. Focused V-01 codegen/HIR/sema checks also
+passed. The diff from `9876298` contains only this report, so existing 9B.1a/b/c
+source coverage is unchanged; no post-fix test result exists.
+
 ## 8. Spec Corrections Made
 
 None.
@@ -331,7 +344,9 @@ None.
   (`docs(report): record enum double-free reproduction`).
 - Step 1 root-cause report: `83e91bb`
   (`docs(report): trace enum match ownership defect`).
-- Step 2 STOP/BLOCKED record: this commit (hash recorded in the final report).
+- Step 2 STOP/BLOCKED record: `8bd864d`
+  (`docs(report): record enum cleanup Step 2 blocker`).
+- Step 4 final verification/handoff: this commit.
 
 ## 10. What Was NOT Done
 
