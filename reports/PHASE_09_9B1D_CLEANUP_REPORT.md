@@ -2,15 +2,18 @@
 
 ## 1. Executive Summary
 
-Step 0 reproduced the Core non-Copy enum double-free on the unmodified
-baseline with a standalone program containing no UI or state operations. Step 1
-traced the failure to match binding/ownership lowering and found additional
-lifecycle failures. Fix selection is in progress. No state operation, Copy
-guard, or conflicting state test has been touched.
+**BLOCKED at Step 2.** Step 0 reproduced the Core non-Copy enum double-free on
+the unmodified baseline with a standalone program containing no UI or state
+operations. Step 1 traced the failure to match binding/ownership lowering and
+found additional lifecycle failures. The complete requested repair requires
+frozen sema/HIR type information and broader owned-match cleanup, so no fix was
+applied under the explicit STOP rule. No state operation, Copy guard, or
+conflicting state test has been touched.
 
 ## 2. Session Status
 
-IN PROGRESS — Steps 0 and 1 are complete; Step 2 fix selection is next.
+**BLOCKED** — Steps 0 and 1 are committed. Step 2 stopped before implementation;
+Step 3 regression tests could not be added as passing coverage.
 
 ## 3. Toolchain
 
@@ -251,11 +254,72 @@ repair needs frozen type information, not just a C emission change.
 
 ## 6. Step 2 — Fix
 
-Pending. No fix has been applied.
+**STOP → BLOCKED; no fix has been applied.** No compiler, runtime, parser,
+sema, HIR, MIR, C backend, state, or test source was edited.
+
+### Why the apparent small patches are not safe
+
+- Suppressing `drop(_s)` or the caller's enum drop would hide the duplicate
+  owner, not repair it. The `borrow_consume`, `borrow_return_owned`, and
+  `borrow_struct` probes show that the same mis-typed binding can transfer the
+  borrowed allocation through `take`, return, or field storage.
+- Changing only MIR to allocate reference locals can address direct observation,
+  but it cannot implement the required bind/move behavior correctly. Inferred
+  `let t = s` and explicit owned `let t: String = s` have identical HIR types
+  and statement structure. MIR must either reject the valid inferred borrow or
+  accept/mis-type the invalid explicit owned annotation.
+- Owned `E::A(_)` and `E::A(a, _)` leak because the scrutinee root is forgotten
+  after projected moves. A borrowed-binding-only patch does not provide the
+  required remainder/partial-move drop tracking. Guard failure and nested
+  struct/tuple patterns also need an explicit ownership rule; they must not be
+  handled by indiscriminate drop removal.
+
+### Exact required change before implementation can resume
+
+1. **Sema — preserve pattern ownership and origin.** In `check_match`, retain
+   the original `scrut_raw` reference mode instead of immediately erasing it
+   with `auto_deref_ty`. Propagate a recursive owned/shared-borrow/mutable-
+   borrow binding mode through `declare_pattern` and nested variant, struct,
+   and tuple patterns. For a borrowed scrutinee, type each non-Copy payload
+   binding as the corresponding scoped reference with its origin tied to the
+   scrutinee; Copy payloads remain copied values. Owned scrutinees retain
+   consuming bindings. This type information must drive local inference,
+   explicit-annotation checking, call consumption, struct field storage, and
+   return-borrow origin checks, using the existing diagnostic families.
+2. **HIR — retain that binding information.** Match and pattern lowering must
+   stop replacing borrowed payload binding types with stripped, owned variant
+   field types. `HirPattern`/`HirLocal` (or an equivalent additive binding-mode
+   field) must preserve shared versus mutable borrowed bindings and their payload
+   types so inferred and explicitly annotated lets remain distinct and MIR can
+   lower the sema-approved ownership operation.
+3. **MIR/verifier — implement the approved ownership operations.** Only after
+   the preceding information exists, lower borrowed non-Copy bindings with
+   `Rvalue::Ref` into non-owning reference locals, copy Copy payloads, and keep
+   owned moves for owned scrutinees. Add scoped cleanup for wildcard, unbound,
+   and partially moved fields; define guard-failure cleanup without rematching a
+   moved-from value; and extend existing MIR ownership verification to reject
+   moves out of shared/mutable borrows and invalid partial moves. The existing
+   enum tag/union layout and C drop helpers can remain unchanged.
+
+This is not a small additive MIR move-tracking extension: correct acceptance and
+rejection of the required bind/move cases depends on information currently erased
+in frozen sema/HIR, and complete owned lifecycle cleanup needs partial-move/drop
+architecture. Implementing only the direct repro would leave known required
+cases broken and would not satisfy the session's acceptance criteria.
 
 ## 7. Step 3 — Tests
 
-Pending. Baseline remains 620/0; no repository tests added yet.
+**Not implemented because Step 2 stopped.** No repository test was added,
+removed, ignored, or weakened. The standalone probes in §5 are diagnostic
+evidence, not passing regression coverage. After the frozen-stage design is
+approved, the required Core suite must cover the exact repro; create/drop;
+borrowed and owned observation; borrow-pass and owned consume; valid borrow
+return and owned return; inferred borrowed bind versus rejected explicit owned
+move; owned match-result bind/move; valid and invalid struct field storage;
+wildcard/partial remainder drops; nested struct/tuple bindings; and guard
+failure. Each runtime case must run under ASan/UBSan, with leak checking enabled
+for owned cleanup cases. Invalid transfers must be compile-time rejections, not
+tests that execute a known double-free.
 
 ## 8. Spec Corrections Made
 
@@ -265,22 +329,48 @@ None.
 
 - Step 0 reproduction report: `409767f`
   (`docs(report): record enum double-free reproduction`).
-- Step 1 root-cause report: this commit (hash recorded in the final report).
+- Step 1 root-cause report: `83e91bb`
+  (`docs(report): trace enum match ownership defect`).
+- Step 2 STOP/BLOCKED record: this commit (hash recorded in the final report).
 
 ## 10. What Was NOT Done
 
-Root-cause fix, lifecycle regression tests, and final verification are pending.
-No 9B.1d state work was performed.
+- No ownership fix or C/MIR emission change was applied.
+- No passing Core lifecycle regression test was added; Step 3 stopped with
+  Step 2.
+- No frozen parser, sema, or HIR file was modified.
+- No Copy guard or conflicting 9B.1a/b/c test was changed; no non-Copy state
+  test, state operation, state drop/clone glue, OQ-UI-18/OQ-UI-16 work, or actual
+  9B.1d/9B.1e/9B.2 work was started.
+- No specification or diagnostic code was changed.
 
 ## 11. Remaining Open Items for 9B.1d
 
-Pending this Core cleanup. The three conflicting state tests remain untouched.
+The Core enum defect remains present and the exact required design is recorded
+in §6. The minimal repro still double-frees, invalid borrowed payload transfers
+remain accepted, valid borrowed return/bind behavior is not correctly lowered,
+and owned wildcard/partial matches leak. The three conflicting obsolete state
+tests remain untouched. Actual 9B.1d work remains blocked independently by its
+previously recorded requirements conflict.
 
 ## 12. Next Session Handoff (9B.1d)
 
-Pending successful Core fix and ASan-clean lifecycle coverage.
+1. Re-provision Rust 1.97.0 with the prescribed wheels and re-verify the exact
+   baseline rather than trusting this report.
+2. Preserve the Step 0 repro and obtain explicit approval to unfreeze the sema/
+   HIR ownership-type work and the MIR partial-move cleanup described in §6.
+3. Implement borrowed binding types/origins first, then MIR borrowing and owned
+   remainder-drop tracking; do not start with drop suppression.
+4. Add the §7 lifecycle matrix, requiring ASan/UBSan-clean valid cases and
+   compile-time rejection of invalid transfers. Run all workspace tests and
+   re-check V-01 plus existing 9B.1a/b/c coverage.
+5. Only after that Core cleanup is independently green, revisit actual 9B.1d;
+   do not treat this report as approval to remove state guards or alter its
+   three conflicting tests.
 
 ## 13. Final Honest Assessment
 
-The baseline failure is reliably reproduced and preserved above. No success is
-claimed until the ownership-preserving fix and lifecycle tests pass.
+**BLOCKED; the requested fix is not complete.** The baseline double-free and
+related lifecycle failures are reliably reproduced and preserved above. The
+branch contains diagnostic reports only, not a fix or passing regression suite.
+No ASan-clean or general non-Copy enum-safety claim is made.
