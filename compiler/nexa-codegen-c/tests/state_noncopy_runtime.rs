@@ -507,7 +507,11 @@ fn all_lifecycle_hook_kinds_use_zero_argument_erased_adapters() {
         let args: Vec<&str> = arguments.split(',').map(str::trim).collect();
         assert_eq!(args.len(), 6, "{line}");
         assert_eq!(args[1], expected_kind, "mount/update/unmount kind: {line}");
-        assert_eq!(args[3..], ["NULL", "NULL", "0u"], "capture-less env: {line}");
+        assert_eq!(
+            args[3..],
+            ["NULL", "NULL", "0u"],
+            "capture-less env: {line}"
+        );
         let adapter = args[2];
         let closure_id = adapter
             .strip_prefix("_nx_hook_adapter_")
@@ -539,7 +543,10 @@ fn captured_string_hook_uses_erased_adapter_and_runtime_owned_env() {
         .find(|line| line.trim_start().starts_with("nx_ui_hook_set_erased("))
         .expect("generated component must register through the erased hook ABI");
     assert!(registration.contains("_nx_hook_adapter_"), "{registration}");
-    assert!(registration.contains("nx_drop_"), "String capture needs drop glue");
+    assert!(
+        registration.contains("nx_drop_"),
+        "String capture needs drop glue"
+    );
     assert!(registration.contains("(const void *)&(") && registration.contains("sizeof(nx_cl_"));
     assert!(
         !c.lines()

@@ -664,7 +664,10 @@ pub component HookClone() {
     let (c, _) = emit_c11(&compiled.verified, &compiled.sources, &compiled.options)
         .expect("hook get_clone fixture must emit");
     assert!(c.contains("nx_ui_hook_set_erased("));
-    assert!(!c.contains("\n    nx_ui_hook("), "legacy thunk is not emitted");
+    assert!(
+        !c.contains("\n    nx_ui_hook("),
+        "legacy thunk is not emitted"
+    );
     assert!(c.contains("nx_fn_closure_1") && c.contains("nx_cl_1"));
     assert!(
         c.matches("nx_clone_").count() >= 4,
