@@ -618,6 +618,23 @@ mod tests {
     }
 
     #[test]
+    fn state_update_exclusive_access() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root();
+        let state = rt.state_slot(&ctx, 0, || 10i32);
+        let other = rt.state_slot(&ctx, 1, || 0i32);
+        state.update(|v| {
+            *v += 1;
+            other.set(*v);
+        });
+        assert_eq!(other.get(), 11);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.update(|_| { let _ = state.get(); });
+        })).is_err());
+        assert_eq!(state.get(), 11);
+    }
+
+    #[test]
     fn state_with_supports_shared_reentrancy_and_rejects_write() {
         let mut rt = UiRuntime::new();
         let ctx = Context::root().child(0, Key::none());

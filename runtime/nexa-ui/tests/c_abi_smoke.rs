@@ -82,6 +82,11 @@ fn c_abi_builtins_build_and_dump_tree() {
         String::from_utf8_lossy(&reentrant.stderr)
     );
 
+    let nested = Command::new(&bin).arg("--nested-update").output().unwrap();
+    assert!(!nested.status.success());
+    assert!(String::from_utf8_lossy(&nested.stderr)
+        .contains("reentrant ui state access during update"));
+
     let _ = fs::remove_dir_all(&dir);
 }
 
