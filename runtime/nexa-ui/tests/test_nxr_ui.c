@@ -46,6 +46,13 @@ static void with_write_other_slot(void *env, void *slot, void *out) {
 }
 
 static int drop_counter;
+static uint64_t reentrant_drop_state;
+
+static void reenter_during_drop(void *value) {
+    int32_t out = 0;
+    (void)value;
+    nx_ui_state_read(reentrant_drop_state, &out, sizeof out);
+}
 
 static void count_drop(void *value) {
     (void)value;
@@ -79,6 +86,16 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && strcmp(argv[1], "--reentrant-write") == 0) {
         return reentrant_write_probe();
+    }
+    if (argc == 2 && strcmp(argv[1], "--reentrant-drop") == 0) {
+        uint64_t root = nx_ui_context_root();
+        reentrant_drop_state = nx_ui_state_slot_with_drop(
+            root, 91, sizeof(int32_t), reenter_during_drop);
+        int32_t initial = 1;
+        int32_t replacement = 2;
+        nx_ui_state_write(reentrant_drop_state, &initial, sizeof initial);
+        nx_ui_state_write_drop(reentrant_drop_state, &replacement, sizeof replacement);
+        return 0;
     }
     /* -- context frames ------------------------------------------------- */
     uint64_t root = nx_ui_context_root();
@@ -154,17 +171,19 @@ int main(int argc, char **argv) {
     nx_ui_state_write(dslot, &dfirst, sizeof dfirst);
     nx_ui_state_write_drop(dslot, &dsecond, sizeof dsecond);
     assert(drop_counter == 1);
+    nx_ui_state_write_drop(dslot, &dthird, sizeof dthird);
+    assert(drop_counter == 2);
     int32_t dcurrent = 0;
     nx_ui_state_read(dslot, &dcurrent, sizeof dcurrent);
-    assert(dcurrent == dsecond);
+    assert(dcurrent == dthird);
 
     /* On a fresh slot the first drop-write must not call the dropper on
      * zero-filled, never-initialized storage. The next overwrite does. */
     uint64_t fresh_dslot = nx_ui_state_slot_with_drop(root, 5, sizeof(int32_t), count_drop);
     nx_ui_state_write_drop(fresh_dslot, &dthird, sizeof dthird);
-    assert(drop_counter == 1);
-    nx_ui_state_write_drop(fresh_dslot, &dsecond, sizeof dsecond);
     assert(drop_counter == 2);
+    nx_ui_state_write_drop(fresh_dslot, &dsecond, sizeof dsecond);
+    assert(drop_counter == 3);
     assert(nx_ui_state_slot_with_drop(root, 4, sizeof(int32_t), count_drop) == dslot);
 
     /* -- replace composition (9B.1a; non-Copy non-enum in 9B.1d) ---------

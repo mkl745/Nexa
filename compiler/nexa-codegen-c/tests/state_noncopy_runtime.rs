@@ -248,7 +248,7 @@ pub component StructNonCopy() {
 
 #[test]
 fn string_set_moves_owner_and_drops_displaced_value() {
-    run_component(
+    let c = run_component(
         "string_set",
         "StringSet",
         r#"use ui::State;
@@ -268,6 +268,8 @@ pub component StringSet() {
 "#,
         "string-set-ok",
     );
+    assert!(c.contains("    nx_ui_state_write_drop("));
+    assert!(c.contains("nx_ui_state_slot_with_drop("));
 }
 
 #[test]
@@ -364,7 +366,7 @@ pub component CaptureNonCopy() {
 
 #[test]
 fn copy_state_operations_regress_under_sanitizers() {
-    run_component(
+    let c = run_component(
         "copy",
         "CopyRegression",
         r#"use ui::State;
@@ -387,6 +389,9 @@ pub component CopyRegression() {
 "#,
         "copy-regression-ok",
     );
+    assert!(c.contains("nx_ui_state_write("));
+    assert!(!c.contains("    nx_ui_state_write_drop("));
+    assert!(!c.contains("    nx_ui_state_slot_with_drop("));
 }
 
 #[test]
@@ -401,8 +406,8 @@ pub component HookRegistration() {
     let old_length: Usize = old.len_bytes()
     let direct_length: Usize = title.with(|v| v.len_bytes())
     on mount {
-        let hook_old: String = title.replace(String::from("ccc"))
-        let hook_length: Usize = title.with(|v| v.len_bytes() + hook_old.len_bytes())
+        let hook_result: () = title.set(String::from("ccc"))
+        let hook_length: Usize = title.with(|v| v.len_bytes())
     }
     view {
         Column(gap: 4.0) {
@@ -419,6 +424,7 @@ pub component HookRegistration() {
         c.contains("nx_ui_hook("),
         "component must emit its on-mount hook registration"
     );
+    assert!(c.contains("    nx_ui_state_write_drop("));
     // nx_ui_hook currently stores this thunk but never invokes it. This test
     // claims component-body execution and registration only, not hook dispatch.
 }

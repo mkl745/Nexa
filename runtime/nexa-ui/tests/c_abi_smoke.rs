@@ -87,6 +87,11 @@ fn c_abi_builtins_build_and_dump_tree() {
     assert!(String::from_utf8_lossy(&nested.stderr)
         .contains("reentrant ui state access during update"));
 
+    let dropping = Command::new(&bin).arg("--reentrant-drop").output().unwrap();
+    assert!(!dropping.status.success(), "same-slot access during drop unexpectedly succeeded");
+    assert!(String::from_utf8_lossy(&dropping.stderr)
+        .contains("reentrant ui state access during drop"));
+
     let _ = fs::remove_dir_all(&dir);
 }
 

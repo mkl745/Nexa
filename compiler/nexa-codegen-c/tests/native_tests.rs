@@ -1290,8 +1290,8 @@ fn state_f32_get_set_replace_copy_payload_works() {
     );
 }
 
-/// Assert that one non-Copy operation is stopped by the C emitter, rather
-/// than by an earlier stage or by a successful bytewise emission.
+/// Assert that one operation remains stopped by the C emitter, rather than
+/// by an earlier stage or by a successful bytewise emission.
 fn assert_state_non_copy_rejected(
     tag: &str,
     component: &str,
@@ -1327,7 +1327,7 @@ fn assert_state_non_copy_rejected(
         vec![],
         RuntimeProfile::Server,
     )
-    .expect_err("non-Copy State::get/set must be rejected at codegen");
+    .expect_err("this non-Copy State operation must be rejected at codegen");
     let expected_message = format!(
         "State<T>::{operation_name} requires a Copy payload; T = {expected_payload} is not Copy"
     );
@@ -1339,6 +1339,45 @@ fn assert_state_non_copy_rejected(
         err
     );
     assert!(!obj.exists(), "rejected state operation produced an artifact");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn assert_state_non_copy_set_emits_drop_abi(
+    tag: &str,
+    component: &str,
+    payload_ty: &str,
+    initializer: &str,
+    operation: &str,
+) {
+    let dir = tmp_dir(tag);
+    let nx = dir.join("main.nx");
+    let source = format!(
+        "use std::collections::Vec;\n\
+         use ui::State;\n\
+         pub component {component}() {{\n\
+         \x20   state value: {payload_ty} = {initializer}\n\
+         \x20   {operation}\n\
+         \n\
+         \x20   view {{ Text(text: \"x\") }}\n\
+         }}\n"
+    );
+    fs::write(&nx, source).unwrap();
+    let obj = dir.join("set.o");
+    let output = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("non-Copy set must compile through the drop-aware ABI");
+    let c = output.emitted_c.expect("emitted C source");
+    assert!(c.contains("nx_ui_state_slot_with_drop("), "{payload_ty}");
+    assert!(c.contains("    nx_ui_state_write_drop("), "{payload_ty}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1356,15 +1395,13 @@ fn state_string_get_non_copy_payload_rejected_at_codegen() {
 }
 
 #[test]
-fn state_string_set_non_copy_payload_rejected_at_codegen() {
-    assert_state_non_copy_rejected(
+fn state_string_set_non_copy_payload_uses_drop_abi() {
+    assert_state_non_copy_set_emits_drop_abi(
         "state_string_set_noncopy",
-        "BadStringSet",
+        "StringSet",
         "String",
         "String::from(\"a\")",
-        "let result = value.set(String::from(\"b\"))",
-        "set",
-        "String",
+        "let result: () = value.set(String::from(\"b\"))",
     );
 }
 
@@ -1382,15 +1419,13 @@ fn state_vec_i32_get_non_copy_payload_rejected_at_codegen() {
 }
 
 #[test]
-fn state_vec_i32_set_non_copy_payload_rejected_at_codegen() {
-    assert_state_non_copy_rejected(
+fn state_vec_i32_set_non_copy_payload_uses_drop_abi() {
+    assert_state_non_copy_set_emits_drop_abi(
         "state_vec_set_noncopy",
-        "BadVecSet",
+        "VecSet",
         "Vec<I32>",
         "Vec::new()",
-        "let result = value.set(Vec::new())",
-        "set",
-        "Vec<I32>",
+        "let result: () = value.set(Vec::new())",
     );
 }
 

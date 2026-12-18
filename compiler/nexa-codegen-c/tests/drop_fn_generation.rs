@@ -2,8 +2,8 @@
 //!
 //! These tests cover the `static void nx_drop_<id>_void(void *v)` adapter that
 //! `DROP_GLUE_DESIGN.md` Q4 requires for a state slot's `void (*)(void *)`
-//! drop callback. No test runs a non-Copy `State::set`; it remains rejected by
-//! the existing `E0920` Copy guard.
+//! drop callback. Non-Copy `State::set` assertions also verify that codegen
+//! wires the registered adapter into the additive drop-aware runtime ABI.
 
 use std::fs;
 use std::path::PathBuf;
@@ -12,11 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    ArtifactKind, BuildProfile, CodegenOptions, E_CODEGEN, OverflowMode, RuntimeProfile,
-    discover_toolchain,
+    ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile, discover_toolchain,
 };
 use nexa_codegen_c::emit_c11;
-use nexa_diag::Stage;
 use nexa_hir::{lower_to_hir, verify_hir};
 use nexa_mir::{MirTy, OptLevel, VerifiedMir, compile_hir_to_verified_mir};
 use nexa_parser::parse;
@@ -349,27 +347,21 @@ pub component TwoVecs() {
 }
 
 // ---------------------------------------------------------------------------
-// C. Regression: non-Copy `set` remains E0920 (still Copy-guarded)
+// C. Regression: non-Copy `set` uses the per-type drop ABI
 // ---------------------------------------------------------------------------
 
 #[test]
-fn non_copy_set_remains_rejected_after_drop_fn_generation() {
+fn non_copy_set_uses_drop_aware_state_abi() {
     let source = state_source(
         "BadSet",
         "    state value: String = String::from(\"a\")\n\
              let result: () = value.set(String::from(\"b\"))",
         "Text(text: \"x\")",
     );
-    let diagnostics = emit_source("non_copy_set", &source)
-        .expect_err("non-Copy set must remain rejected by the Copy guard");
-    assert_eq!(diagnostics.as_slice().len(), 1, "{diagnostics:?}");
-    let diagnostic = &diagnostics.as_slice()[0];
-    assert_eq!(diagnostic.code, E_CODEGEN);
-    assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert_eq!(
-        diagnostic.message,
-        "State<T>::set requires a Copy payload; T = String is not Copy"
-    );
+    let (c, _) = emit_source("non_copy_set", &source)
+        .expect("non-Copy String set must emit the drop-aware State ABI");
+    assert!(c.contains("nx_ui_state_slot_with_drop("));
+    assert!(c.contains("    nx_ui_state_write_drop("));
 }
 
 // ---------------------------------------------------------------------------

@@ -67,11 +67,24 @@ INCOMPLETE
 
 ## 9. Step 5 — Tests
 
-Pending.
+- Basic non-Copy set with drop: State<String>, State<Vec<I32>>, and State<Struct{String,I32}> each ran as an ASan/UBSan component fixture; displaced values are overwritten, new values are observed through `with`, all pass.
+- Drop count correctness: C ABI smoke directly counted 3 drops across initialized overwrite/repeated overwrite and a fresh-first-write case; fresh first write caused no callback. Pass.
+- Copy regression: the Copy State component passes; emitted call sites use legacy `nx_ui_state_write` and contain no generated `nx_ui_state_write_drop`/drop-slot registration calls.
+- Non-Copy rejections still fire: Option<String> and user enum State::set both fail via E0920; get/update guards remain in place. Pass.
+- Non-Copy replace/with unchanged: existing String, Vec, and struct sanitized coverage passes.
+- Partial-move guard tests: 2/2 (set and replace) reject projected Holder.name move with E0920; whole-value local set remains accepted.
+- C ABI smoke test: pass; validates registration ABI, initialized/fresh drop counts, and current value after overwrite.
+- Reentrancy tests: 1 C subprocess test proves same-slot read from a drop callback panics with the Q3 diagnostic; common access guard covers read/write/with/update routes.
+- End-to-end: component State<String>::set compiles/runs and observes the new value; an on-mount hook body also compiles with set and emits registration. Hook dispatch remains out of scope and is not claimed.
+- Regression: all baseline tests and V-01 covered in full suite; final full-suite result pending.
+- V-01 unchanged: pending final regression run.
+- Total new tests: 7 Rust test functions (plus C ABI assertions added to existing smoke test).
+- Total workspace (before → after): 662 → 669 expected; pending final run.
+- Commit hash: pending.
 
 ## 10. Step 6 — Documentation
 
-Pending.
+Pending final documentation commit.
 
 ## 11. Spec Corrections Made
 
