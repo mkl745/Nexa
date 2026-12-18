@@ -211,7 +211,7 @@ Surface syntax remains a normal component property of `ui::Handler<E>` / `Option
 
 A handler created by render n remains active until render n+1 commits; at commit the new handler replaces it, matching `UI_LANGUAGE.md` §7.5. Handler sync code is serialized with render/hooks/task segments. Async handlers synchronously produce their future and the runtime spawns it on that instance's task scope (`UI_LANGUAGE.md` §7.4). A `()` return has no effect by itself; a `Future<()>` completion has no effect by itself; only state writes or other explicitly specified runtime effects can cause rendering. Event propagation/bubbling is **not supported**: event goes to exactly the emitting element handler. Multiple handlers for one same event property are not allowed as duplicate properties (E1012); an optional handler means zero or one, not a list. No handler ordering ambiguity remains.
 
-An event delivered to a detached/unmounted instance is discarded; its handler must not be called after removal from the committed tree. Handler errors are not return values; panic abort semantics remain ADR-0005. For async failures, see §9/§13. `Handler<E>` closure representation is still OQ-UI-16 (§14).
+An event delivered to a detached/unmounted instance is discarded; its handler must not be called after removal from the committed tree. Handler errors are not return values; panic abort semantics remain ADR-0005. For async failures, see §9/§13. `Handler<E>` closure representation is resolved by ADR-0020 (§14/§14.1); implementation is the 9B.2-impl handoff.
 
 **Compact/Pro pair 1:**
 ```nx
@@ -360,19 +360,41 @@ Invalid to claim from this specification: `ui::run` is already implemented, nece
 
 ## 14. Erased closures / OQ-UI-16
 
-**Status: OPEN, with a concrete 9B.2 resolution plan.** Do not mark resolved and do not add an ADR selecting a representation in this design-only session. UI_LANGUAGE §7.3/§9.5 and Part 6 report §§5–6/12–14 show the actual gap: Rust host mirror can store `Rc<dyn Fn(E)>` and invoke it for host tests; C stores `{fn, env, env_size}` thunks in process-lifetime arenas but has no invocation path. A decision affects ownership/drop/replacement, ABI, generated thunk function signatures, and safe event dispatch; the spec lacks enough implementation evidence to select it without inventing runtime allocator/lifecycle policy.
+**Status: RESOLVED by ADR-0020 (Accepted).** OQ-UI-16 asked which erased escaping-closure representation can safely support generated-C invocation while satisfying creation, repeated invocation, replacement, drop, non-`Copy` captures, and UI-executor-local `!Send` captures. The decision is **Option C: a generation-checked handle table with per-entry retain/release**. Design-a supplies Rust-host `Box`/`Rc` evidence; design-b supplies the primary C-generated ownership-ABI and safety evidence. See `docs/decisions/ADR-0020-erased-escaping-closures.md` for the alternatives, measurements, limitations, and revisit criteria.
 
-| Candidate | Lifecycle / FFI | Call cost | Send/Sync and allocation |
-|---|---|---|---|
-| `Box<dyn Fn(E)>` (type-erased pointer + vtable) | simple owned Rust representation; direct C ABI is not stable and needs an adapter; drop semantics straightforward only where Rust owns the object | indirect call + vtable | allocates; thread traits depend on bounds (`Send` variant differs) |
-| `Rc<dyn Fn(E)>` | natural cloneable local UI handler; C cannot directly own an `Rc`, needs opaque retain/release bridge | indirect call + refcount handle | allocation; intentionally `!Send/!Sync`; fits UI-local rule |
-| Arena + generated type-erased thunk | generated C function pointer and environment pointer can cross C ABI; arena needs lifetime/reclaim/drop rules | indirect function call | arena allocation or preallocated storage; can support no-alloc only if environment placement is constrained |
-| Handle table + vtable/thunk | stable integer in nodes, central dispatch; can isolate ABI and lifecycle | table lookup + indirect call | table allocation/capacity and generation/reclamation policy required; no-alloc possible only with a bound |
+The current C thunk is not a callable ownership representation: its `env` points to a render-function stack local, and its raw closure function pointer has a per-closure typed signature. OQ-UI-16 is resolved at the design level only; the runtime, generated-C ABI, and codegen changes are explicitly deferred to 9B.2-impl. This resolution does not change X-29 or any other open question.
 
-9B.2 must prototype at least two candidates with a capturing handler that owns non-`Copy` data, handler clone/replacement, invocation after render, replacement/unmount/drop, C-generated and Rust-host paths, and a `!Send` capture. Record allocation/no-allocation and ABI results. Resolve only when repository evidence establishes ownership/drop safety, stable C boundary, task/thread constraints, and parity for preview/native. Revisit if the backend ABI changes, allocator-free profiles need escaping handlers, or profiling shows call/lookup overhead is material. Until then handler invocation remains specified semantically but implementation must not pretend Part 6's stored thunk is callable from generated C.
+### 14.1 `Handler<E>` representation (normative; 9B.2-impl contract)
 
-**Valid design status:** list alternatives and execute 9B.2 spike before enabling generated C dispatch.
-**Invalid:** casting a stored C function pointer to a guessed signature or treating the Rust host `Rc<dyn Fn>` as proof that C ABI/lifecycle is settled.
+`Handler<E>` is a non-`Copy`, cloneable source-language owner represented in generated C by a `uint64_t` handle encoding the pair `(idx, gen)`. The corresponding C shape is `typedef struct { uint32_t idx; uint32_t gen; } nx_ui_href;` (8 bytes); pack/unpack is centralized in the runtime so generated code treats the value as an opaque integer. A handle is not an owning C pointer. Each logical owner has one table reference; copying the integer bits does **not** clone ownership. `Handler::clone` must call retain, and move/drop paths must transfer/release exactly one reference. The table is confined to the UI executor and each live entry owns `{call, env, drop_fn, env_size, generation, refs, live}`. The raw closure function pointer must never be invoked under a guessed signature.
+
+The runtime/codegen boundary for 9B.2-impl is:
+
+```c
+typedef void (*nx_ui_erased_call)(void *env, void *event_ptr,
+                                  size_t event_size);
+typedef void (*nx_ui_erased_drop)(void *env);
+
+uint64_t nx_ui_handler_new(nx_ui_erased_call call,
+                           nx_ui_erased_drop drop_fn,
+                           const void *env, size_t env_size);
+void nx_ui_handler_retain(uint64_t handle);
+void nx_ui_handler_call(uint64_t handle, void *event_ptr,
+                        size_t event_size);
+void nx_ui_handler_replace(uint64_t old_handle, uint64_t new_handle);
+void nx_ui_handler_drop(uint64_t handle);
+```
+
+These signatures describe the required ABI contract; implementation may use an equivalent internal spelling while preserving the handle and ownership semantics. At `Handler::new`, codegen emits a per-closure call adapter and field-wise drop glue. `nx_ui_handler_new` copies/moves the closure environment into heap-owned storage (`malloc` plus copy in the measured design), records the adapter/drop glue and size, creates a live table entry with one reference for the returned owner, and returns its packed handle. The source temporary is moved-from and must not later drop the moved captures. A capture-less environment may use a null drop function. Table growth may be amortized; a no-allocation/bounded profile must separately specify and provision its capacity.
+
+`nx_ui_handler_retain` increments the live entry's non-atomic reference count for a clone. `nx_ui_handler_call` decodes the handle, checks that the slot is live and its generation matches, takes a temporary retain across the adapter invocation, then releases it. The adapter erases the closure-specific signature to `(env, event_ptr, event_size)` and invokes the closure with `E`. The temporary retain is mandatory: it keeps the environment alive if dispatch reentrantly replaces the handler. The runtime owns the event payload; on a stale-handle rejection it must drop that payload using its type-specific drop path before panicking and aborting (ADR-0005). `event_size` is ABI metadata; it does not replace type-specific event ownership/drop glue.
+
+`nx_ui_handler_replace(old_handle, new_handle)` transfers one already-owned reference for `new_handle` into the committed slot and releases exactly the old committed reference. Outstanding retained clones of the old handler remain valid. When a release makes an entry's `refs` reach zero, the runtime runs its drop glue exactly once, frees the environment, marks the entry dead, and increments its generation before reuse. Thus generation advances on final release/reclamation, not merely because one committed reference was replaced. `nx_ui_handler_drop` releases one owner under the same rule. A `uint32_t` generation must not wrap: retire a slot or widen the generation before reuse would permit an old handle to become valid again. Calls through a stale handle are detected and panic+abort, not undefined behavior.
+
+Non-`Copy` owned captures are moved into the entry and dropped exactly once at final release. `!Send` captures are supported only on the UI executor; this ABI does not make handlers transferable to workers. The refcount is non-atomic under UI-executor confinement. X-29 / Core Send classification and worker-boundary E0603 completeness remain BLOCKED and are unchanged (see §18). Async handlers continue to use the separate scoped-task path in §7.1.
+
+**Valid:** every cloned or moved `Handler<E>` has a balanced table reference; dispatch goes through the generation-checked handle and emitted adapter; replacement cannot free an environment while an invocation or retained clone still owns it.
+**Invalid:** storing `&stack_local` as an escaping environment, invoking a raw per-closure function pointer through an invented signature, copying handle bits as though that retained ownership, or transferring the UI-local handler across a worker boundary.
 
 ## 15. Agent state inspector API
 
@@ -503,7 +525,7 @@ Compact/Pro equivalent syntax is the same async closure rule from UI_LANGUAGE §
 | OQ-UI-6 (existing) | Are error boundaries required, despite ADR-0005 panic=abort? | Requires product decision and possibly recoverable-panic model. | MVP 4 decision and ADR/Core error model; not resolved here. |
 | OQ-UI-12 (existing) | Should `on update` receive previous props/state rather than shadow slots? | Snapshot ownership/Clone cost is unspecified. | 9B experience with existing comparison idiom. |
 | OQ-UI-13 (existing) | Should mount hooks return cleanup closures in addition to RAII guards? | Duplicates unmount and escaping closure lifecycle. | 9B subscription API design; retain RAII until decided. |
-| OQ-UI-16 (existing) | Which erased escaping closure representation supports generated C invocation safely? | C ABI, lifetime/drop, allocation, and call strategy need evidence. | 9B.2 comparative prototype/test plan in §14; remains OPEN. |
+| OQ-UI-16 (RESOLVED) | Which erased escaping closure representation supports generated C invocation safely? | C ABI, lifetime/drop, allocation, and call strategy required comparative evidence. | Resolved by ADR-0020: Option C, generation-checked handle table with per-entry retain/release; see §§14–14.1. |
 | OQ-UI-18 (RESOLVED) | Are interior-mutable payloads permitted, and how are unmediated mutations tracked? | No: interior-mutable payloads are not state-sound; the State policy rejects them rather than attempting to track unmediated mutation. | See resolution below and the E0920 implementation boundary in §2.2. |
 | OQ-UI-19 (new) | Is a memoized derived value syntax, a library type, or deferred indefinitely? | No approved member grammar; OQ-UI-3 remains open. | 9B benchmark/design decision and UI_LANGUAGE additive grammar amendment. |
 | OQ-UI-20 (new) | Is first-class async state required beyond enum-backed `State<T>` plus scoped tasks? | Workstream requires async state but existing UI_LANGUAGE specifies async task/value patterns, not an async-state type or initializer. | MVP sample app/9B.5 proof; if needed specify cancellation, error, and Compact/Pro semantics. |
@@ -514,7 +536,7 @@ Compact/Pro equivalent syntax is the same async closure rule from UI_LANGUAGE §
 
 **OQ-UI-18 resolution.** Interior-mutable payloads are not state-sound and are rejected. State-mediated mutations use `set`, `replace`, and `update`; `get_clone` is an owned read, not a mutation. Mutation through a payload's own interior-mutable API can bypass State's write path and thus future dependency tracking (9B.3) and re-render scheduling. Intercepting every such mutation would require a substantial mutation-tracking design with no established near-term need; rejection is bounded and revisitable. The current generated-C check covers the known builtins and their structural occurrences as described in §2.2, not arbitrary hidden foreign behavior. Revisit if a future `Tracked<T>` or equivalent change-detection hook can mediate mutations, or if concrete user demand (for example `State<Mutex<T>>`) justifies a design.
 
-The 13 pre-existing OPEN OQs in `UI_LANGUAGE.md` §12 remain open; none is resolved by this document. OQ-UI-16 remains OPEN. OQ-UI-18 is resolved above; OQs 19–23 remain reactive/inspection/preview-specific questions. No diagnostic allocation is needed; existing E1018/E1016/E0602/E0603, E0920, and Core diagnostics cover stated invalid cases.
+The 13 pre-existing OPEN OQs in `UI_LANGUAGE.md` §12 remain open; none is resolved by this document. OQ-UI-16 is resolved above by ADR-0020; OQ-UI-18 is resolved above; OQs 19–23 remain reactive/inspection/preview-specific questions and are unchanged. No diagnostic allocation is needed; existing E1018/E1016/E0602/E0603, E0920, and Core diagnostics cover stated invalid cases.
 
 ## 20. References
 
