@@ -1,0 +1,514 @@
+# Nexa UI Reactive State Model (9B.0)
+
+**Status:** design specification, written for Phase 09 9B.0 (2026-12-18). **Specified, not implemented.** This document does not imply that reactive scheduling, dependency tracking, async state, event dispatch, `ui::run`, or the inspector exists in the runtime. It is subordinate to Core-2027 and accepted ADRs; `UI_LANGUAGE.md` defines syntax and the existing observable UI rules. Where this specification cannot be reconciled with those authorities or available Core contracts, it records an OPEN question rather than inventing behavior.
+
+Normative **MUST / MUST NOT / SHOULD / MAY** are requirements for future implementations. Runtime references below describe current implementation evidence only. Current runtime is construction/inspection-only: C stores raw state bytes, and registers handler/hook thunks without dispatch/invocation; see Part 6 report §§5–7, 11–14.
+
+## 1. Scope and non-goals
+
+This specifies the semantic contract for state slots declared by `state`, state operations, render dependencies, invalidation and scheduling, existing event/hook semantics, async work and value-level errors, plus the future runner/inspection/preview contracts needed to prevent 9B from conflicting with later work. It extends `UI_LANGUAGE.md` §6–§9; its syntax remains in that language document.
+
+In scope: ownership, state consistency, render-time dependency collection, frame batching and deterministic test-driving contracts. Deferred: concrete data structures/algorithms, widget layout, renderers, platform event-source details, the exact host frame clock, backend closure ABI, and any runtime/codegen/parser/sema/test implementation. Layout and rendering remain 9C/9D; host integration remains 9G; preview products remain Phase 10.
+
+**Non-goals:** no parallel UI IR or ownership model; no implicit cloning; no automatic equality requirement on all `T`; no implicit state serialization or arbitrary agent writes; no error-boundary/catchable-panic semantics; no new syntax unless justified by existing grammar. Compact and Pro continue to lower to the same Core/HIR model (ADR-0002).
+
+**Authority note.** `UI_LANGUAGE.md` §6 already fixes: per-instance slots, one-time initialization, handles `Copy`, `get` requiring `Copy`, `get_clone` requiring `Clone`, `set`/`update`/`replace`, immediate state visibility, next-frame render coalescing, unconditional dirty marking, and render purity. These are retained. If this document cannot resolve a stated gap without changing that contract, the gap is explicitly OPEN.
+
+## 2. State ownership
+
+### 2.1 Identity, owner, and lifetime
+
+A declaration `state name: T = init` reserves one statically known slot in each component instance. The canonical slot identity is `(runtime arena, component instance identity, slot ordinal)`; instance identity is the full context path of `(slot,key)` frames from `UI_LANGUAGE.md` §4.6 / §9.3. The source name is diagnostic/inspector metadata, not identity. The `σ_root` convention is the one fixed in `UI_LANGUAGE.md` §9.3.4 and `PHASE_09_PART5_CLEANUP_REPORT.md` §4.
+
+The component instance owns the slot and its current `T`; a `State<T>` is a copyable, non-owning capability to address that slot. Copying/passing a handle does **not** copy or transfer the value or change its owner. Passing it to a child creates shared access to the same slot; it does not make the child the owner. The owner slot is initialized once on instance creation, preserved for a stable identity, and destroyed on instance teardown according to Core reverse-drop order. A keyed identity change creates a new owner; a disappeared identity is unmounted. No implicit state transfer occurs between identities. Explicitly moving `T` out through an operation is not currently specified (see §3); operations never silently transfer the slot itself.
+
+Handles are `Copy` because they represent a small identity/capability rather than the owned payload; the existing HIR/MIR lowering and §9.3.6 require repeated handle use and closure capture without consuming the binding. A handle remains `!Send` and `!Sync` and is valid only while its instance storage remains live. Existing UI_LANGUAGE §6.2 specifies use-after-destroy as a runtime panic; the detached-task drain window in §7.4.2 permits accepted writes with no visible effect until storage is finally dropped.
+
+### 2.2 Permitted state payloads
+
+`T` MUST be an owned, storable, sized, `'static` Core type; references/views are rejected with existing E1018 (examples X-22 and §11.1). A state declaration has no implicit `Clone`, `Copy`, `Eq`, `Send`, or `Sync` bound. Each operation imposes only its stated bound. In particular, `State<T>` being `Copy` says nothing about `T` being `Copy`.
+
+**[OPEN OQ-UI-18] Interior mutability:** Core has `RefCell`/`LocalCell` under ADR-0004, but the UI checker currently enforces only the reference/view owned-type restriction. Allowing `T` to contain interior mutability can mutate a value without calling a `State` write and so bypass invalidation; banning it recursively needs a type property/trait not specified here. 9B.1 must not claim sound dirty tracking for such unobserved interior mutation. Resolve with a Core marker/structural policy and sema support, or explicitly document that state payload mutation must go through `State` operations and define enforcement. This ambiguity does not block state operations for ordinary owned data.
+
+### 2.3 Read ownership and costs
+
+`get()` returns a value copy and is available only for `T: Copy`; it does not return an alias to slot memory. `get_clone()` returns an owned deep value by calling Core `Clone` and requires `T: Clone`; it MUST NOT be implemented as a bytewise alias/copy for non-`Copy` values. `with()` lends a synchronous shared borrow and returns only an `R` that does not borrow from `T` (Core escape rule E0411). The value remains owned by the slot in every case. Cost: `get` is a `Copy` cost; `get_clone` has the type's `Clone` cost and may allocate; `with` avoids cloning but the closure is synchronous and non-escaping. No operation returns a raw reference that outlives its call.
+
+Valid:
+```nx
+state n: I32 = 0
+let snapshot: I32 = n.get()              // Copy
+state title: String = String::from("Nexa")
+let owned: String = title.get_clone()    // String: Clone; owns its copy
+let bytes = title.with(|s| s.len_bytes())
+```
+Invalid:
+```nx
+state title: String = String::from("Nexa")
+let bad: String = title.get()            // invalid: String is not Copy; use get_clone/with
+state view: borrow str = "borrowed"     // E1018: view/reference payload cannot be stored
+```
+
+## 3. State operations
+
+### 3.1 Contract signatures
+
+The following are the abstract Nexa signatures; exact builtin registration / ABI is implementation detail and must preserve them:
+
+```text
+State<T>::get(borrow self) -> T                 where T: Copy
+State<T>::get_clone(borrow self) -> T           where T: Clone
+State<T>::with<R>(borrow self, f: |borrow T| -> R) -> R
+                                                   where R does not borrow from T
+State<T>::set(borrow self, take value: T) -> ()
+State<T>::replace(borrow self, take value: T) -> T
+State<T>::update(borrow self, f: |mut T| -> ()) -> ()
+```
+
+These match `UI_LANGUAGE.md` §6.2. `with` and `update` take compiler-known synchronous, non-escaping callables as described in §9.5; they do not establish general user-function `Fn` parameters. No `set_if_changed`, `take`, `modify_async`, or fallible variant is specified. Such additions require a future additive language/library decision.
+
+### 3.2 Effects, result and invalidation
+
+- `get`/`get_clone` read the current value and add the slot to the active render's read set when called during render. Reads do not dirty anything.
+- `with` runs its closure synchronously against a shared borrow. It does not mutate or schedule the receiver. The closure may capture other bindings; it MUST NOT escape or return a borrow into `T`.
+- `set(v)` moves the owned `v` into the slot, drops the previous value, returns `()`, and marks the slot's owning instance dirty even if the values compare equal. It requires neither `Clone` nor `Copy` nor `Eq`.
+- `replace(v)` swaps in `v`, returns the old owned `T`, and marks the owner dirty, even if equal. It requires neither `Clone` nor `Copy` nor `Eq`.
+- `update(f)` gives `f` exclusive mutable access to the current value synchronously, returns `()`, and marks the owner dirty once after normal completion. `f` may mutate in place; there is no implicit clone/copy of `T`. A panic follows ADR-0005 (abort); no rollback guarantee is made. It MUST NOT reenter `set`/`update`/`replace` for that same slot while its mutable access is active; current §6.2 specifies a runtime panic for such reentrancy. Updates to other slots are allowed.
+- A write becomes visible to a subsequent `get`/`with` immediately, before the next render; only tree work is deferred. Several writes do not create several renders in one frame.
+
+There is no ordinary recoverable error return from these methods. Invalid/stale handles, type/size mismatches, forbidden reentrancy, or write-during-render are programmer/runtime contract violations and panic/abort under ADR-0005 unless a later diagnostic contract narrows the case. Allocation failure follows Core/runtime policy; no UI-specific recovery is promised.
+
+**Valid:**
+```nx
+state n: I32 = 1
+n.set(2)
+let after: I32 = n.get()                 // 2 immediately
+n.update(|v| *v += 3)
+let old: I32 = n.replace(9)              // old = 5; current = 9
+```
+**Invalid:**
+```nx
+state text: String = String::from("a")
+let x: String = text.get()                // type error: T: Copy required
+text.with(|v| text.set(v.clone()))         // invalid reentrant same-slot access
+```
+
+### 3.3 Same-value writes and payload soundness
+
+There is deliberately **no equality short-cut**: no `T: Eq`/`PartialEq` requirement exists, equality may be expensive or semantically surprising, and `UI_LANGUAGE.md` §6.2 explicitly says every write marks dirty. `set(old.clone())` therefore marks dirty. A future explicit `set_if_changed` may use a declared equality bound but is not implicit semantics.
+
+The current C implementation's `nx_ui_state_read/write` are size-checked `memcpy` calls (`runtime/nexa-ui/nxr_ui.c` ~193–250). That representation cannot implement non-`Copy` ownership, deep cloning, drops, or mutation closures soundly. Part 6 report §14 confirms non-`Copy` payload aliases are unsound and `with/update/get_clone/replace` are not implemented in generated C. This specification requires 9B to replace or constrain that behavior before exposing those operations; it does not claim the current path meets this contract.
+
+**Valid:**
+```nx
+state count: I32 = 4
+count.set(4)                              // still invalidates; same value is not special
+```
+**Invalid:**
+```nx
+// An implementation MUST NOT optimize this to a no-op merely because T happens to compare equal.
+state payload: T = initial
+payload.set(replacement)
+```
+
+## 4. Dependency tracking
+
+### 4.1 Dynamic read sets
+
+Dependency tracking is **runtime, during render**, not compile-time static analysis. A static read set cannot precisely represent branches, loops, match arms, and runtime helper calls; dynamic tracking follows the path actually evaluated. The runtime MUST maintain a current per-component-instance read set of `StateId`s, with `StateId = (arena, instance path, ordinal)` as in §2.1. Tracking is per slot, not per field: `with`/`get` observes the whole slot; field-level dependency granularity is not specified.
+
+On entering render of instance `C`, create an empty temporary `ReadSet(C)`. Every `get`, `get_clone`, and `with` of a slot during that render records the slot. On successful render/commit, replace the previous set with the new set (remove stale reverse edges, add current edges). On failed/aborted render, no partial set is committed. A dependency read only in a branch is present exactly when that branch executed in the last successful render; a subsequent render that skips the branch removes that edge. Hooks, handlers, and tasks are not render dependency collection contexts; their reads do not add render edges.
+
+The graph is bidirectional and logically equivalent to:
+
+```text
+Map<ComponentInstanceId, Set<StateId>>   reads
+Map<StateId, Set<ComponentInstanceId>>   readers
+```
+
+The reverse map is an index, not a second source of truth. On instance unmount, remove its read set and reverse edges; on slot destruction remove all references to it. The graph must never retain a dead component or slot.
+
+### 4.2 Invalidation relationship and async
+
+A state write always dirties the **owner** instance, as the existing language contract says. A committed reader set also lets runtime/inspector identify components observing a slot and lets scheduler target work where the reader is not already reached by ordinary parent-driven reconciliation. For the current UI model, a dirty parent re-renders its descendants (including children receiving new props or shared state handles), and a write to a parent-owned handle therefore reaches its child readers through that re-render. State sharing is only possible through values/props/handlers reachable in the component tree; a global cross-tree state API is not specified. If future APIs permit non-descendant sharing, direct-reader invalidation semantics must be decided before adding them.
+
+A task suspended at `await` has **no active render read set**. It retains only captured handles/context under the task-scope rules. When it later writes, the ordinary owner-dirty rule applies; when the instance has detached, §7.4.2 governs no-visible-effect writes and drain. A task waiting does not itself constitute a render dependency and cannot keep an unmounted component in the committed tree.
+
+**Valid:**
+```nx
+view {
+    if enabled.get() { Text(text: message.get_clone()) }
+}
+// On this render: both slots are tracked if enabled is true; only enabled if false.
+```
+**Invalid:**
+```nx
+// Invalid tracker behavior: preserving `message` as a dependency forever after a successful
+// render where the branch was not taken, or recording reads from an aborted partial render.
+```
+
+## 5. Re-render scheduling
+
+### 5.1 Dirty set, frame, batching
+
+A successful `set`, `replace`, or `update` marks the owning instance dirty. Reads, handler calls without writes, derived `let` changes, and task completion without a write do not. A dirty instance is inserted at most once into the pending dirty set; repeated writes coalesce. The pending set is drained at the next host **frame tick** (the runtime's next scheduled UI commit opportunity), matching `UI_LANGUAGE.md` §6.1. “Frame” is a logical host tick, not a wall-clock duration; the platform determines tick delivery. Several writes between ticks produce one render of a component. A write during a render is forbidden (UI_LANGUAGE §6.6), and a hook write schedules the next tick, not recursive synchronous rendering.
+
+The queue may be a single deduplicated set or an equivalent per-tree queue; ordering is normative, representation is not. A scheduled component is removed from the pending set when its render attempt begins; writes after that point enqueue it for a later tick, with a per-frame render cap/open loop detection as described in §5.4. State updates themselves are immediate and are not transactionally rolled back at frame boundaries.
+
+### 5.2 Parent/child ordering and pruning
+
+Reconcile a dirty component and its affected descendants in deterministic tree order: parent render/commit before descendants receive the resulting props; lifecycle ordering remains the explicit child-first ordering in `UI_LANGUAGE.md` §8.1 (hooks run only after the relevant commit). If a parent re-render recreates a child at the same `(parent, slot, key)` identity, the child retains state and receives a render after the parent in the **same logical frame**; a new identity mounts; a removed identity unmounts. No cross-frame delay is permitted merely because a dependency chain has multiple parent/child levels.
+
+Subtree pruning is allowed only when neither a subtree root nor any descendant is dirty and the parent reconciliation has not otherwise required that subtree to be rebuilt. A dirty ancestor causes its children to be visited/re-rendered under current `UI_LANGUAGE.md` §6.4 (“a child whose parent re-rendered is always re-rendered”); implementations may avoid pure work only if observable semantics, fresh handler replacement, and prop delivery remain identical. This qualifies the broad “no dirty descendants” pruning rule: a clean subtree of a clean parent is pruned, but a child under a dirty parent is not silently skipped based on unproven prop equality.
+
+### 5.3 Loop and termination
+
+The conceptual loop is: initial root render and commit → input/event dispatch → immediate state writes → dirty marking → next frame's render/commit → lifecycle hooks → repeat. Initial rendering is started by the root runner/host, not by a state write. Event dispatch is serialized with render/hook/task segments per `UI_LANGUAGE.md` §7.5/§7.4.3. The loop ends on root unmount, explicit runtime shutdown, or host/program termination. The exact `ui::run` blocking/shutdown contract is OPEN in §13.
+
+An implementation must detect runaway hook-driven self-invalidation; UI_LANGUAGE §8.5 requires detection after N consecutive update-only frames (recommended N=50, currently provisional), with panic/diagnostic naming the component rather than silent throttling. A general event-driven application may run indefinitely until shutdown; no arbitrary total-frame limit is specified.
+
+**Valid:** two `set`s to one slot before a frame tick, then one render; a parent and its preserved child reconcile in parent-before-child order in one tick.
+**Invalid:** enqueue the same component twice for the same pending tick; render a chain over multiple ticks solely because it is a dependency chain; drop the final update because a write happened while processing an earlier dirty item.
+
+## 6. Derived values
+
+A plain `let` initialized from state is already a derived *calculation*: it runs each time its containing render executes, in source order, and is not itself a slot, state handle, dependency node, or independently invalidatable value. It is correct but may repeat work. Existing examples use this meaning (`UI_LANGUAGE.md` §6.5).
+
+A memoized derived/signal is **not specified**: OQ-UI-3 asks whether `Derived<T>` is a library value or a `derived` member form. No syntax is selected here because §2/§3 component-member grammar admits `state`, `let`, hooks, and `view`, while no accepted decision authorizes a new member production. No `derived x = expr;`, `computed(|| ...)`, or other spelling may be implemented from this document. If later approved, it must specify evaluation timing (eager on dependency invalidation versus lazy on read), cache lifetime, dynamic dependency edges, cycle handling, and equality/invalidation; it must remain equivalent across Compact/Pro.
+
+**Compact/Pro pair (ordinary per-render calculation):**
+```nx
+// Compact
+let doubled = count.get() * 2
+// Pro
+let doubled: I32 = count.get() * 2;
+```
+```nx
+// Compact
+let label = title.with(|s| s.len_bytes())
+// Pro
+let label: Usize = title.with(|s: borrow String| s.len_bytes());
+```
+These are plain bindings, not memoized-derived syntax.
+
+Valid: a Compact/Pro `let` reads state and is recalculated during render.
+Invalid: claiming that `let` preserves a cache between renders, or accepting an undeclared `derived` member as though grammar already existed. OQ-UI-19 records the syntax/memoization decision.
+
+## 7. Event handling invocation
+
+### 7.1 Dispatch contract
+
+Surface syntax remains a normal component property of `ui::Handler<E>` / `Option<ui::Handler<E>>`; there is no special parser event attribute. The committed element node holds its property name and handler identity. The runtime's dispatch index is logically `(committed element instance identity, event kind/property) -> Handler<E>`. An input source identifies the target element and event, the runtime resolves the handler from the **last committed tree**, creates/owns the event payload, and invokes the handler on the UI executor. This enables invocation of what Part 6 currently only stores.
+
+A handler created by render n remains active until render n+1 commits; at commit the new handler replaces it, matching `UI_LANGUAGE.md` §7.5. Handler sync code is serialized with render/hooks/task segments. Async handlers synchronously produce their future and the runtime spawns it on that instance's task scope (`UI_LANGUAGE.md` §7.4). A `()` return has no effect by itself; a `Future<()>` completion has no effect by itself; only state writes or other explicitly specified runtime effects can cause rendering. Event propagation/bubbling is **not supported**: event goes to exactly the emitting element handler. Multiple handlers for one same event property are not allowed as duplicate properties (E1012); an optional handler means zero or one, not a list. No handler ordering ambiguity remains.
+
+An event delivered to a detached/unmounted instance is discarded; its handler must not be called after removal from the committed tree. Handler errors are not return values; panic abort semantics remain ADR-0005. For async failures, see §9/§13. `Handler<E>` closure representation is still OQ-UI-16 (§14).
+
+**Compact/Pro pair 1:**
+```nx
+// Compact
+Button(label: "add", on_click: move |_| count.set(count.get() + 1))
+// Pro
+Button(label: "add", on_click: move |e: ui::ClickEvent| count.set(count.get() + 1));
+```
+**Compact/Pro pair 2:**
+```nx
+// Compact
+TextField(value: name, on_submit: move |_| submit(name.get_clone()))
+// Pro
+TextField(value: name, on_submit: move |e: ui::SubmitEvent| submit(name.get_clone()));
+```
+Invalid: a Pro or Compact event property containing two callbacks for the same event (E1012); a runtime dispatching an event to a stale handler after a new committed render replaced it.
+
+## 8. Lifecycle hooks invocation
+
+Timing is inherited from `UI_LANGUAGE.md` §8.1 and is normative: mount runs after the first commit of the component and **whole subtree**, children first and siblings in source order; update runs after each later commit and after children hooks; unmount begins after identity disappears, requests task cancellation first, then runs parent before children, and storage drops only after task drain. Hooks do not run concurrently with a render, handler, or one another. Hook closure registrations are refreshed on render as described in §9.3.1; `on mount` runs once, not on each registration refresh.
+
+Hooks may read/write state, invoke handlers, and call `ui::spawn` from the component's context. Existing cleanup is RAII (stored guards dropped with slots) rather than returned cleanup closures (`UI_LANGUAGE.md` §8.4, OQ-UI-13). Runtime owns task cancellation/drain; hook author chooses work and resource guards but is not responsible for forcibly cancelling task machinery. A `ui::spawn` task belongs to the component instance scope, is cancelled at unmount, and drains before state slots drop. Hook closure borrow-property exemption is confirmed: hooks are exempt from handler view-capture checks, including direct reads of `borrow` properties, as Part 4 report §6 / UI_LANGUAGE §§2.8, 8.2 document.
+
+A hook write schedules another frame. A mount write therefore causes a post-mount update render; an update write causes another update cycle. Conditional write guards are required for convergence. The existing §8.5 loop detector remains provisional at N=50 until runtime experience sets a stable bound.
+
+**Compact/Pro pair 1:**
+```nx
+// Compact
+on mount { ready.set(true) }
+// Pro
+on mount { ready.set(true); }
+```
+**Compact/Pro pair 2:**
+```nx
+// Compact
+on unmount { log("closed") }
+// Pro
+on unmount { log("closed"); }
+```
+Invalid: registering two `on update` hooks in one component (E1016); awaiting directly in a synchronous hook (E0601; spawn an async block instead).
+
+## 9. Async state
+
+There is no distinct async-state declaration grammar in UI_LANGUAGE §2/§3. Async work is an ordinary `State<T>` slot whose `T` may be an application enum encoding values such as `Loading`, `Ready(T)`, and `Failed(E)`, plus `ui::spawn` or an async handler updating that slot. A `Future<T>` is not itself a state payload contract, and no implicit async initializer is defined. This follows existing §7.4.4: failures are values and the future output is `()`; task errors should be mapped into state by user code.
+
+State re-renders render whatever enum branch is current. Loading/ready/error are not built-in tags and there is no automatic placeholder. If the owning instance unmounts while a task waits, instance task cancellation is requested; cancellation is cooperative at await points, detached writes have no visible effect, tasks drain before slot destruction (`UI_LANGUAGE.md` §7.4.2). The graph records no dependency merely because a task awaits; later state writes use ordinary invalidation (§4).
+
+**Compact/Pro pair 1 — explicit loading state:**
+```nx
+// Compact
+state remote: Remote = Remote::Loading
+// Pro
+state remote: Remote = Remote::Loading;
+```
+**Compact/Pro pair 2 — async work in hook:**
+```nx
+// Compact
+on mount { ui::spawn(load_user(id, remote)) }
+// Pro
+on mount { ui::spawn(load_user(id, remote)); }
+```
+Invalid:
+```nx
+// No grammar or semantics currently authorize this syntax:
+async state user: User = fetch_user(id)
+```
+Do not invent an async-state special form or assume task cancellation means immediate destruction. OQ-UI-20 tracks whether a first-class async-state abstraction is warranted; it is not required for ordinary enum-backed state.
+
+## 10. Error states
+
+An “error state” in UI-2027 is an **application value in ordinary state**, typically an enum variant, not a component lifecycle/failure mode. Components do not return `Result`; `?` in render is invalid (E0201), and panic aborts per ADR-0005. Async operation errors are matched and stored as a value, then rendered with ordinary `match`/`if`. The component that starts the operation is responsible for mapping its error; no parent catches child failures. Error boundaries/fallback-on-panic are not specified and cannot be implemented as recoverable semantics under panic=abort without a Core/ADR change (existing OQ-UI-6 remains open; do not resolve it here).
+
+**Compact/Pro pair 1 — error enum slot:**
+```nx
+// Compact
+state result: Remote = Remote::Loading
+// Pro
+state result: Remote = Remote::Loading;
+```
+**Compact/Pro pair 2 — render error value:**
+```nx
+// Compact
+match result.get_clone() { Remote::Failed(e) => Text(text: e), _ => Text(text: "working") }
+// Pro
+match result.get_clone() { Remote::Failed(e) => Text(text: e); _ => Text(text: "working"); };
+```
+Invalid:
+```nx
+component Screen() { view { Text(text: fetch()? ) } } // E0201: render returns Node, not Result/Option
+```
+No syntax or diagnostic code for `error state` is added; the existing state enum and Core error/value semantics suffice. Value-level modeling does not guarantee protection from panic or task cancellation.
+
+## 11. Prevention of unnecessary updates
+
+The formal eligibility rules are:
+
+1. A slot write (`set`, `replace`, `update`) marks its owner dirty unconditionally, including equal values. Read-only access never marks dirty.
+2. One instance appears at most once in the pending dirty set per frame; any number of writes coalesce. The value still changes at each write in program order.
+3. A dirty parent reconciles descendants under §5.2; a clean parent with no dirty descendant can skip its subtree. New/removed keyed identities mount/unmount as §4.6 directs.
+4. A component that has no dirty ancestor, no dirty slot of its own, no required prop/identity reconciliation, and no dirty descendant is **not** scheduled. A component under a dirty parent is rendered in accordance with §6.4 even if a value compares equal; arbitrary child memoization is not part of this contract.
+5. No equality comparator is performed by default; `Eq` is not inferred and equal `set` is still an invalidation. This is intentional, not an unimplemented optimization.
+6. A render count in tests means one invocation of a component body for one stable `ComponentInstanceId`; mounts count as initial render, commits alone do not count as extra renders, and a parent-induced child render counts. Retries after an internal failed render require explicit test classification; no retry policy is specified because runtime error handling is open.
+
+These are practical bounds, not a promise of minimal work across all platform/layout systems. A scheduler may combine dirty causes but MUST preserve immediate values, handler replacement on commit, and lifecycle order.
+
+Valid: two writes then one frame produces one owner render; a clean unrelated subtree receives zero render calls.
+Invalid: count two renders for two writes to one slot before one tick; skip a child render solely because old/new props compare equal when the parent commit requires that child to update.
+
+## 12. State consistency testing
+
+“State consistency” means at least:
+
+- after successful `set(v)`, a subsequent read in the same serialized callback and in the next render observes `v`;
+- after `update(f)`, a subsequent read observes the in-place result `f(old)`; `replace(v)` returns the exact old owned value and subsequent read returns `v`;
+- `get` is available iff `Copy`; `get_clone` yields independent owned data under `Clone`; borrowed `with` cannot escape and does not mutate;
+- each instance/ordinal has one initializer evaluation; keyed identity preserves its slot and changed identity initializes fresh;
+- a write dirties exactly the owner initially, deduplicates queueing, and reaches descendants via deterministic reconciliation; conditional read edges are replaced after commit;
+- no write occurs during render; reentrant same-slot mutation is rejected; unmount/cancellation/drain obey lifetime rules.
+
+Required 9B test categories, assigned to relevant implementation sub-milestones (not written in this session): 9B.1 operations/ownership/deep-copy/drop/reentrancy; 9B.2 dependency sets, branch switching, cleanup, event dispatch; 9B.3 dirty deduplication/batching/order/pruning/render counts; 9B.4 derived-value decision if accepted, hook order and loop guard; 9B.5 async executor, send-boundary E0603, cancellation/stale completion/errors; 9B.6 runner/shutdown/fixture and end-to-end consistency. Every Compact/Pro pair must have equivalent observable traces.
+
+Tests MUST be deterministic: use a manual frame-step driver and controllable/mock event source; use barriers/manual futures or explicit executor polls, not wall-clock sleeps or timing thresholds. A bounded render loop is appropriate: test drives one tick, inspects counts/values, and asserts no unexpected pending work; infinite-loop tests assert the deterministic loop-guard diagnostic. Fixture clocks/sequences are logical counters, not timestamps from wall time.
+
+**Valid test-driving model:** mount → inspect state → dispatch one mocked click → assert immediate value → advance one frame → assert exactly one owner render.
+**Invalid test:** sleep 16 ms and assume the host rendered exactly once; test only rendered pixels while ignoring state/dependency behavior.
+
+## 13. `ui::run` and `ui::spawn`
+
+### 13.1 `ui::spawn`
+
+Existing UI_LANGUAGE §7.4.1 specifies `ui::spawn(future: Future<()>) -> ()`, callable only with component context in hooks and handler bodies, lowered to `ui::__spawn(__ctx, future)`. It is forbidden in render-time member `let`/initializer/property evaluation (E1016) and outside a component task scope (E0602). Its future is a child of the component instance task scope under the application root scope; task segments run on the UI executor, are serialized, and cancellation/drain follow §7.4.2 and ADR-0011. It returns no handle in the current specified shape. UI-language §7.4 notes handle/cancellation conveniences as follow-up, not assumed here.
+
+A failure must be handled as a value by the async function and stored in state; `Future<()>` has no error result policy yet. Unhandled panic aborts as ADR-0005. Do not detach tasks or capture `!Send` state handles in `spawn_blocking`; worker capture has E0603 (see §18). `ui::spawn` works from lifecycle hooks and event handler body/future context, not from component render.
+
+Compact/Pro pair 1 and pair 2 are shown in §9; no separate syntax exists. Valid: `on mount { ui::spawn(work()) }`. Invalid: `let started = ui::spawn(work())` at component render scope (E1016).
+
+### 13.2 `ui::run` — [OPEN]
+
+The only current specification is provisional `ui::run(App)` in `UI_LANGUAGE.md` §9.3.9 / §9.5: a compiler-known library entry point accepting a root component with no required properties. No language keyword is warranted; intended convention is an ordinary library function/builtin, but its exact type and effects cannot be fixed before host integration. Unresolved: does it block until root unmount/shutdown or return a handle; whether there is one root or multiple; who owns the application task scope; how initial render, host frame/event loop, root unmount, program exit, and shutdown are represented; whether the return type is `()` or a runtime handle; and how preview uses the same contract. These choices interact with platform dispatcher and Phase 10 preview. OQ-UI-21 tracks resolution by 9B.6 + 9G/Phase 10 host contract; no invented callable signature is given.
+
+Valid existing provisional usage:
+```nx
+fn main() -> () { ui::run(App) }
+```
+Invalid to claim from this specification: `ui::run` is already implemented, necessarily blocks, or necessarily supports exactly one root. This example only reflects the provisional intended shape.
+
+## 14. Erased closures / OQ-UI-16
+
+**Status: OPEN, with a concrete 9B.2 resolution plan.** Do not mark resolved and do not add an ADR selecting a representation in this design-only session. UI_LANGUAGE §7.3/§9.5 and Part 6 report §§5–6/12–14 show the actual gap: Rust host mirror can store `Rc<dyn Fn(E)>` and invoke it for host tests; C stores `{fn, env, env_size}` thunks in process-lifetime arenas but has no invocation path. A decision affects ownership/drop/replacement, ABI, generated thunk function signatures, and safe event dispatch; the spec lacks enough implementation evidence to select it without inventing runtime allocator/lifecycle policy.
+
+| Candidate | Lifecycle / FFI | Call cost | Send/Sync and allocation |
+|---|---|---|---|
+| `Box<dyn Fn(E)>` (type-erased pointer + vtable) | simple owned Rust representation; direct C ABI is not stable and needs an adapter; drop semantics straightforward only where Rust owns the object | indirect call + vtable | allocates; thread traits depend on bounds (`Send` variant differs) |
+| `Rc<dyn Fn(E)>` | natural cloneable local UI handler; C cannot directly own an `Rc`, needs opaque retain/release bridge | indirect call + refcount handle | allocation; intentionally `!Send/!Sync`; fits UI-local rule |
+| Arena + generated type-erased thunk | generated C function pointer and environment pointer can cross C ABI; arena needs lifetime/reclaim/drop rules | indirect function call | arena allocation or preallocated storage; can support no-alloc only if environment placement is constrained |
+| Handle table + vtable/thunk | stable integer in nodes, central dispatch; can isolate ABI and lifecycle | table lookup + indirect call | table allocation/capacity and generation/reclamation policy required; no-alloc possible only with a bound |
+
+9B.2 must prototype at least two candidates with a capturing handler that owns non-`Copy` data, handler clone/replacement, invocation after render, replacement/unmount/drop, C-generated and Rust-host paths, and a `!Send` capture. Record allocation/no-allocation and ABI results. Resolve only when repository evidence establishes ownership/drop safety, stable C boundary, task/thread constraints, and parity for preview/native. Revisit if the backend ABI changes, allocator-free profiles need escaping handlers, or profiling shows call/lookup overhead is material. Until then handler invocation remains specified semantically but implementation must not pretend Part 6's stored thunk is callable from generated C.
+
+**Valid design status:** list alternatives and execute 9B.2 spike before enabling generated C dispatch.
+**Invalid:** casting a stored C function pointer to a guessed signature or treating the Rust host `Rc<dyn Fn>` as proof that C ABI/lifecycle is settled.
+
+## 15. Agent state inspector API
+
+The logical API is a read-only, versioned structured snapshot independent of transport. Proposed JSON envelope (schema major fixed at `1`; additive fields only within v1):
+
+```json
+{
+  "schema": "nexa.ui.state-inspector/v1",
+  "sequence": 42,
+  "tree_id": "opaque-session-id",
+  "components": [{
+    "instance_id": "opaque-stable-for-session-id",
+    "component": "app::Counter",
+    "parent_id": null,
+    "states": [{
+      "name": "count", "slot": 0, "type": "I32",
+      "state_id": "opaque-state-id", "value": {"kind":"redacted"},
+      "last_write_sequence": 41
+    }],
+    "reads_state_ids": ["opaque-state-id"]
+  }],
+  "dependencies": [{"state_id":"opaque-state-id", "reader_instance_ids":["opaque-instance-id"]}]
+}
+```
+
+IDs are session-scoped opaque values (not memory addresses); ordering of components/state slots/dependency lists is deterministic (tree preorder / slot ordinal / stable ID sort). `sequence` is a monotonically increasing logical event/update counter, not wall-clock time. Type/name/owner/dependency information is available in dev/preview and explicitly enabled debug sessions. Values MUST be redacted by default: arbitrary user types may contain credentials or personal data and Core has no universal stable serializer. An opt-in, type-directed debug formatter may expose values only when the project/user enables it; no raw memory dump. Inspector is read-only: it cannot call `set`, execute handlers, or mutate application state. Any future edit command requires explicit user approval and an audit trail, following Master Prompt §27/§13 source preservation.
+
+The wire shape is specified; the query transport (CLI, LSP request, Studio endpoint, or more than one) and authorization mechanism are OPEN OQ-UI-22 for Phase 10 Agent/Studio architecture. No transport or endpoint is claimed implemented here.
+
+Valid: a read-only inspector returns current component/slot/type/dependency metadata, redacted value, and logical update sequence.
+Invalid: serialize every `T` with debug formatting by default or accept an agent-issued state mutation without user approval.
+
+## 16. Preview state fixtures
+
+A **state fixture** is external, named, versioned preview input that supplies initial values to specific state slots before the first simulated render. It does not rewrite source, persist to the real application, or replace an initializer in production. Contract format: JSON document with schema `nexa.ui.state-fixture/v1`, keyed by fully qualified component type and state member name; repeating instances may be targeted by a stable preview instance path/key selector. Example:
+
+```json
+{
+  "schema": "nexa.ui.state-fixture/v1",
+  "component": "app::Counter",
+  "states": {"count": 7}
+}
+```
+
+Preview tooling validates fixture schema, component/slot existence, payload type and supported literal encoding; an invalid/unknown value is a preview diagnostic, not silently coerced. A fixture is applied only in explicit preview mode and takes precedence over the declared initializer for that preview instance; subsequent updates use the ordinary reactive state rules. Unsupported/unserializable `T` remains initializer-driven and is reported as not fixtureable. The fixture is not Nexa language syntax and cannot be embedded as a `state` declaration modifier.
+
+Every preview surface must label the result **SIMULATED PREVIEW** and list fixture/mock inputs; it must not imply that native events, OS lifecycle, scheduling latency, network I/O, error boundaries, or rendering are real. Real runtime state executes component initializers and real host/event/task mechanisms; preview fixture state substitutes only initial values, and preview mocks external I/O. Phase 10 owns delivery and inspector integration (Master Prompt §26 and Workstream 11). Fixture serialization rules for arbitrary user-defined types and the exact per-instance selector are OPEN OQ-UI-23; v1 contract only promises JSON-compatible scalar/enum/record values supported by the preview codec.
+
+Valid: fixture a numeric counter to 7 in preview while labeling it simulated.
+Invalid: inject fixture values into a normal app run or claim mocked fetch/network completion is real execution.
+
+## 17. Compact/Pro equivalence for reactive state
+
+The semantic model is surface-neutral. Existing state member syntax remains `state name [: T] = expr`; Compact may infer `T`, Pro requires explicit `T`; state handle operations and hooks use Core expressions/blocks. `let` is ordinary per-render binding. Async/error states are values in ordinary `State<Enum>`; `ui::spawn` is a library call, not async-state syntax. Event properties use the existing closure rule H; Pro gives explicit closure parameter types and statement terminators. Hook syntax is identical except Core block terminators. No construct in this model is Compact-only or Pro-only semantically. Memoized `derived` syntax is not approved and therefore has no Compact or Pro spelling.
+
+**State declaration pairs:**
+```nx
+// Compact
+state count = 0
+// Pro
+state count: I32 = 0;
+```
+```nx
+// Compact
+state label: String = String::from("ready")
+// Pro
+state label: String = String::from("ready");
+```
+**State operation pairs:**
+```nx
+// Compact
+count.set(count.get() + 1)
+// Pro
+count.set(count.get() + 1);
+```
+```nx
+// Compact
+items.update(|xs| xs.push(item.clone()))
+// Pro
+items.update(|xs: mut Vec<Item>| xs.push(item.clone()));
+```
+**Derived ordinary-let pairs:**
+```nx
+// Compact
+let doubled = count.get() * 2
+// Pro
+let doubled: I32 = count.get() * 2;
+```
+```nx
+// Compact
+let empty = items.with(|xs| xs.is_empty())
+// Pro
+let empty: Bool = items.with(|xs: borrow Vec<Item>| xs.is_empty());
+```
+**Async/error value pairs:** see §9–§10 declarations; both surfaces use `state remote: Remote = Remote::Loading` and normal enum matching, with only `;`/types differences. **Handler pairs:** §7 provides two. **Hook pairs:** §8 provides two. These are at least two representative Compact/Pro equivalents for each currently valid reactive construct; because there is no accepted distinct derived/async/error syntax, no imaginary syntax pairs are offered.
+
+Valid: both surface forms lower to identical state-slot ordinals, handle ops, closure capture semantics and render behavior.
+Invalid: changing state initialization frequency, ownership, dispatch, or scheduling by surface; requiring `derived` only in Compact.
+
+## 18. X-29 / E0603 interaction
+
+The boundary is the Core worker-task boundary, not the fact a closure is called “async.” Instance UI tasks run on the UI executor and are intentionally `!Send`-capable under UI_LANGUAGE §7.4.3; capturing `State<T>`, `Handler<E>`, or `ui::Context` in a UI task is permitted. A worker/blocking task that must cross threads requires `Send` captures. If it captures a `State<T>` handle (or any other `!Send`/`!Sync` value), reject with existing E0603 per `ERROR_SEMANTICS.md` §3 / UI_LANGUAGE §7.4.3/X-29. The supported workaround is to move only Send input into the worker, compute an owned Send result there, await/join it in the UI task, then write state on the UI executor.
+
+Example valid pattern:
+```nx
+on_click: move |_| async move {
+    let computed = spawn_blocking(move || compute(send_input)).await
+    result.set(computed)
+}
+```
+Invalid:
+```nx
+on_click: move |_| async move {
+    spawn_blocking(move || state.set(compute())).await // E0603: State handle crosses worker boundary
+}
+```
+
+9B.1–9B.4 are **not** blocked on X-29 because basic operations, graph, scheduling and hooks need no worker capture. 9B.5 may implement UI-executor async tasks under the already specified rules, but its worker-offload/E0603 acceptance tests and any claim of complete async-handler support are **blocked on Core's Send classification/X-29 resolution**. It may proceed only with the documented workaround and existing E0603 path enforced; it must not invent an exemption or silently capture a handle into a worker. Record the prerequisite in 9B.5 plan.
+
+Compact/Pro equivalent syntax is the same async closure rule from UI_LANGUAGE §7.4; Pro annotates handler event type. No UI diagnostic code is allocated: E0603 retains Core meaning.
+
+## 19. Open questions
+
+| ID | Exact question | Why open | What resolves it |
+|---|---|---|---|
+| OQ-UI-3 (existing) | Is memoized derived state a library `Derived<T>` or a `derived` component member, and what are its cache/invalidation semantics? | Existing document intentionally defers it; no cost evidence or approved syntax. | 9B profiling + language/ownership decision; update Compact/Pro syntax together. |
+| OQ-UI-4 (existing) | Can stale State handles be rejected statically, or is runtime panic/weak handle the only feasible contract? | Core has no component-instance lifetime type. | 9B ownership prototype; otherwise retain §6.2 runtime panic. |
+| OQ-UI-6 (existing) | Are error boundaries required, despite ADR-0005 panic=abort? | Requires product decision and possibly recoverable-panic model. | MVP 4 decision and ADR/Core error model; not resolved here. |
+| OQ-UI-12 (existing) | Should `on update` receive previous props/state rather than shadow slots? | Snapshot ownership/Clone cost is unspecified. | 9B experience with existing comparison idiom. |
+| OQ-UI-13 (existing) | Should mount hooks return cleanup closures in addition to RAII guards? | Duplicates unmount and escaping closure lifecycle. | 9B subscription API design; retain RAII until decided. |
+| OQ-UI-16 (existing) | Which erased escaping closure representation supports generated C invocation safely? | C ABI, lifetime/drop, allocation, and call strategy need evidence. | 9B.2 comparative prototype/test plan in §14; remains OPEN. |
+| OQ-UI-18 (new) | Are state payloads containing `RefCell`/`LocalCell` permitted, and how are unmediated mutations tracked? | Current E1018 only rejects references; recursive interior-mutability classification is undefined. | Core type-property policy plus sema enforcement or explicit no-unmediated-mutation contract. |
+| OQ-UI-19 (new) | Is a memoized derived value syntax, a library type, or deferred indefinitely? | No approved member grammar; OQ-UI-3 remains open. | 9B benchmark/design decision and UI_LANGUAGE additive grammar amendment. |
+| OQ-UI-20 (new) | Is first-class async state required beyond enum-backed `State<T>` plus scoped tasks? | Workstream requires async state but existing UI_LANGUAGE specifies async task/value patterns, not an async-state type or initializer. | MVP sample app/9B.5 proof; if needed specify cancellation, error, and Compact/Pro semantics. |
+| OQ-UI-21 (new) | What is the exact `ui::run` type, blocking/handle behavior, root multiplicity, and shutdown contract? | §9.3.9 is provisional and platform/preview host contract does not exist. | 9B.6 with 9G and Phase 10 host contract; no guessed signature. |
+| OQ-UI-22 (new) | Which transport exposes the logical state inspector, and how is user authorization represented? | Master Prompt asks agent APIs but does not select CLI/LSP/Studio endpoint. | Phase 10 agent/Studio API/security design; preserve versioned read-only schema. |
+| OQ-UI-23 (new) | How are arbitrary state types encoded in fixtures and how are repeated/keyed instances targeted? | Stable source identity and generic serialization are not settled. | Phase 10 preview codec design; keep unsupported values initializer-driven. |
+| Core X-29 | Is Core Send classification complete enough for E0603 on all closure capture types? | Phase 5/6 reports flag the classification as blocked; UI async worker captures depend on it. | Core Send classification and E0603 conformance tests before claiming 9B.5 worker-offload coverage. |
+
+The 13 pre-existing OPEN OQs in `UI_LANGUAGE.md` §12 remain open; none is resolved by this document. OQ-UI-16 remains OPEN. New OQs 18–23 are reactive/inspection/preview-specific. No diagnostic allocation is needed; existing E1018/E1016/E0602/E0603 and Core diagnostics cover stated invalid cases.
+
+## 20. References
+
+- `docs/ui/UI_LANGUAGE.md` §§2–3 (syntax/equivalence), §4.6 (identity), §6.1–6.7 (state/reactivity/error values), §7.3–7.5 (handlers/async dispatch), §8.1–8.5 (hooks/cleanup), §9.3.1–9.3.9 (lowering and provisional runner), §9.5 (callable builtins), §11 (diagnostics), §12 (open questions).
+- `docs/NEXA_MASTER_PROMPTS.md` Phase 09 Workstream 2 (Reactive state), Phase 10 §§26–27 / Workstream 11 (preview and agent inspection).
+- `docs/decisions/ADR-0002-dual-surface-syntax-model.md`, `ADR-0004-memory-and-ownership-model.md`, `ADR-0005-error-handling-model.md`, `ADR-0008-ui-rendering-strategy.md`, `ADR-0011-concurrency-model.md`.
+- `reports/PHASE_09_PART1_REPORT.md`; `PHASE_09_PART4_REPORT.md` §6; `PHASE_09_PART5_REPORT.md`; `PHASE_09_PART5_CLEANUP_REPORT.md` §§4–5, 9–10; `PHASE_09_PART6_REPORT.md` §§5–8, 11–14.
+- `compiler/nexa-sema/src/check/ui.rs` (state owned-type check, hook and handler checks); `runtime/nexa-ui/src/lib.rs` (Rust construction/state/handler mirror); `runtime/nexa-ui/nxr_ui.c` and `.h` (C ABI slot bytes and thunk storage); `runtime/nexa-ui/tests/` (construction-only smoke coverage).
