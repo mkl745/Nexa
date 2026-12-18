@@ -54,6 +54,10 @@ pub fn emit_c11(
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
+    emitter.check_enum_payloads();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
     emitter.emit_program();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
@@ -161,6 +165,84 @@ impl<'a> CEmitter<'a> {
                 "cannot build executable artifact: no `main` entry function found",
             );
         }
+    }
+
+    /// Temporary 9B.1d workaround: refuse enum declarations with non-Copy
+    /// payloads before C emission. The Core frontend currently loses ownership
+    /// information for these enums (see the cleanup report), so emitting them
+    /// can duplicate owners or leak them during match/bind lowering.
+    ///
+    /// MIR retains only demand-driven, monomorphized ADTs. Consequently this
+    /// validates every retained user enum that can reach generated code, but
+    /// an entirely unused source declaration never reaches this backend and is
+    /// not rejected. Builtin/opaque ADTs are excluded because they have no
+    /// user declaration span and retain their existing diagnostic paths.
+    /// Remove this gate together with the separately tracked Core sema/HIR/MIR
+    /// enum ownership fix; do not move the check into a frozen frontend stage
+    /// as part of this workaround.
+    fn check_enum_payloads(&mut self) {
+        let mut rejected_decls = BTreeSet::new();
+        for adt in &self.program.types.adts {
+            if adt.kind != AdtKind::Enum
+                || adt.role != AdtRole::User
+                || !adt.variants.iter().any(|variant| {
+                    variant
+                        .fields
+                        .iter()
+                        .any(|&ty| !self.enum_payload_is_copy(ty, &mut BTreeSet::new()))
+                })
+                || !rejected_decls.insert((adt.span.file, adt.span.start, adt.span.end))
+            {
+                continue;
+            }
+            self.err(
+                E_CODEGEN,
+                adt.span,
+                "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now",
+            );
+        }
+    }
+
+    /// Structural Copy check for an enum payload. MIR's nominal `is_copy`
+    /// flag intentionally does not classify every drop-free user aggregate as
+    /// Copy (for example, the existing `Shape::Box(Rect)` native example).
+    /// Accept those aggregates only when every nested field is also safe;
+    /// owned values, custom Drop, opaque values, and unsupported non-Copy
+    /// types remain rejected. The visiting set makes recursive ADTs fail
+    /// closed instead of recursing forever.
+    fn enum_payload_is_copy(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
+        if self.types().is_copy(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty) {
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.enum_payload_is_copy(field, visiting)),
+            MirTy::Array(inner, _) | MirTy::Range(inner) => {
+                self.enum_payload_is_copy(*inner, visiting)
+            }
+            MirTy::Adt(id) => {
+                let adt = self.types().adt(*id);
+                adt.role != AdtRole::Opaque
+                    && adt.drop_fn.is_none()
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.enum_payload_is_copy(field.ty, visiting))
+                    && adt.variants.iter().all(|variant| {
+                        variant
+                            .fields
+                            .iter()
+                            .all(|&field| self.enum_payload_is_copy(field, visiting))
+                    })
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
     }
 
     /// Whether a MIR function references a `ui`-module type or builtin.

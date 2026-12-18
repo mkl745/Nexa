@@ -65,6 +65,14 @@ Diagnostic code families are stable within schema major: E0001–0099 lexical/sy
 | W1001 | unkeyed `for` instantiates a stateful component | missing `key` |
 | W1002 | direct state write in a render expression | `set` inside view |
 
+Backend 0 also uses **E0920** for its general code-generation/contract
+failures. The temporary Phase 09 enum-payload workaround is one such contract
+failure: it reports a retained user enum with a non-Copy variant payload once
+at that enum's declaration span, before C emission. It does not assign a new
+ownership meaning to E0920 or change the existing `State<T>` guards. Its MIR
+retention/builtin boundaries and expiration condition are recorded in
+[`docs/release/KNOWN_LIMITATIONS.md`](../release/KNOWN_LIMITATIONS.md#temporary-core-enum-payload-workaround-phase-09-9b1d-workaround).
+
 ## 5. Parser recovery and diagnostic stability
 
 Lexer/parser must be total over any byte input, preserve lossless CST, use poison nodes/types, and recover at declaration/statement boundaries (`;`, `}`, item starters) without cascaded fabricated errors. Recovered parse is preview/editor-only; typechecking may continue for independent items, but production emit is blocked when any error exists. Error codes and span conventions are compatibility surface; schema breaking changes require schema major version as COMPATIBILITY_STRATEGY specifies. Suggested fixes are not part of semantic contract and may be omitted.
