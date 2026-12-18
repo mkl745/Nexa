@@ -140,6 +140,17 @@ fn result_string_replace_is_rejected_by_state_enum_gate() {
 }
 
 #[test]
+fn result_string_with_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Result<String, I32>",
+        "",
+        "Ok(String::from(\"a\"))",
+        "let result: Usize = value.with(|_| 0)",
+        "with",
+    );
+}
+
+#[test]
 fn vec_option_string_replace_is_rejected_by_state_enum_gate() {
     assert_state_enum_rejected(
         "Vec<Option<String>>",
@@ -147,6 +158,17 @@ fn vec_option_string_replace_is_rejected_by_state_enum_gate() {
         "Vec::new()",
         "let old: Vec<Option<String>> = value.replace(Vec::new())",
         "replace",
+    );
+}
+
+#[test]
+fn vec_option_string_with_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Vec<Option<String>>",
+        "",
+        "Vec::new()",
+        "let result: Usize = value.with(|_| 0)",
+        "with",
     );
 }
 
@@ -162,6 +184,17 @@ fn struct_option_string_replace_is_rejected_by_state_enum_gate() {
 }
 
 #[test]
+fn struct_option_string_with_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Holder",
+        "struct Holder { value: Option<String> }",
+        "Holder { value: Some(String::from(\"a\")) }",
+        "let result: Usize = value.with(|_| 0)",
+        "with",
+    );
+}
+
+#[test]
 fn drop_free_non_copy_user_enum_is_rejected_by_state_enum_gate() {
     assert_state_enum_rejected(
         "Choice",
@@ -169,6 +202,17 @@ fn drop_free_non_copy_user_enum_is_rejected_by_state_enum_gate() {
         "Choice::Number(1)",
         "let old: Choice = value.replace(Choice::Empty)",
         "replace",
+    );
+}
+
+#[test]
+fn drop_free_non_copy_user_enum_with_is_rejected_by_state_enum_gate() {
+    assert_state_enum_rejected(
+        "Choice",
+        "enum Choice { Empty, Number(I32) }",
+        "Choice::Number(1)",
+        "let result: Usize = value.with(|_| 0)",
+        "with",
     );
 }
 
@@ -222,6 +266,41 @@ fn struct_string_replace_and_with_emit_after_copy_guard_restriction() {
         "let old: Holder = value.replace(Holder { value: String::from(\"b\") })\n    let result: Usize = value.with(|v| v.value.len_bytes())",
     );
     emit(&source).expect("non-enum struct replace/with must emit after Step 1");
+}
+
+#[test]
+fn option_string_get_set_update_keep_existing_copy_guards() {
+    for (method, operation) in [
+        ("get", "let copied: Option<String> = value.get()"),
+        (
+            "set",
+            "let result: () = value.set(Some(String::from(\"b\")))",
+        ),
+        ("update", "let result: () = value.update(|_| ())"),
+    ] {
+        let source = state_source("", "Option<String>", "Some(String::from(\"a\"))", operation);
+        let diagnostics =
+            emit(&source).expect_err("non-Copy get/set/update must retain their Copy guards");
+        let expected =
+            format!("State<T>::{method} requires a Copy payload; T = Option<String> is not Copy");
+        assert!(
+            diagnostics.as_slice().iter().any(|diagnostic| {
+                diagnostic.code == E_CODEGEN && diagnostic.message.contains(&expected)
+            }),
+            "expected the existing {method} Copy guard, got {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn copy_user_enum_replace_and_with_remain_emittable() {
+    let source = state_source(
+        "#[derive(Copy)]\nenum Choice { Empty, Number(I32) }",
+        "Choice",
+        "Choice::Number(1)",
+        "let old: Choice = value.replace(Choice::Empty)\n    let result: I32 = value.with(|_| 7)",
+    );
+    emit(&source).expect("Copy user enums must remain supported");
 }
 
 #[test]

@@ -2,24 +2,26 @@
 
 ## 1. Executive Summary
 
-**IN PROGRESS: Steps 0–2 are implemented and the workspace is green; Step 3 is
+**IN PROGRESS: Steps 0–3 are implemented and the workspace is green; Step 4 is
 next.** Step 0 added the mandatory recursive State enum gate. Step 1 enabled
 non-enum non-Copy replace/with while preserving get/set/update guards. Step 2
 converted the three conflicting old rejection tests into successful component
-executions without deleting or weakening them.
+executions. Step 3 added sanitized String/Vec/struct runtime coverage, captures,
+Copy regressions, expanded enum/guard controls, V-01 verification, and a
+component/hook-registration case.
 
 The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 was
 **638/0/0 across 59**. Step 1's intentional intermediate run was **637/3/0**,
-with only the three reserved old assertions failing. After their Step 2 update,
-the full workspace is **640 passed / 0 failed / 0 ignored across 59 binaries**.
-Offline `cargo build -p nexa` passes at each implementation step.
+with only the three reserved old assertions failing. Step 2 restored **640/0/0**.
+Step 3 is **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
+`cargo build -p nexa` passes at each implementation step.
 
 ## 2. Session Status
 
-- Current step: **Step 2 complete; full workspace green**.
-- Next step: **Step 3**, expanding sound non-Copy runtime, rejection, capture,
-  Copy-regression, V-01, and component/hook coverage.
-- Steps 4–5: **not started**.
+- Current step: **Step 3 complete; full workspace green**.
+- Next step: **Step 4**, documenting the enabled non-Copy replace/with contract,
+  structural enum gate, retained guards, and limitations.
+- Step 5: **not started**.
 - 9B.1e and all later milestones: **not started**.
 - No parser, sema, HIR-lowering, MIR, runtime, or other frozen-stage change was
   needed or made.
@@ -45,6 +47,10 @@ Offline `cargo build -p nexa` passes at each implementation step.
   conflicts failed; log `/tmp/nexa-9b1d-step1-tests.log`.
 - Step 2 tests: `cargo test --offline --workspace --lib --tests` — **640/0/0**,
   59 result lines; log `/tmp/nexa-9b1d-step2-tests.log`.
+- Step 3 build: `cargo build --offline -p nexa` — passed; log
+  `/tmp/nexa-9b1d-step3-build.log`.
+- Step 3 tests: `cargo test --offline --workspace --lib --tests` — **652/0/0**,
+  60 result lines; log `/tmp/nexa-9b1d-step3-tests.log`.
 
 ## 4. Step 0 — Mandatory Option/Result Gate
 
@@ -172,12 +178,60 @@ Focused result: **3 passed / 0 failed**. Full workspace result: **640/0/0 across
 Step 3 remains responsible for the broader soundness/regression matrix and any
 sanitizer evidence.
 
-## 7. Step 3 — Non-Copy Runtime Tests
+## 7. Step 3 — Non-Copy Runtime and Regression Tests
 
-**PENDING.** Step 0 added only the ten enum-gate/emission tests listed above.
-Sound String/Vec/struct replace/with execution, captures, retained guards,
-Copy regressions, V-01, and the requested component/hook case have not yet been
-added or claimed.
+### Sanitized component runtime matrix
+
+New `compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs` builds generated C
+with strict warnings and `-fsanitize=address,undefined`, invokes the exported
+component, and checks its two-node tree/marker. All six tests pass:
+
+| Test | Coverage |
+| --- | --- |
+| `string_replace_and_with_are_sanitized` | String old-value return, stored replacement, borrowed `with`, and a captured Usize. |
+| `vec_i32_replace_and_with_are_sanitized` | Two allocated Vec values, old/new lengths, replace/with, and a capture. |
+| `struct_replace_and_with_are_sanitized` | A struct containing String and I32; old fields and new borrowed fields. |
+| `with_captures_and_owned_result_are_sanitized` | Borrowed String capture, move String capture, and an owned String closure result. |
+| `copy_state_operations_regress_under_sanitizers` | Copy I32 get/set/replace/with/update behavior. |
+| `non_copy_component_registers_hook_and_runs_body` | Non-Copy replace/with in the component body and in an `on mount` closure; emitted C contains `nx_ui_hook(`. |
+
+ASan address checks and UBSan remain enabled with halt-on-error. Leak checking
+is disabled **only because the existing UI state/node arenas intentionally
+retain process-lifetime allocations**. These runs therefore must not be cited
+as leak-free state storage. They found no invalid free, double-free, or UB in
+the supported cases; they are not a proof for every possible payload type.
+
+### Enum, nested, and retained-guard controls
+
+`state_enum_gate` expanded from 12 to **18 passing tests**. Step 3 added:
+
+- Result<String, I32> `with` rejection.
+- Vec<Option<String>> and struct-containing-Option<String> `with` rejections.
+- Drop-free but nominally non-Copy user-enum `with` rejection through the
+  additive gate.
+- Explicit Option<String> get/set/update checks proving their older Copy
+  diagnostics still fire.
+- A derived-Copy user-enum replace/with emission control.
+
+No MIR RuntimeOp or C codegen path for `get_clone` exists; only its frozen sema
+registration is present. Consequently no backend get_clone guard or execution
+test is claimed. Existing String/Vec get/set/update tests also remain green.
+
+### Existing regressions and hook boundary
+
+- All **23** filtered native State tests pass, including the three updated Step
+  2 tests and pre-existing Copy/reentrancy coverage.
+- Canonical `v01_toggle_end_to_end_dumps_tree` passes separately and in the full
+  workspace; its expected tree assertion was not changed.
+- The hook test proves component-body execution and hook registration only.
+  `runtime/nexa-ui/nxr_ui.c` explicitly stores hook thunks and never invokes
+  them. No hook dispatch, OQ-UI-16/OQ-UI-18 resolution, or escaping-handler
+  claim is made.
+
+Full workspace result: **652/0/0 across 60 binaries**. Non-Copy enum runtime
+support remains rejected and untested as supported behavior; the ordinary
+non-state Option/Result control remains emission-only because the separate Core
+enum ownership defect is out of scope.
 
 ## 8. Step 4 — Documentation
 
@@ -194,17 +248,17 @@ check is implemented entirely in C codegen as required.
 
 - Step 0: `95c6112` — `fix(codegen): gate non-Copy enum payloads from state ops`.
 - Step 1: `a8e7c5a` — `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
-- Step 2, this commit: `test(codegen): update 9B.1a-fix tests for non-Copy replace/with`.
+- Step 2: `203c6ff` — `test(codegen): update 9B.1a-fix tests for non-Copy replace/with`.
+- Step 3, this commit: `test(codegen): non-Copy replace/with tests (String, Vec, Struct)`.
 - Starting HEAD for this session: `532eb16` (`docs(report): Option/Result
   non-Copy soundness probe`).
-- No Step 3–5 commit exists yet.
+- No Step 4–5 commit exists yet.
 
 ## 11. What Was NOT Done
 
 - Get/set/update Copy guards were not removed or weakened; get_clone remains
   unimplemented rather than silently enabled.
-- No test was deleted or ignored; the broader Step 3 runtime/rejection matrix is
-  not complete yet.
+- No test was deleted or ignored. Documentation and the final report remain.
 - No non-Copy set/get/update/get_clone support was added.
 - No Core enum fix, drop suppression, OQ-UI-16/OQ-UI-18 work, handler/hook
   dispatch work, or 9B.1e/9B.1f/9B.1g/9B.2/9B.3 work was started.
@@ -220,9 +274,9 @@ updated after the requested 9B.1d steps are complete.
 
 ## 13. Next Session Handoff (9B.1e)
 
-9B.1e has not been started. The immediate continuation is **9B.1d Step 3**, not
-9B.1e: add the specified sound String/Vec/struct runtime tests, closure
-captures, enum/nested rejections, retained guards, Copy regressions, V-01, and
-the requested component/hook case; then update this report and make the separate
-Step 3 commit. Do not begin 9B.1e until the final 9B.1d report explicitly hands
-off.
+9B.1e has not been started. The immediate continuation is **9B.1d Step 4**, not
+9B.1e: update `docs/runtime/RUNTIME_API.md` or the equivalent State contract and
+cross-reference `docs/release/KNOWN_LIMITATIONS.md`, including the enum gate,
+retained Copy-only operations, sanitizer/leak scope, and hook-dispatch boundary.
+Then make the separate Step 4 documentation commit. Do not begin 9B.1e until
+the final 9B.1d report explicitly hands off.
