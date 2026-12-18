@@ -95,6 +95,18 @@ typedef void (*nx_ui_update_adapter)(void *env, void *slot);
 #define NX_UI_HOOK_UPDATE 1
 #define NX_UI_HOOK_UNMOUNT 2
 
+/* -- dependency-tracking identities ---------------------------------------
+ *
+ * The current C runtime has one arena per embedded UI runtime.  These are
+ * stable, arena-local handles rather than pointers: a component id identifies
+ * an entry in the context arena (whose parent/slot/key frames form the full
+ * instance path), and a state id identifies an entry in the state arena
+ * (whose ctx/ordinal fields form the logical StateId).  Keeping the handles
+ * as keys lets later write-side invalidation resolve a slot's readers in
+ * constant time without exposing arena pointers in generated code. */
+typedef uint64_t nx_ui_component_id;
+typedef uint64_t nx_ui_state_id;
+
 /* -- context (§9.1: instance identity is the path of (slot, key) frames) -- */
 uint64_t nx_ui_context_root(void);
 uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key);
@@ -125,7 +137,13 @@ bool nx_ui_state_is_fresh(uint64_t state);
  * entry point exists. Since 9B.1d this transfers old ownership for supported
  * non-Copy non-enum payloads as well as Copy payloads; structurally non-Copy
  * enums remain rejected by codegen. See docs/ui/STATE_MODEL.md §3. */
+/* `nx_ui_state_read` records a render dependency when a component render is
+ * active.  The untracked form is for ownership-transfer internals such as
+ * State::replace, whose old-value copy is not one of §4.1's get/get_clone/with
+ * dependency-read operations.  Both forms preserve the existing size checks
+ * and value-return behavior. */
 void nx_ui_state_read(uint64_t state, void *out, size_t size);
+void nx_ui_state_read_untracked(uint64_t state, void *out, size_t size);
 void nx_ui_state_write(uint64_t state, const void *value, size_t size);
 /* Drop the previous initialized payload (when registered) before copying the
  * incoming owned representation. Intended for non-Copy State::set only. */
@@ -139,6 +157,31 @@ int64_t nx_ui_state_update(uint64_t state, size_t size, nx_ui_update_adapter ada
 int64_t nx_ui_state_with(uint64_t state, size_t size,
                          nx_ui_with_adapter adapter,
                          void *env, void *out);
+
+/* -- render dependency collection (STATE_MODEL §4) ------------------------
+ *
+ * A component render pushes an independent temporary read set.  Reads record
+ * only into the top frame; commit atomically replaces that component's
+ * committed read set and maintains the reverse reader index.  Abort discards
+ * the temporary set and leaves the previous committed graph untouched.
+ * Nested components therefore attribute reads to their own innermost ctx. */
+void nx_ui_render_begin(nx_ui_component_id ctx);
+void nx_ui_render_commit(nx_ui_component_id ctx);
+void nx_ui_render_abort(nx_ui_component_id ctx);
+
+/* Read-only inspection of the committed graph.  Unknown/empty sets have count
+ * zero; membership queries return false.  These functions do not record reads. */
+size_t nx_ui_dependency_read_count(nx_ui_component_id ctx);
+bool nx_ui_dependency_has_read(nx_ui_component_id ctx, nx_ui_state_id state);
+size_t nx_ui_dependency_reader_count(nx_ui_state_id state);
+bool nx_ui_dependency_has_reader(nx_ui_state_id state, nx_ui_component_id ctx);
+
+/* Graph-only cleanup entry points for a future unmount/slot-destruction
+ * path.  They remove all committed and in-flight references without destroying
+ * context records, state payloads, or arena storage; actual lifecycle teardown
+ * remains 9B.4 work. */
+void nx_ui_dependency_remove_component(nx_ui_component_id ctx);
+void nx_ui_dependency_remove_state(nx_ui_state_id state);
 
 /* -- handlers (§9.3.5 rule H: `ui::Handler::new`) ------------------------ */
 /* LEGACY thunk form (pre-ADR-0020 codegen, design-b §4.1).  Stores the

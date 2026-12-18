@@ -80,7 +80,7 @@ byte storage. The generated-C contract through Phase 09 9B.1f-impl-b is:
 | slot creation | `nx_ui_state_slot(ctx, ordinal, size)` or `nx_ui_state_slot_with_drop(ctx, ordinal, size, drop_fn)` + `nx_ui_state_is_fresh` | one fresh-guarded initializer run per `(instance, ordinal)`; drop callback and size are fixed for the slot |
 | `get` | `nx_ui_state_read(state, &out, size)` | `T: Copy` only; non-Copy payloads remain E0920 |
 | `set` | Copy: `nx_ui_state_write(state, &value, size)`; drop-bearing non-Copy: `nx_ui_state_write_drop(state, &value, size)` | Copy and tested non-Copy non-enum payloads (`String`, `Vec<I32>`, owned structs); drop old initialized value before storing incoming owner |
-| `replace` | size-checked read into `old`, then raw `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T`; never uses drop-write |
+| `replace` | `nx_ui_state_read_untracked(state, &old, size)`, then raw `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T`; never uses drop-write; the old-value ownership copy is not a §4 dependency read |
 | `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | Copy and supported non-Copy **non-enum** payloads; synchronous shared borrow |
 | `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | `T: Copy` only; non-Copy mutable lifecycle work remains unimplemented |
 | `get_clone` | `UiStateGetClone` → size-checked `nx_ui_state_read` into staging storage; Copy/resource-free values are assigned to the result, supported owned non-Copy values use `nx_clone_<MirTyId>(&tmp, &result)` | Copy payloads and supported non-Copy non-enum payloads; returns an independent owned `T`; unsupported payloads retain E0920 gates |
@@ -236,6 +236,92 @@ separate from this generated-C contract.
 See `docs/ui/STATE_MODEL.md` for the abstract State model,
 `docs/release/KNOWN_LIMITATIONS.md` for current deviations, and
 `reports/PHASE_09_9B1D_REPORT.md` for the phase evidence and exact test matrix.
+
+#### Render dependency collection (STATE_MODEL §4 / 9B.3a)
+
+Component functions lowered with the hidden first `__ctx: ui::Context`
+parameter emit render markers at their function boundaries. The emitter
+recognizes that hidden parameter without changing HIR or MIR:
+
+```c
+/* component entry, after emitter-only local initialization */
+nx_ui_render_begin(__ctx);
+/* ... component body and dynamic state reads ... */
+nx_ui_render_commit(__ctx); /* ordinary MIR return */
+```
+
+An explicit MIR `Abort` terminator emits `nx_ui_render_abort(__ctx)` before the
+panic/abort path. Component render has no recoverable error return, so every
+ordinary `Return` is a successful commit; there is no invented early-error
+return convention. Ordinary functions do not emit these markers. Nested
+components push independent frames, and only the innermost active frame receives
+new reads, so a child's reads are not attributed to its parent.
+
+The concrete C identity types are stable arena-local handles, not pointers:
+
+```c
+typedef uint64_t nx_ui_component_id; /* context-arena handle: full instance path */
+typedef uint64_t nx_ui_state_id;     /* state-arena handle: (ctx, ordinal) */
+```
+
+The context record retains the parent/slot/key path, and the state record
+retains its owning context and ordinal. Thus the handles preserve the logical
+`StateId = (arena, instance path, ordinal)` identity while allowing later
+write-side code to find a slot's readers through its state handle. The current
+embedded runtime has one arena per translation unit; no cross-arena global state
+API is introduced.
+
+The committed graph lives in the UI runtime's existing process-global arena
+family:
+
+- `nxui_reads`: `Map<ComponentInstanceId, Set<StateId>>`, the source of truth
+  for each component's committed reads;
+- each `nx_ui_state_rec.readers`: `Set<ComponentInstanceId>`, the derived
+  reverse index for that slot;
+- `nxui_render_stack`: independent temporary `ReadSet(C)` frames for nested
+  renders.
+
+`get` and `get_clone` use `nx_ui_state_read`, which records a whole-slot edge
+when a render is active. `nx_ui_state_with` records the same edge before its
+synchronous adapter. `replace` deliberately uses
+`nx_ui_state_read_untracked` for its old-value ownership transfer: §4.1 lists
+`get`, `get_clone`, and `with`, not the internal read portion of `replace`.
+`set` and `update` do not record reads. With no active render frame, all of
+these read paths are tracking no-ops; handler, hook, and task reads therefore
+do not acquire render edges merely by being invoked outside render.
+
+`nx_ui_render_commit(ctx)` transfers the temporary set to the committed map,
+removes stale reverse edges, and adds current edges. A later render that skips
+a branch therefore removes that branch's old edge. `nx_ui_render_abort(ctx)`
+discards only the temporary set and leaves the last successful graph unchanged.
+The inspection entry points are:
+
+```c
+size_t nx_ui_dependency_read_count(nx_ui_component_id ctx);
+bool nx_ui_dependency_has_read(nx_ui_component_id ctx, nx_ui_state_id state);
+size_t nx_ui_dependency_reader_count(nx_ui_state_id state);
+bool nx_ui_dependency_has_reader(nx_ui_state_id state,
+                                 nx_ui_component_id ctx);
+```
+
+`nx_ui_dependency_remove_component(ctx)` and
+`nx_ui_dependency_remove_state(state)` are graph-only cleanup hooks for a
+future unmount/slot-destruction path. They remove dead forward, reverse, and
+in-flight references without destroying context records, payloads, or arena
+storage; actual lifecycle teardown remains 9B.4 work.
+
+The Rust host mirror provides the same semantics through `DependencyTable`,
+`ComponentInstanceId = Context`, and `StateId { context, ordinal }`.
+`UiRuntime::render_begin`, `render_commit`, and `render_abort` drive host-side
+renders explicitly. `State::get`, `get_clone`, and `with` record through the
+shared table; reads outside a host render do not. Awaited tasks have no active
+render set, and this session does not add an async executor or dependency
+tracking for suspension.
+
+**Not implemented in 9B.3a:** dirty marking (9B.3b), dirty-set re-render
+scheduling (9B.3c), `ui::run`, real handler dispatch, lifecycle invocation, or
+automatic unmount/slot teardown. The committed graph is ready for the later
+write-side lookup; no write currently marks a reader dirty.
 
 ### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
 

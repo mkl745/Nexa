@@ -702,3 +702,80 @@ int main(void) {
     assert!(full.contains("nx_ui_hook_set_erased("));
     assert!(!full.contains("\n    nx_ui_hook("));
 }
+
+#[test]
+fn render_markers_are_emitted_only_for_component_functions() {
+    let source = r#"use ui::State;
+pub component Marker() {
+    state flag: Bool = true
+    let selected: Bool = flag.get()
+    view {
+        if selected { Text(text: "yes") } else { Text(text: "no") }
+    }
+}
+pub fn ordinary() -> I32 { 1 }
+"#;
+    let (c, _) = emit_source("render_markers", source).expect("marker fixture must emit");
+    assert!(c.contains("nx_u_ordinary"), "ordinary function was retained");
+    assert_eq!(
+        c.matches("    nx_ui_render_begin(_l").count(),
+        1,
+        "only the component should push a render context:\n{c}"
+    );
+    assert_eq!(
+        c.matches("    nx_ui_render_commit(_l").count(),
+        1,
+        "only the component should commit a render context:\n{c}"
+    );
+    assert!(c.contains("nx_ui_render_begin(_l1);"));
+    assert!(c.contains("nx_ui_render_commit(_l1);"));
+}
+
+#[test]
+fn generated_component_commits_and_replaces_dependency_reads() {
+    let source = r#"use ui::State;
+pub component DependencyComponent() {
+    state cond: Bool = true
+    state message: Bool = true
+    let selected: Bool = cond.get() && message.get()
+    view {
+        if selected { Text(text: "yes") } else { Text(text: "no") }
+    }
+}
+"#;
+    let (c, _) = emit_source("dependency_component", source)
+        .expect("dependency component must emit");
+    let harness = r#"
+#include <assert.h>
+int main(void) {
+    uint64_t root = nx_ui_context_root();
+    uint64_t first = nx_u_DependencyComponent(root);
+    (void)first;
+    uint64_t cond = nx_ui_state_slot(root, 0, sizeof(bool));
+    uint64_t message = nx_ui_state_slot(root, 1, sizeof(bool));
+    assert(nx_ui_dependency_read_count(root) == 2);
+    assert(nx_ui_dependency_has_read(root, cond));
+    assert(nx_ui_dependency_has_read(root, message));
+    assert(nx_ui_dependency_has_reader(cond, root));
+    assert(nx_ui_dependency_has_reader(message, root));
+
+    /* Short-circuiting skips message.get() on the next render. */
+    bool off = false;
+    nx_ui_state_write(cond, &off, sizeof off);
+    uint64_t second = nx_u_DependencyComponent(root);
+    (void)second;
+    assert(nx_ui_dependency_read_count(root) == 1);
+    assert(nx_ui_dependency_has_read(root, cond));
+    assert(!nx_ui_dependency_has_read(root, message));
+    assert(!nx_ui_dependency_has_reader(message, root));
+    return 0;
+}
+"#;
+    let (_, output) = execute_c("dependency_component", &c, harness);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "generated dependency component failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

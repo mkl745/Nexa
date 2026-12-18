@@ -156,6 +156,147 @@ static int reentrant_write_probe(void) {
     return 0;
 }
 
+static int32_t dependency_read_i32(uint64_t state) {
+    int32_t out = 0;
+    /* C has no separate get_clone entry point: get_clone uses this same
+     * size-checked read before its type-specific clone/assignment step. */
+    nx_ui_state_read(state, &out, sizeof out);
+    return out;
+}
+
+static void dependency_read_env(void *opaque) {
+    uint64_t state = *(const uint64_t *)opaque;
+    (void)dependency_read_i32(state);
+}
+
+static void dependency_hook_read(void *opaque) {
+    dependency_read_env(opaque);
+}
+
+static void dependency_handler_read(void *opaque, void *event, size_t event_size) {
+    (void)event;
+    (void)event_size;
+    dependency_read_env(opaque);
+}
+
+static void test_dependency_tracking(void) {
+    uint64_t base = nx_ui_context_root();
+    uint64_t basic = nx_ui_context_child(base, 20, nx_ui_key_none());
+    uint64_t shared_a = nx_ui_context_child(base, 21, nx_ui_key_none());
+    uint64_t shared_b = nx_ui_context_child(base, 22, nx_ui_key_none());
+    uint64_t x = nx_ui_state_slot(basic, 100, sizeof(int32_t));
+    uint64_t y = nx_ui_state_slot(basic, 101, sizeof(int32_t));
+    int32_t initial_x = 4;
+    int32_t initial_y = 9;
+    int32_t out = 0;
+    nx_ui_state_write(x, &initial_x, sizeof initial_x);
+    nx_ui_state_write(y, &initial_y, sizeof initial_y);
+
+    /* Non-render reads do not create edges. */
+    assert(dependency_read_i32(x) == 4);
+    assert(nx_ui_dependency_reader_count(x) == 0);
+
+    /* Actual handler and hook adapters are also non-render contexts. */
+    nx_ui_hook_set_erased(shared_a, NX_UI_HOOK_MOUNT, dependency_hook_read,
+                          NULL, &x, sizeof x);
+    nx_ui_hook_invoke(shared_a, NX_UI_HOOK_MOUNT);
+    nx_ui_hook_clear(shared_a, NX_UI_HOOK_MOUNT);
+    uint64_t dependency_handler = nx_ui_handler_new_erased(
+        dependency_handler_read, NULL, &x, sizeof x);
+    nx_ui_handler_call(dependency_handler, NULL, 0);
+    nx_ui_handler_drop(dependency_handler);
+    assert(nx_ui_dependency_reader_count(x) == 0);
+
+    /* get, get_clone's read path, and with all record whole-slot reads. */
+    nx_ui_render_begin(basic);
+    assert(dependency_read_i32(x) == 4);
+    assert(dependency_read_i32(x) == 4); /* duplicate get_clone edge */
+    assert(nx_ui_state_with(x, sizeof out, with_add_one, NULL, &out) == 0);
+    assert(out == 5);
+    assert(dependency_read_i32(y) == 9);
+    assert(nx_ui_dependency_read_count(basic) == 0); /* temporary only */
+    nx_ui_render_commit(basic);
+    assert(nx_ui_dependency_read_count(basic) == 2);
+    assert(nx_ui_dependency_has_read(basic, x));
+    assert(nx_ui_dependency_has_read(basic, y));
+    assert(nx_ui_dependency_has_reader(x, basic));
+    assert(nx_ui_dependency_has_reader(y, basic));
+
+    /* Multiple components observing one slot extend its reverse set. */
+    nx_ui_render_begin(shared_a);
+    assert(dependency_read_i32(x) == 4);
+    nx_ui_render_commit(shared_a);
+    nx_ui_render_begin(shared_b);
+    assert(nx_ui_state_with(x, sizeof out, with_add_one, NULL, &out) == 0);
+    nx_ui_render_commit(shared_b);
+    assert(nx_ui_dependency_reader_count(x) == 3);
+    assert(nx_ui_dependency_has_reader(x, basic));
+    assert(nx_ui_dependency_has_reader(x, shared_a));
+    assert(nx_ui_dependency_has_reader(x, shared_b));
+
+    /* A successful render with only y recorded replaces the old {x,y} set. */
+    nx_ui_render_begin(basic);
+    assert(dependency_read_i32(y) == 9);
+    nx_ui_render_commit(basic);
+    assert(!nx_ui_dependency_has_read(basic, x));
+    assert(!nx_ui_dependency_has_reader(x, basic));
+    assert(nx_ui_dependency_has_read(basic, y));
+    assert(nx_ui_dependency_reader_count(x) == 2); /* other readers remain */
+
+    /* Abort preserves the last successful {y} set despite reading x. */
+    nx_ui_render_begin(basic);
+    assert(dependency_read_i32(x) == 4);
+    nx_ui_render_abort(basic);
+    assert(!nx_ui_dependency_has_read(basic, x));
+    assert(nx_ui_dependency_has_read(basic, y));
+    assert(!nx_ui_dependency_has_reader(x, basic));
+    assert(nx_ui_dependency_has_reader(y, basic));
+
+    /* Nested renders attribute reads to the innermost component context. */
+    uint64_t parent = nx_ui_context_child(base, 23, nx_ui_key_none());
+    uint64_t nested = nx_ui_context_child(parent, 24, nx_ui_key_none());
+    uint64_t parent_state = nx_ui_state_slot(parent, 102, sizeof(int32_t));
+    uint64_t nested_state = nx_ui_state_slot(nested, 103, sizeof(int32_t));
+    int32_t parent_initial = 12;
+    int32_t nested_initial = 13;
+    nx_ui_state_write(parent_state, &parent_initial, sizeof parent_initial);
+    nx_ui_state_write(nested_state, &nested_initial, sizeof nested_initial);
+    nx_ui_render_begin(parent);
+    assert(dependency_read_i32(parent_state) == 12);
+    nx_ui_render_begin(nested);
+    assert(dependency_read_i32(nested_state) == 13);
+    nx_ui_render_commit(nested);
+    assert(nx_ui_dependency_has_read(nested, nested_state));
+    assert(!nx_ui_dependency_has_read(parent, nested_state));
+    assert(nx_ui_dependency_has_reader(nested_state, nested));
+    assert(!nx_ui_dependency_has_reader(nested_state, parent));
+    nx_ui_render_commit(parent);
+    assert(nx_ui_dependency_has_read(parent, parent_state));
+    assert(!nx_ui_dependency_has_read(parent, nested_state));
+
+    /* Replace's old-value ownership copy is not a §4 dependency read. */
+    uint64_t replace_ctx = nx_ui_context_child(base, 25, nx_ui_key_none());
+    uint64_t replace_state = nx_ui_state_slot(replace_ctx, 104, sizeof(int32_t));
+    int32_t replace_initial = 20;
+    int32_t replacement = 21;
+    nx_ui_state_write(replace_state, &replace_initial, sizeof replace_initial);
+    nx_ui_render_begin(replace_ctx);
+    nx_ui_state_read_untracked(replace_state, &out, sizeof out);
+    nx_ui_state_write(replace_state, &replacement, sizeof replacement);
+    nx_ui_render_commit(replace_ctx);
+    assert(nx_ui_dependency_read_count(replace_ctx) == 0);
+    assert(nx_ui_dependency_reader_count(replace_state) == 0);
+
+    /* Graph-only cleanup hooks remove dead forward and reverse references. */
+    nx_ui_dependency_remove_component(shared_a);
+    assert(nx_ui_dependency_read_count(shared_a) == 0);
+    assert(!nx_ui_dependency_has_reader(x, shared_a));
+    assert(nx_ui_dependency_has_reader(x, shared_b));
+    nx_ui_dependency_remove_state(y);
+    assert(!nx_ui_dependency_has_read(basic, y));
+    assert(nx_ui_dependency_reader_count(y) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--nested-update") == 0) {
         uint64_t state = nx_ui_state_slot(nx_ui_context_root(), 90, sizeof(int32_t));
@@ -310,6 +451,9 @@ int main(int argc, char **argv) {
     nx_ui_hook(root, NX_UI_HOOK_UPDATE, thunk);
     nx_ui_hook(root, NX_UI_HOOK_UNMOUNT, thunk);
     test_erased_hooks(root);
+
+    /* -- render dependency collection (STATE_MODEL §4) ------------------ */
+    test_dependency_tracking();
 
     /* -- element tree: Column(gap: 4) { Text, Button } ------------------- */
     uint64_t text_ctx = nx_ui_context_child(child, 1, nx_ui_key_none());

@@ -16,7 +16,9 @@ use nexa_mir::{
     MirTy, MirTyId, MirTypeArena, MirUnaryOp, Operand, Place, Projection, RuntimeOp, Rvalue,
     StatementKind, TerminatorKind, VerifiedMir, operand_ty, place_ty,
 };
-use nexa_sema::builtins::{DEF_LOCAL_CELL, DEF_LOCAL_SHARED, DEF_REF_CELL, DEF_UI_STATE, DEF_WEAK};
+use nexa_sema::builtins::{
+    DEF_LOCAL_CELL, DEF_LOCAL_SHARED, DEF_REF_CELL, DEF_UI_CONTEXT, DEF_UI_STATE, DEF_WEAK,
+};
 use nexa_source::{SourceMap, Span};
 
 const NXR_CORE_H: &str = include_str!("../../../runtime/nxr-core/nxr_core.h");
@@ -1815,6 +1817,27 @@ impl<'a> CEmitter<'a> {
         self.out.push(')');
     }
 
+    /// Component functions are lowered as ordinary MIR functions with a
+    /// hidden, first `__ctx: ui::Context` parameter.  Recognize that exact
+    /// hidden parameter rather than changing the frozen HIR/MIR schemas.
+    fn component_context(&self, f: &MirFn) -> Option<LocalId> {
+        if f.arg_count == 0 {
+            return None;
+        }
+        let param = f.locals.get(1)?;
+        if param.name.as_deref() != Some("__ctx") {
+            return None;
+        }
+        let MirTy::Adt(aid) = self.types().get(param.ty) else {
+            return None;
+        };
+        if self.types().adt(*aid).source_def == Some(DEF_UI_CONTEXT) {
+            Some(param.id)
+        } else {
+            None
+        }
+    }
+
     fn emit_fn_def(&mut self, f: &MirFn) {
         self.reset_line_directive();
         self.emit_line_directive(f.span);
@@ -1825,6 +1848,11 @@ impl<'a> CEmitter<'a> {
         for l in f.locals.iter().skip(1 + f.arg_count) {
             let lt = self.c_ty(l.ty);
             let _ = writeln!(self.out, "    {lt} _l{} = {{0}};", l.id.0);
+        }
+        if let Some(ctx) = self.component_context(f) {
+            // Local initialization is emitter bookkeeping; this is the first
+            // executable component operation and precedes slots/view reads.
+            let _ = writeln!(self.out, "    nx_ui_render_begin(_l{});", ctx.0);
         }
         for (bi, bb) in f.blocks.iter().enumerate() {
             let _ = writeln!(self.out, "bb{bi}:;");
@@ -1865,6 +1893,11 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    goto bb{};", target.0);
             }
             TerminatorKind::Return => {
+                if let Some(ctx) = self.component_context(f) {
+                    // Component render has no recoverable error return: every
+                    // ordinary MIR return is a successful render/commit.
+                    let _ = writeln!(self.out, "    nx_ui_render_commit(_l{});", ctx.0);
+                }
                 self.out.push_str("    return _l0;\n");
             }
             TerminatorKind::Unreachable => {
@@ -1872,6 +1905,11 @@ impl<'a> CEmitter<'a> {
             }
             TerminatorKind::Abort { msg } => {
                 let m = self.emit_operand(f, msg);
+                if let Some(ctx) = self.component_context(f) {
+                    // Panic/abort is the component render's failure path.  It
+                    // discards the temporary set rather than committing it.
+                    let _ = writeln!(self.out, "    nx_ui_render_abort(_l{});", ctx.0);
+                }
                 let (file, line) = self.span_loc(term.span);
                 let id = self.next_tmp();
                 let _ = writeln!(self.out, "    nx_str _pm{id} = {m};");
@@ -2624,7 +2662,7 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    {{ {tc} _sr{h} = ({tc}){{0}};");
                 let _ = writeln!(
                     self.out,
-                    "      nx_ui_state_read({st}, &_sr{h}, sizeof({tc}));"
+                    "      nx_ui_state_read_untracked({st}, &_sr{h}, sizeof({tc}));"
                 );
                 let _ = writeln!(
                     self.out,
