@@ -35,6 +35,15 @@ typedef struct {
     uint64_t key;
 } nx_ui_ctx_rec;
 
+/* A small insertion-ordered set used for committed reads, reverse readers,
+ * and temporary render reads.  IDs are arena handles, never pointers into a
+ * reallocating arena. */
+typedef struct {
+    uint64_t *items;
+    size_t len;
+    size_t cap;
+} nx_ui_id_set;
+
 typedef struct {
     uint64_t ctx;
     uint64_t ordinal;
@@ -43,12 +52,26 @@ typedef struct {
     bool fresh;
     bool initialized;
     nx_ui_drop_fn drop_fn;
+    /* Reverse index: component instance ids observing this slot.  The
+     * committed per-component read sets are the source of truth; this array
+     * is maintained as their derived index. */
+    nx_ui_id_set readers;
     /* Number of active shared `with` borrows on this slot.  Reads and nested
      * `with` calls are allowed; writes while this is nonzero are rejected. */
     size_t with_depth;
     bool updating;
     bool dropping;
 } nx_ui_state_rec;
+
+typedef struct {
+    nx_ui_component_id ctx;
+    nx_ui_id_set reads;
+} nx_ui_read_rec;
+
+typedef struct {
+    nx_ui_component_id ctx;
+    nx_ui_id_set reads;
+} nx_ui_render_frame;
 
 typedef struct {
     nx_ui_thunk thunk;
@@ -109,6 +132,21 @@ static struct {
     size_t cap;
 } nxui_states;
 
+/* Committed per-component read sets (the source of truth) and the active
+ * nested-render stack.  Both live in the same process-global UI arena as the
+ * existing context and state arenas. */
+static struct {
+    nx_ui_read_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_reads;
+
+static struct {
+    nx_ui_render_frame *items;
+    size_t len;
+    size_t cap;
+} nxui_render_stack;
+
 static struct {
     nx_ui_handler_rec *items;
     size_t len;
@@ -150,6 +188,44 @@ static void *nxui_grow(void *items, size_t *cap, size_t len, size_t elem) {
     void *p = nx_realloc(items, next * elem);
     *cap = next;
     return p;
+}
+
+static bool nxui_id_set_contains(const nx_ui_id_set *set, uint64_t value) {
+    for (size_t i = 0; i < set->len; i++) {
+        if (set->items[i] == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nxui_id_set_add(nx_ui_id_set *set, uint64_t value) {
+    if (nxui_id_set_contains(set, value)) {
+        return;
+    }
+    set->items = nxui_grow(set->items, &set->cap, set->len, sizeof(*set->items));
+    set->items[set->len++] = value;
+}
+
+static void nxui_id_set_remove(nx_ui_id_set *set, uint64_t value) {
+    for (size_t i = 0; i < set->len; i++) {
+        if (set->items[i] != value) {
+            continue;
+        }
+        if (i + 1 < set->len) {
+            memmove(&set->items[i], &set->items[i + 1],
+                    (set->len - i - 1) * sizeof(*set->items));
+        }
+        set->len--;
+        return;
+    }
+}
+
+static void nxui_id_set_free(nx_ui_id_set *set) {
+    nx_free(set->items);
+    set->items = NULL;
+    set->len = 0;
+    set->cap = 0;
 }
 
 static uint64_t nxui_nonzero(uint64_t k) {
@@ -280,6 +356,9 @@ static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
     rec->fresh = true;
     rec->initialized = false;
     rec->drop_fn = drop_fn;
+    rec->readers.items = NULL;
+    rec->readers.len = 0;
+    rec->readers.cap = 0;
     rec->with_depth = 0;
     rec->updating = false;
     rec->dropping = false;
@@ -330,7 +409,17 @@ static void nxui_check_access(const nx_ui_state_rec *rec) {
     }
 }
 
-void nx_ui_state_read(uint64_t state, void *out, size_t size) {
+/* Record into the innermost active render only.  Committed maps are not
+ * touched here, so aborting a render cannot leak a partial dependency. */
+static void nxui_record_read(uint64_t state) {
+    if (nxui_render_stack.len == 0) {
+        return;
+    }
+    nx_ui_render_frame *frame = &nxui_render_stack.items[nxui_render_stack.len - 1];
+    nxui_id_set_add(&frame->reads, state);
+}
+
+static void nxui_state_read_impl(uint64_t state, void *out, size_t size, bool track) {
     nx_ui_state_rec *rec = nxui_state(state);
     nxui_check_access(rec);
     if (rec->size != size) {
@@ -339,6 +428,17 @@ void nx_ui_state_read(uint64_t state, void *out, size_t size) {
     if (size > 0) {
         memcpy(out, rec->bytes, size);
     }
+    if (track) {
+        nxui_record_read(state);
+    }
+}
+
+void nx_ui_state_read(uint64_t state, void *out, size_t size) {
+    nxui_state_read_impl(state, out, size, true);
+}
+
+void nx_ui_state_read_untracked(uint64_t state, void *out, size_t size) {
+    nxui_state_read_impl(state, out, size, false);
 }
 
 void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
@@ -401,6 +501,8 @@ int64_t nx_ui_state_with(uint64_t state, size_t size,
         return 3;
     }
 
+    /* `with` observes the whole slot, including for non-Copy payloads. */
+    nxui_record_read(state);
     rec->with_depth++;
     /* The adapter runs inline and cannot retain either pointer.  Reacquire
      * the record afterwards: a closure may create another slot, growing the
@@ -409,6 +511,159 @@ int64_t nx_ui_state_with(uint64_t state, size_t size,
     rec = nxui_state(state);
     rec->with_depth--;
     return 0;
+}
+
+/* -- render dependency graph ---------------------------------------------- */
+
+static nx_ui_read_rec *nxui_read_find(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_reads.len; i++) {
+        if (nxui_reads.items[i].ctx == ctx) {
+            return &nxui_reads.items[i];
+        }
+    }
+    return NULL;
+}
+
+static nx_ui_read_rec *nxui_read_ensure(nx_ui_component_id ctx) {
+    nx_ui_read_rec *rec = nxui_read_find(ctx);
+    if (rec != NULL) {
+        return rec;
+    }
+    nxui_reads.items = nxui_grow(nxui_reads.items, &nxui_reads.cap,
+                                 nxui_reads.len, sizeof(nx_ui_read_rec));
+    nx_ui_read_rec *fresh = &nxui_reads.items[nxui_reads.len++];
+    fresh->ctx = ctx;
+    fresh->reads.items = NULL;
+    fresh->reads.len = 0;
+    fresh->reads.cap = 0;
+    return fresh;
+}
+
+static void nxui_check_render_context(nx_ui_component_id ctx) {
+    if (ctx == 0 || ctx > nxui_ctxs.len) {
+        nx_panic_cstr("invalid ui render context", "<nxr-ui>", 0);
+    }
+}
+
+void nx_ui_render_begin(nx_ui_component_id ctx) {
+    nxui_check_render_context(ctx);
+    for (size_t i = 0; i < nxui_render_stack.len; i++) {
+        if (nxui_render_stack.items[i].ctx == ctx) {
+            nx_panic_cstr("recursive ui render for the same component", "<nxr-ui>", 0);
+        }
+    }
+    nxui_render_stack.items = nxui_grow(nxui_render_stack.items,
+                                        &nxui_render_stack.cap,
+                                        nxui_render_stack.len,
+                                        sizeof(nx_ui_render_frame));
+    nx_ui_render_frame *frame =
+        &nxui_render_stack.items[nxui_render_stack.len++];
+    frame->ctx = ctx;
+    frame->reads.items = NULL;
+    frame->reads.len = 0;
+    frame->reads.cap = 0;
+}
+
+void nx_ui_render_commit(nx_ui_component_id ctx) {
+    if (nxui_render_stack.len == 0 ||
+        nxui_render_stack.items[nxui_render_stack.len - 1].ctx != ctx) {
+        nx_panic_cstr("ui render commit without matching begin", "<nxr-ui>", 0);
+    }
+    const size_t frame_idx = nxui_render_stack.len - 1;
+    nx_ui_read_rec *committed = nxui_read_ensure(ctx);
+    nx_ui_id_set *next = &nxui_render_stack.items[frame_idx].reads;
+
+    /* Remove only stale reverse edges.  Unchanged edges retain their existing
+     * reader order; new edges are added below. */
+    for (size_t i = 0; i < committed->reads.len; i++) {
+        uint64_t old_state = committed->reads.items[i];
+        if (nxui_id_set_contains(next, old_state)) {
+            continue;
+        }
+        nx_ui_state_rec *state = nxui_state(old_state);
+        nxui_id_set_remove(&state->readers, ctx);
+    }
+
+    /* Transfer ownership of the temporary set to the committed source of
+     * truth.  The frame no longer owns these bytes. */
+    nxui_id_set_free(&committed->reads);
+    committed->reads = *next;
+    next->items = NULL;
+    next->len = 0;
+    next->cap = 0;
+
+    for (size_t i = 0; i < committed->reads.len; i++) {
+        nx_ui_state_rec *state = nxui_state(committed->reads.items[i]);
+        nxui_id_set_add(&state->readers, ctx);
+    }
+    nxui_render_stack.len--;
+}
+
+void nx_ui_render_abort(nx_ui_component_id ctx) {
+    if (nxui_render_stack.len == 0 ||
+        nxui_render_stack.items[nxui_render_stack.len - 1].ctx != ctx) {
+        nx_panic_cstr("ui render abort without matching begin", "<nxr-ui>", 0);
+    }
+    nx_ui_render_frame *frame =
+        &nxui_render_stack.items[nxui_render_stack.len - 1];
+    nxui_id_set_free(&frame->reads);
+    nxui_render_stack.len--;
+}
+
+size_t nx_ui_dependency_read_count(nx_ui_component_id ctx) {
+    nx_ui_read_rec *rec = nxui_read_find(ctx);
+    return rec == NULL ? 0 : rec->reads.len;
+}
+
+bool nx_ui_dependency_has_read(nx_ui_component_id ctx, nx_ui_state_id state) {
+    nx_ui_read_rec *rec = nxui_read_find(ctx);
+    return rec != NULL && nxui_id_set_contains(&rec->reads, state);
+}
+
+size_t nx_ui_dependency_reader_count(nx_ui_state_id state) {
+    return nxui_state(state)->readers.len;
+}
+
+bool nx_ui_dependency_has_reader(nx_ui_state_id state, nx_ui_component_id ctx) {
+    return nxui_id_set_contains(&nxui_state(state)->readers, ctx);
+}
+
+/* Graph-only cleanup.  The existing runtime intentionally retains context and
+ * state arena records; these hooks remove dependency references so a future
+ * unmount/slot teardown can use them without retaining dead graph edges. */
+void nx_ui_dependency_remove_component(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_render_stack.len; i++) {
+        if (nxui_render_stack.items[i].ctx == ctx) {
+            nx_panic_cstr("cannot remove a component during its render",
+                          "<nxr-ui>", 0);
+        }
+    }
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        nxui_id_set_remove(&nxui_states.items[i].readers, ctx);
+    }
+    for (size_t i = 0; i < nxui_reads.len;) {
+        if (nxui_reads.items[i].ctx != ctx) {
+            i++;
+            continue;
+        }
+        nxui_id_set_free(&nxui_reads.items[i].reads);
+        if (i + 1 < nxui_reads.len) {
+            memmove(&nxui_reads.items[i], &nxui_reads.items[i + 1],
+                    (nxui_reads.len - i - 1) * sizeof(nx_ui_read_rec));
+        }
+        nxui_reads.len--;
+    }
+}
+
+void nx_ui_dependency_remove_state(nx_ui_state_id state) {
+    nx_ui_state_rec *rec = nxui_state(state);
+    for (size_t i = 0; i < nxui_reads.len; i++) {
+        nxui_id_set_remove(&nxui_reads.items[i].reads, state);
+    }
+    for (size_t i = 0; i < nxui_render_stack.len; i++) {
+        nxui_id_set_remove(&nxui_render_stack.items[i].reads, state);
+    }
+    nxui_id_set_free(&rec->readers);
 }
 
 /* -- handlers and hooks --------------------------------------------------- */

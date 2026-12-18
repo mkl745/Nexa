@@ -23,6 +23,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -72,7 +73,7 @@ impl PropValue {
 
 /// Instance identity: the path of `(slot, key)` frames from the root
 /// (§4.6 / §9.3.2). Two contexts are equal iff their paths are equal.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Context {
     path: Vec<(u64, Key)>,
 }
@@ -109,7 +110,7 @@ impl Context {
 
 /// A list key (§4.6). Values follow `nxr_ui.c` so both surfaces agree:
 /// `none = 0`, `index(i) = (i+1) * 2654435761`, FNV-1a for `from_*`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(u64);
 
 impl Key {
@@ -241,6 +242,210 @@ fn format_f64(v: f64) -> String {
     format!("{v}")
 }
 
+/// Concrete component-instance key used by the Rust dependency graph.
+/// `Context` retains the complete `(slot, key)` path.
+pub type ComponentInstanceId = Context;
+
+/// Logical state-slot identity: the owning instance path and slot ordinal.
+/// The C mirror uses an arena-stable state handle for the same identity.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StateId {
+    pub context: Context,
+    pub ordinal: u64,
+}
+
+impl StateId {
+    #[must_use]
+    pub fn new(context: Context, ordinal: u64) -> Self {
+        Self { context, ordinal }
+    }
+}
+
+#[derive(Debug)]
+struct RenderFrame {
+    ctx: ComponentInstanceId,
+    reads: BTreeSet<StateId>,
+}
+
+#[derive(Debug, Default)]
+struct DependencyInner {
+    /// Source of truth: committed reads keyed by component instance.
+    reads: BTreeMap<ComponentInstanceId, BTreeSet<StateId>>,
+    /// Derived reverse index: state slot to observing component instances.
+    readers: BTreeMap<StateId, BTreeSet<ComponentInstanceId>>,
+    /// Independent temporary read sets for nested component renders.
+    render_stack: Vec<RenderFrame>,
+}
+
+/// Host-side mirror of the C runtime's bidirectional dependency graph.
+/// Clones share the same graph, which lets each `State<T>` handle record into
+/// the render context belonging to its `UiRuntime`.
+#[derive(Clone, Default)]
+pub struct DependencyTable {
+    inner: Rc<RefCell<DependencyInner>>,
+}
+
+impl std::fmt::Debug for DependencyTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inner = self.inner.borrow();
+        f.debug_struct("DependencyTable")
+            .field("components", &inner.reads.len())
+            .field("states", &inner.readers.len())
+            .field("active_renders", &inner.render_stack.len())
+            .finish()
+    }
+}
+
+impl DependencyTable {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start an independent temporary read set for `ctx`.
+    pub fn render_begin(&self, ctx: &Context) {
+        let mut inner = self.inner.borrow_mut();
+        assert!(
+            !inner.render_stack.iter().any(|frame| &frame.ctx == ctx),
+            "recursive render for the same component"
+        );
+        inner.render_stack.push(RenderFrame {
+            ctx: ctx.clone(),
+            reads: BTreeSet::new(),
+        });
+    }
+
+    /// Commit the top render's reads, replacing stale forward and reverse
+    /// edges. The previous committed set remains unchanged on abort.
+    pub fn render_commit(&self, ctx: &Context) {
+        let mut inner = self.inner.borrow_mut();
+        assert!(
+            inner.render_stack.last().is_some_and(|frame| &frame.ctx == ctx),
+            "render commit without matching begin"
+        );
+        let frame = inner.render_stack.pop().expect("checked render frame");
+        let next = frame.reads;
+        let old = inner.reads.remove(ctx).unwrap_or_default();
+
+        for old_id in &old {
+            if next.contains(old_id) {
+                continue;
+            }
+            let remove_entry = if let Some(readers) = inner.readers.get_mut(old_id) {
+                readers.remove(ctx);
+                readers.is_empty()
+            } else {
+                false
+            };
+            if remove_entry {
+                inner.readers.remove(old_id);
+            }
+        }
+        for id in &next {
+            inner
+                .readers
+                .entry(id.clone())
+                .or_default()
+                .insert(ctx.clone());
+        }
+        inner.reads.insert(ctx.clone(), next);
+    }
+
+    /// Discard the top render's temporary reads without changing the graph.
+    pub fn render_abort(&self, ctx: &Context) {
+        let mut inner = self.inner.borrow_mut();
+        assert!(
+            inner.render_stack.last().is_some_and(|frame| &frame.ctx == ctx),
+            "render abort without matching begin"
+        );
+        inner.render_stack.pop();
+    }
+
+    /// Record a whole-slot read in the innermost active render, if any.
+    pub fn record_read(&self, id: &StateId) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(frame) = inner.render_stack.last_mut() {
+            frame.reads.insert(id.clone());
+        }
+    }
+
+    #[must_use]
+    pub fn read_set(&self, ctx: &Context) -> BTreeSet<StateId> {
+        self.inner
+            .borrow()
+            .reads
+            .get(ctx)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn reader_set(&self, id: &StateId) -> BTreeSet<ComponentInstanceId> {
+        self.inner
+            .borrow()
+            .readers
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn read_count(&self, ctx: &Context) -> usize {
+        self.inner.borrow().reads.get(ctx).map_or(0, BTreeSet::len)
+    }
+
+    #[must_use]
+    pub fn has_read(&self, ctx: &Context, id: &StateId) -> bool {
+        self.inner
+            .borrow()
+            .reads
+            .get(ctx)
+            .is_some_and(|reads| reads.contains(id))
+    }
+
+    #[must_use]
+    pub fn reader_count(&self, id: &StateId) -> usize {
+        self.inner.borrow().readers.get(id).map_or(0, BTreeSet::len)
+    }
+
+    #[must_use]
+    pub fn has_reader(&self, id: &StateId, ctx: &Context) -> bool {
+        self.inner
+            .borrow()
+            .readers
+            .get(id)
+            .is_some_and(|readers| readers.contains(ctx))
+    }
+
+    /// Remove a component's committed edges. Active renders are rejected so
+    /// cleanup cannot invalidate an in-flight temporary set.
+    pub fn remove_component(&self, ctx: &Context) {
+        let mut inner = self.inner.borrow_mut();
+        assert!(
+            !inner.render_stack.iter().any(|frame| &frame.ctx == ctx),
+            "cannot remove a component during its render"
+        );
+        inner.reads.remove(ctx);
+        for readers in inner.readers.values_mut() {
+            readers.remove(ctx);
+        }
+        inner.readers.retain(|_, readers| !readers.is_empty());
+    }
+
+    /// Remove a slot from every committed and in-flight read set and discard
+    /// its reverse index. This is graph cleanup, not payload destruction.
+    pub fn remove_state(&self, id: &StateId) {
+        let mut inner = self.inner.borrow_mut();
+        for reads in inner.reads.values_mut() {
+            reads.remove(id);
+        }
+        for frame in &mut inner.render_stack {
+            frame.reads.remove(id);
+        }
+        inner.readers.remove(id);
+    }
+}
+
 /// Lifecycle hook kinds (§2.8 / §9.3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HookKind {
@@ -256,6 +461,8 @@ pub enum HookKind {
 /// cell created by [`UiRuntime::state_slot`].
 pub struct State<T> {
     cell: Rc<RefCell<StateCell<T>>>,
+    id: StateId,
+    dependencies: DependencyTable,
 }
 
 impl<T> std::fmt::Debug for State<T> {
@@ -276,15 +483,34 @@ impl<T> Clone for State<T> {
     fn clone(&self) -> Self {
         Self {
             cell: Rc::clone(&self.cell),
+            id: self.id.clone(),
+            dependencies: self.dependencies.clone(),
         }
     }
 }
 
+impl<T> State<T> {
+    /// Logical identity of this slot for dependency inspection.
+    #[must_use]
+    pub fn state_id(&self) -> &StateId {
+        &self.id
+    }
+}
+
 impl<T: Clone> State<T> {
-    /// `state.get()` (§6.2).
+    /// `state.get()` (§6.2). During render this records the whole slot in
+    /// the innermost component's temporary read set.
     #[must_use]
     pub fn get(&self) -> T {
+        self.dependencies.record_read(&self.id);
         self.cell.borrow().value.clone()
+    }
+
+    /// `state.get_clone()` records the same whole-slot dependency as `get`
+    /// and returns an independent `Clone` result.
+    #[must_use]
+    pub fn get_clone(&self) -> T {
+        self.get()
     }
 
     /// `state.set(v)` (§6.2).
@@ -308,12 +534,16 @@ impl<T: Copy> State<T> {
     pub fn update(&self, mut f: impl FnMut(&mut T)) {
         f(&mut self.cell.borrow_mut().value);
     }
+}
 
+impl<T> State<T> {
     /// `state.with(f)` (§3.1–3.2): lend a synchronous shared borrow and
-    /// return the closure's owned result.  The `RefCell` borrow remains active
-    /// for the call, so nested reads/with calls are allowed while a same-slot
-    /// `set` panics just as it does in the C runtime.
+    /// return the closure's owned result. During render the whole slot is
+    /// recorded before the synchronous callback runs. The `RefCell` borrow
+    /// remains active for the call, so nested reads/with calls are allowed
+    /// while a same-slot `set` panics just as it does in the C runtime.
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        self.dependencies.record_read(&self.id);
         let cell = self.cell.borrow();
         f(&cell.value)
     }
@@ -736,6 +966,7 @@ pub struct UiRuntime {
     states: Vec<((Vec<(u64, Key)>, u64), Rc<dyn Any>)>,
     next_handler: Handle,
     hooks: HookTable,
+    dependencies: DependencyTable,
 }
 
 impl std::fmt::Debug for UiRuntime {
@@ -744,6 +975,7 @@ impl std::fmt::Debug for UiRuntime {
             .field("states", &self.states.len())
             .field("next_handler", &self.next_handler)
             .field("hooks", &self.hooks.len())
+            .field("dependencies", &self.dependencies)
             .finish()
     }
 }
@@ -795,13 +1027,18 @@ impl UiRuntime {
         ordinal: u64,
         init: impl FnOnce() -> T,
     ) -> State<T> {
+        let id = StateId::new(ctx.clone(), ordinal);
         if let Some(existing) = self
             .states
             .iter()
             .find(|((path, ord), _)| path.as_slice() == ctx.path() && *ord == ordinal)
             .and_then(|(_, any)| any.clone().downcast::<RefCell<StateCell<T>>>().ok())
         {
-            return State { cell: existing };
+            return State {
+                cell: existing,
+                id,
+                dependencies: self.dependencies.clone(),
+            };
         }
         let cell = Rc::new(RefCell::new(StateCell {
             value: init(),
@@ -811,7 +1048,64 @@ impl UiRuntime {
             (ctx.path().to_vec(), ordinal),
             Rc::clone(&cell) as Rc<dyn Any>,
         ));
-        State { cell }
+        State {
+            cell,
+            id,
+            dependencies: self.dependencies.clone(),
+        }
+    }
+
+    /// Begin a host-driven component render (the C ABI's
+    /// `nx_ui_render_begin`). Host tests drive commits explicitly; no
+    /// scheduler or `ui::run` loop is introduced.
+    pub fn render_begin(&self, ctx: &Context) {
+        self.dependencies.render_begin(ctx);
+    }
+
+    /// Commit the current host-driven render's dependency set.
+    pub fn render_commit(&self, ctx: &Context) {
+        self.dependencies.render_commit(ctx);
+    }
+
+    /// Abort the current host-driven render without committing partial reads.
+    pub fn render_abort(&self, ctx: &Context) {
+        self.dependencies.render_abort(ctx);
+    }
+
+    /// Shared access to the host dependency table for inspection and tests.
+    #[must_use]
+    pub fn dependency_table(&self) -> DependencyTable {
+        self.dependencies.clone()
+    }
+
+    #[must_use]
+    pub fn dependency_read_count(&self, ctx: &Context) -> usize {
+        self.dependencies.read_count(ctx)
+    }
+
+    #[must_use]
+    pub fn dependency_has_read(&self, ctx: &Context, id: &StateId) -> bool {
+        self.dependencies.has_read(ctx, id)
+    }
+
+    #[must_use]
+    pub fn dependency_reader_count(&self, id: &StateId) -> usize {
+        self.dependencies.reader_count(id)
+    }
+
+    #[must_use]
+    pub fn dependency_has_reader(&self, id: &StateId, ctx: &Context) -> bool {
+        self.dependencies.has_reader(id, ctx)
+    }
+
+    /// Graph-only unmount cleanup hook; payload/context teardown is separate.
+    pub fn dependency_remove_component(&self, ctx: &Context) {
+        self.dependencies.remove_component(ctx);
+    }
+
+    /// Graph-only slot-destruction cleanup hook; payload teardown is separate.
+    pub fn dependency_remove_state(&self, id: &StateId) {
+        self.dependencies.remove_state(id);
     }
 
     /// `ui::Handler::new(closure)` (rule H): stores the escaping closure
