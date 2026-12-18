@@ -113,11 +113,14 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
 uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size);
 bool nx_ui_state_is_fresh(uint64_t state);
 /* Size-checked memcpy read/write. Generated code implements
- * `State::replace` (Copy-only, 9B.1a) as read-into-temporary then write, so no
- * dedicated replace entry point exists; see docs/ui/STATE_MODEL.md §3. */
+ * `State::replace` as read-into-temporary then write, so no dedicated replace
+ * entry point exists. Since 9B.1d this transfers old ownership for supported
+ * non-Copy non-enum payloads as well as Copy payloads; structurally non-Copy
+ * enums remain rejected by codegen. See docs/ui/STATE_MODEL.md §3. */
 void nx_ui_state_read(uint64_t state, void *out, size_t size);
 void nx_ui_state_write(uint64_t state, const void *value, size_t size);
-/* Synchronous shared borrow for `State::with` (Copy payload, 9B.1b).
+/* Synchronous shared borrow for `State::with` (Copy and supported non-Copy
+ * non-enum payloads since 9B.1d; structurally non-Copy enums remain gated).
  * Returns 0 on success and nonzero for an invalid handle/size or missing
  * required adapter/output pointer.  A same-slot write from the adapter is a
  * forbidden reentrant mutation and panics, as required by STATE_MODEL §3. */

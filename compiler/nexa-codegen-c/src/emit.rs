@@ -54,6 +54,10 @@ pub fn emit_c11(
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
+    emitter.check_enum_payloads();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
     emitter.emit_program();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
@@ -161,6 +165,149 @@ impl<'a> CEmitter<'a> {
                 "cannot build executable artifact: no `main` entry function found",
             );
         }
+    }
+
+    /// Temporary 9B.1d workaround: refuse enum declarations with non-Copy
+    /// payloads before C emission. The Core frontend currently loses ownership
+    /// information for these enums (see the cleanup report), so emitting them
+    /// can duplicate owners or leak them during match/bind lowering.
+    ///
+    /// MIR retains only demand-driven, monomorphized ADTs. Consequently this
+    /// validates every retained user enum that can reach generated code, but
+    /// an entirely unused source declaration never reaches this backend and is
+    /// not rejected. Builtin/opaque ADTs are excluded because they have no
+    /// user declaration span and retain their existing diagnostic paths.
+    /// Remove this gate together with the separately tracked Core sema/HIR/MIR
+    /// enum ownership fix; do not move the check into a frozen frontend stage
+    /// as part of this workaround.
+    fn check_enum_payloads(&mut self) {
+        let mut rejected_decls = BTreeSet::new();
+        for adt in &self.program.types.adts {
+            if adt.kind != AdtKind::Enum
+                || adt.role != AdtRole::User
+                || !adt.variants.iter().any(|variant| {
+                    variant
+                        .fields
+                        .iter()
+                        .any(|&ty| !self.enum_payload_is_copy(ty, &mut BTreeSet::new()))
+                })
+                || !rejected_decls.insert((adt.span.file, adt.span.start, adt.span.end))
+            {
+                continue;
+            }
+            self.err(
+                E_CODEGEN,
+                adt.span,
+                "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now",
+            );
+        }
+    }
+
+    /// Structural Copy check for an enum payload. MIR's nominal `is_copy`
+    /// flag intentionally does not classify every drop-free user aggregate as
+    /// Copy (for example, the existing `Shape::Box(Rect)` native example).
+    /// Accept those aggregates only when every nested field is also safe;
+    /// owned values, custom Drop, opaque values, and unsupported non-Copy
+    /// types remain rejected. The visiting set makes recursive ADTs fail
+    /// closed instead of recursing forever.
+    fn enum_payload_is_copy(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
+        if self.types().is_copy(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty) {
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.enum_payload_is_copy(field, visiting)),
+            MirTy::Array(inner, _) | MirTy::Range(inner) => {
+                self.enum_payload_is_copy(*inner, visiting)
+            }
+            MirTy::Adt(id) => {
+                let adt = self.types().adt(*id);
+                adt.role != AdtRole::Opaque
+                    && adt.drop_fn.is_none()
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.enum_payload_is_copy(field.ty, visiting))
+                    && adt.variants.iter().all(|variant| {
+                        variant
+                            .fields
+                            .iter()
+                            .all(|&field| self.enum_payload_is_copy(field, visiting))
+                    })
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    /// Whether an owned State payload structurally contains an enum that is
+    /// not Copy. This is deliberately separate from `check_enum_payloads`:
+    /// the older user-declaration workaround stays unchanged, while this
+    /// additive check closes the builtin Option/Result gap at the State
+    /// operation that would otherwise transfer or lend the payload.
+    fn state_payload_contains_non_copy_enum(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty).clone() {
+            MirTy::Adt(id) => {
+                let adt = self.types().adt(id).clone();
+                if adt.kind == AdtKind::Enum {
+                    !self.types().is_copy(ty)
+                } else {
+                    adt.fields
+                        .iter()
+                        .any(|field| self.state_payload_contains_non_copy_enum(field.ty, visiting))
+                }
+            }
+            MirTy::Array(inner, _)
+            | MirTy::Vec(inner)
+            | MirTy::Box(inner)
+            | MirTy::Shared(inner)
+            | MirTy::Mutex(inner)
+            | MirTy::Range(inner)
+            | MirTy::Future(inner) => self.state_payload_contains_non_copy_enum(inner, visiting),
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .any(|&field| self.state_payload_contains_non_copy_enum(field, visiting)),
+            MirTy::Closure(cid) => self
+                .types()
+                .closure(cid)
+                .env_fields
+                .iter()
+                .any(|field| self.state_payload_contains_non_copy_enum(field.ty, visiting)),
+            // Borrows, slices, raw pointers, and function signatures do not
+            // own an enum value in the State payload.
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    /// Reject a non-Copy enum anywhere in an owned State payload before the
+    /// operation's existing Copy guard. Returns true when emission may proceed.
+    fn check_state_enum_payload(&mut self, method: &str, payload_ty: MirTyId, span: Span) -> bool {
+        if !self.state_payload_contains_non_copy_enum(payload_ty, &mut BTreeSet::new()) {
+            return true;
+        }
+        let payload = self.types().format(payload_ty);
+        self.err(
+            E_CODEGEN,
+            span,
+            format!(
+                "State<T>::{method} does not support payloads structurally containing non-Copy enums; T = {payload} (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md)"
+            ),
+        );
+        false
     }
 
     /// Whether a MIR function references a `ui`-module type or builtin.
@@ -565,8 +712,15 @@ impl<'a> CEmitter<'a> {
             );
             return None;
         }
-        // This is deliberately the payload T, not dest_ty (R).
-        if !self.types().is_copy(slot_ty) {
+        // This is deliberately the payload T, not dest_ty (R). `with` lends
+        // the slot through a synchronous const pointer and does not memcpy the
+        // payload, so it does not need the Copy guard. The additive enum gate
+        // still applies. `update` remains Copy-only pending its separate
+        // mutable-lifecycle work.
+        if !update && !self.check_state_enum_payload(method, slot_ty, span) {
+            return None;
+        }
+        if update && !self.types().is_copy(slot_ty) {
             let payload = self.types().format(slot_ty);
             self.err(
                 E_CODEGEN,
@@ -1915,23 +2069,14 @@ impl<'a> CEmitter<'a> {
             }
             RuntimeOp::UiStateReplace => {
                 // Read-then-write using the existing size-checked ABI
-                // (docs/ui/STATE_MODEL.md §3.1–3.2). 9B.1a is Copy-only: the
-                // old value is copied out before the new one is stored, so
-                // the destination owns an independent value copy and no
-                // drop/clone glue is involved (non-Copy: 9B.1c).
-                //
-                // Frozen sema registers `replace` without a `T: Copy` bound
-                // (docs/ui/STATE_MODEL.md §3.1 leaves the full-version bound
-                // unconstrained), so refuse a non-Copy payload here instead
-                // of emitting a bytewise swap that would alias ownership.
-                if !self.types().is_copy(dest_ty) {
-                    self.err(
-                        E_CODEGEN,
-                        span,
-                        "State::replace is only supported for Copy payloads \
-                         (non-Copy payloads are deferred to 9B.1c)"
-                            .to_string(),
-                    );
+                // (docs/ui/STATE_MODEL.md §3.1–3.2). The old payload is read
+                // into a distinct temporary before the new one is stored, and
+                // that temporary becomes the destination. For supported
+                // non-Copy non-enum payloads this transfers the old ownership
+                // rather than cloning it; no drop/clone glue is added here.
+                // The additive structural enum gate remains mandatory so the
+                // builtin Option/Result ownership bug is never exposed.
+                if !self.check_state_enum_payload("replace", dest_ty, span) {
                     return;
                 }
                 let st = &args[0].0;

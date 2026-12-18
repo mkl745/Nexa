@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     nx_ui_state_read(st, &out, sizeof out);
     assert(out == 42);
 
-    /* -- synchronous typed with adapter (9B.1b) ------------------------- */
+    /* -- synchronous typed with adapter (9B.1b; non-Copy in 9B.1d) ------ */
     int32_t with_out = 0;
     assert(nx_ui_state_with(st, sizeof with_out, with_add_one, NULL, &with_out) == 0);
     assert(with_out == 43);
@@ -136,11 +136,11 @@ int main(int argc, char **argv) {
     /* Different ordinal: different slot. */
     assert(nx_ui_state_slot(root, 1, sizeof(int32_t)) != st);
 
-    /* -- replace composition (9B.1a) -------------------------------------
-     * Generated code for `State::replace` (Copy-only) is exactly this
-     * sequence: read the old value into a separate temporary, then write
-     * the new value. The old value must survive the write and must not
-     * alias slot storage.
+    /* -- replace composition (9B.1a; non-Copy non-enum in 9B.1d) ---------
+     * Generated code reads the old value into a separate temporary, then
+     * writes the new value. The old value must survive the write. For a
+     * supported non-Copy payload, ownership of the old allocation moves to
+     * the temporary/result rather than being cloned.
      */
     uint64_t rslot = nx_ui_state_slot(root, 2, sizeof(int32_t));
     int32_t init = 10;

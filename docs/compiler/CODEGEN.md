@@ -56,8 +56,10 @@ Supporting modules:
 - **`E0801`** (`Stage::Codegen`): `async fn` or `TerminatorKind::Suspend`
   reached Backend 0 (async runtime execution is deferred to Phase 06+).
 - **`E0920`** (`Stage::Codegen`): code generation / contract error (e.g.,
-  missing `main` when `ArtifactKind::Executable`, unsupported target, or
-  invalid option).
+  missing `main` when `ArtifactKind::Executable`, unsupported target, invalid
+  option, or the temporary non-Copy user-enum payload restriction described
+  below). The enum restriction uses this existing general codegen/contract
+  code; it does not introduce a new semantic error family.
 - **`E0921`** (`Stage::Link`): C compilation, archiving (`ar`), linking, or
   `strip` invocation failed.
 
@@ -106,7 +108,12 @@ coverage (`-fsanitize=address,undefined`).
   `pthread_mutex_t` + `T`), `LockGuard<T>` (pointer to locked `Mutex<T>`).
 - **Enums**: tagged unions `{ uint32_t tag; union { struct { ... } vN; ... }
   data; }` (omitting `union data` for fieldless/C-like enums to avoid empty C
-  unions).
+  unions). Until the separately tracked Core enum ownership fix lands,
+  Backend 0 rejects retained user enums with non-Copy variant payloads before
+  emission, once at the source declaration span with E0920. Unused declarations
+  absent from demand-driven MIR and builtin/opaque ADTs are outside this
+  declaration gate; see [the release limitation](../release/KNOWN_LIMITATIONS.md#temporary-core-enum-payload-workaround-phase-09-9b1d-workaround)
+  for the exact boundary and removal condition.
 - **Closures**: `{ env_fields... }` struct (`nx_cl_N`) passed to the generated
   thunk function; non-capturing closures use a dummy byte field.
 - **`#[repr(C)]` structs**: emitted directly with C field order and unmangled
