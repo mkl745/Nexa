@@ -245,6 +245,71 @@ impl<'a> CEmitter<'a> {
         result
     }
 
+    /// Whether an owned State payload structurally contains an enum that is
+    /// not Copy. This is deliberately separate from `check_enum_payloads`:
+    /// the older user-declaration workaround stays unchanged, while this
+    /// additive check closes the builtin Option/Result gap at the State
+    /// operation that would otherwise transfer or lend the payload.
+    fn state_payload_contains_non_copy_enum(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty).clone() {
+            MirTy::Adt(id) => {
+                let adt = self.types().adt(id).clone();
+                if adt.kind == AdtKind::Enum {
+                    !self.types().is_copy(ty)
+                } else {
+                    adt.fields
+                        .iter()
+                        .any(|field| self.state_payload_contains_non_copy_enum(field.ty, visiting))
+                }
+            }
+            MirTy::Array(inner, _)
+            | MirTy::Vec(inner)
+            | MirTy::Box(inner)
+            | MirTy::Shared(inner)
+            | MirTy::Mutex(inner)
+            | MirTy::Range(inner)
+            | MirTy::Future(inner) => self.state_payload_contains_non_copy_enum(inner, visiting),
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .any(|&field| self.state_payload_contains_non_copy_enum(field, visiting)),
+            MirTy::Closure(cid) => self
+                .types()
+                .closure(cid)
+                .env_fields
+                .iter()
+                .any(|field| self.state_payload_contains_non_copy_enum(field.ty, visiting)),
+            // Borrows, slices, raw pointers, and function signatures do not
+            // own an enum value in the State payload.
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    /// Reject a non-Copy enum anywhere in an owned State payload before the
+    /// operation's existing Copy guard. Returns true when emission may proceed.
+    fn check_state_enum_payload(&mut self, method: &str, payload_ty: MirTyId, span: Span) -> bool {
+        if !self.state_payload_contains_non_copy_enum(payload_ty, &mut BTreeSet::new()) {
+            return true;
+        }
+        let payload = self.types().format(payload_ty);
+        self.err(
+            E_CODEGEN,
+            span,
+            format!(
+                "State<T>::{method} does not support payloads structurally containing non-Copy enums; T = {payload} (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md)"
+            ),
+        );
+        false
+    }
+
     /// Whether a MIR function references a `ui`-module type or builtin.
     ///
     /// A reference is any local/parameter/return type that resolves to one of
@@ -647,7 +712,12 @@ impl<'a> CEmitter<'a> {
             );
             return None;
         }
-        // This is deliberately the payload T, not dest_ty (R).
+        // This is deliberately the payload T, not dest_ty (R). Close the
+        // builtin Option/Result ownership gap before the temporary Copy-only
+        // guard; update retains that older guard and diagnostic unchanged.
+        if !update && !self.check_state_enum_payload(method, slot_ty, span) {
+            return None;
+        }
         if !self.types().is_copy(slot_ty) {
             let payload = self.types().format(slot_ty);
             self.err(
@@ -2006,6 +2076,12 @@ impl<'a> CEmitter<'a> {
                 // (docs/ui/STATE_MODEL.md §3.1 leaves the full-version bound
                 // unconstrained), so refuse a non-Copy payload here instead
                 // of emitting a bytewise swap that would alias ownership.
+                // The additive structural enum gate must run first: removing
+                // the temporary Copy guard in Step 1 must not expose the
+                // builtin Option/Result ownership bug.
+                if !self.check_state_enum_payload("replace", dest_ty, span) {
+                    return;
+                }
                 if !self.types().is_copy(dest_ty) {
                     self.err(
                         E_CODEGEN,
