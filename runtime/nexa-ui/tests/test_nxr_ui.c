@@ -54,6 +54,42 @@ int main(void) {
     /* Different ordinal: different slot. */
     assert(nx_ui_state_slot(root, 1, sizeof(int32_t)) != st);
 
+    /* -- replace composition (9B.1a) -------------------------------------
+     * Generated code for `State::replace` (Copy-only) is exactly this
+     * sequence: read the old value into a separate temporary, then write
+     * the new value. The old value must survive the write and must not
+     * alias slot storage.
+     */
+    uint64_t rslot = nx_ui_state_slot(root, 2, sizeof(int32_t));
+    int32_t init = 10;
+    nx_ui_state_write(rslot, &init, sizeof init);
+    int32_t old0 = 0;
+    int32_t new0 = 20;
+    nx_ui_state_read(rslot, &old0, sizeof old0);
+    nx_ui_state_write(rslot, &new0, sizeof new0);
+    assert(old0 == 10);
+    int32_t old1 = 0;
+    int32_t new1 = 30;
+    nx_ui_state_read(rslot, &old1, sizeof old1);
+    nx_ui_state_write(rslot, &new1, sizeof new1);
+    assert(old1 == 20); /* chained: previous replace's value */
+    int32_t now = 0;
+    nx_ui_state_read(rslot, &now, sizeof now);
+    assert(now == 30);
+    /* The returned value is an independent copy, not a slot alias. */
+    old1 = -1;
+    nx_ui_state_read(rslot, &now, sizeof now);
+    assert(now == 30);
+    /* Width independence: the same read-then-write works for any Copy size. */
+    uint64_t fslot = nx_ui_state_slot(root, 3, sizeof(float));
+    float fold = 0.0f;
+    float fnew = 2.5f;
+    nx_ui_state_read(fslot, &fold, sizeof fold);
+    assert(fold == 0.0f);
+    nx_ui_state_write(fslot, &fnew, sizeof fnew);
+    nx_ui_state_read(fslot, &fold, sizeof fold);
+    assert(fold == 2.5f);
+
     /* -- handler + hooks (stored, never invoked in this build) ----------- */
     nx_ui_thunk thunk;
     thunk.fn = 0x1234u;
