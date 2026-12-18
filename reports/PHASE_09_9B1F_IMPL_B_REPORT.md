@@ -2,19 +2,22 @@
 
 ## 1. Executive Summary
 
-Implementation is in progress. The mandatory OPEN-CLONE-1 analysis was completed before any compiler code change; the remaining sections will be filled in as each committable step lands.
+Implemented and committed the complete requested get_clone wiring. `State::get_clone` now lowers to a typed `UiStateGetClone` MIR op; Copy payloads use the existing read/copy path, and supported owned non-Copy payloads use the impl-a `nx_clone_<MirTyId>` deep-clone glue with a non-dropped staging alias. Added 16 focused tests covering Copy fixes, deep independence, ASan/UBSan lifetimes, payload gates, reentrancy, A3 behavior, MIR shape, and hook-body execution. Final workspace result is **702 passed / 0 failed** (686 baseline + 16 new), with both V-01 tests passing.
+
+OPEN-CLONE-1 is resolved using the brief's **A3 documented limitation**: structs clone field-wise and user-written `impl Clone` is not honored. Ordinary `.clone()`, non-Copy `get`/`update`, slot teardown, Core enum/partial-move fixes, and OQ-UI-18/OQ-UI-16 remain untouched. A read-only probe found that sound general 9B.1g non-Copy update is blocked on Core/MIR reassignment cleanup, not on a sema diagnostic.
 
 ## 2. Session Status
 
-INCOMPLETE
+**PASSED_WITH_DOCUMENTED_LIMITATIONS**
 
 ## 3. Toolchain
 
 - rustc version: `rustc 1.97.0 (2d8144b78 2026-07-07)`
 - cargo version: `cargo 1.97.0 (c980f4866 2026-06-30)`
-- `cargo build --offline -p nexa`: passed before any changes.
-- `cargo test --workspace --lib --tests`: baseline **686 passed / 0 failed** across 62 test-result summaries.
+- `cargo build --offline -p nexa`: passed before changes and again after implementation.
+- `cargo test --workspace --lib --tests`: baseline **686 passed / 0 failed** across 62 test-result summaries; final **702 passed / 0 failed** across 63 summaries.
 - Baseline verified (686/0): **yes**.
+- Formatting: the new `get_clone_wiring.rs` test file is rustfmt-clean. Existing repository-wide rustfmt drift in legacy emitter/frontend regions was not rewritten.
 
 ## 4. Part A — OPEN-CLONE-1 Resolution
 
@@ -58,7 +61,7 @@ New file: `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` (**16 tests**, all
 - **Regression:** full `cargo test --workspace --lib --tests` passed **702/0** across 63 summaries (686 baseline + 16 new). All pre-existing tests pass, with only the two obsolete E0801 assertions intentionally updated for the requested behavior change. `cargo test --workspace --lib --tests v01_toggle` passed both V-01 tests; no V-01 files were touched. A separate CLI probe confirmed ordinary `String.clone()` still fails with E0801.
 - **Total new tests:** 16.
 - **Total workspace (before → after):** 686 → 702 passed, 0 failed.
-- **Commit hash:** this Step-3 commit (`test(codegen): get_clone Copy, non-Copy, sanitizer, and reentrancy tests`); its hash is recorded in Git history.
+- **Commit hash:** `cd51b87` (`test(codegen): get_clone Copy, non-Copy, sanitizer, and reentrancy tests`).
 
 ## 8. Step 4 — Documentation
 
@@ -66,7 +69,7 @@ New file: `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` (**16 tests**, all
 - `docs/release/KNOWN_LIMITATIONS.md` updated: **yes** — records A3/OPEN-CLONE-1 (field-wise structs; custom impl Clone ignored), ordinary `.clone()` E0801, unsupported payload gates, Core enum/partial-move references, reentrancy, and the continuing no-teardown/no-hook-dispatch boundaries.
 - `docs/ui/STATE_MODEL.md` §3 touched: **yes, implementation-status text only**. The normative `get_clone` signature and ownership semantics are unchanged; stale historical status was clarified and a 9B.1f-impl-b implementation update was added.
 - `docs/compiler/LOWERING.md` also updated: the existing `nx_clone_<id>` naming row now records its get_clone call site.
-- Commit hash: this Step-4 commit (`docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation`); its hash is recorded in Git history.
+- Commit hash: `2351c49` (`docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation`).
 
 ## 9. Spec Corrections Made
 
@@ -81,7 +84,7 @@ New file: `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` (**16 tests**, all
 - `0aa5bd6` — `feat(mir): add UiStateGetClone RuntimeOp and lowering arm` — MIR variant, lowering, temporary compatibility arm, and Step-1 report.
 - `74d7708` — `feat(codegen-c): emit get_clone for Copy and non-Copy T` — C emission, two obsolete E0801 test expectation updates, and Step-2 report.
 - `cd51b87` — `test(codegen): get_clone Copy, non-Copy, sanitizer, and reentrancy tests` — new 16-test wiring suite, Mutex diagnostic deduplication refinement, and test report.
-- This Step-4 commit — `docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation` — runtime/UI/lowering documentation and documentation report (hash in Git history).
+- `2351c49` — `docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation` — runtime/UI/lowering documentation and documentation report.
 
 ## 11. What Was NOT Done
 
@@ -106,4 +109,8 @@ New file: `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` (**16 tests**, all
 
 ## 14. Final Honest Assessment
 
-Part A is complete and committed before compiler changes. The final assessment will be updated after implementation and verification.
+**PASSED_WITH_DOCUMENTED_LIMITATIONS.** The requested get_clone implementation is complete on this branch: five implementation/test/documentation commits follow the mandatory Part-A commit; the tree was clean after Step 4 before this final report-only commit. The MIR operation, both codegen paths, 16 focused tests, documentation, and final report are present. The full workspace suite is 702/0 across 63 suites versus the required 686/0 baseline, focused get_clone tests are 16/16, and V-01 is 2/0.
+
+The implementation is intentionally not a universal `T: Clone` implementation. A3 means user custom Clone behavior is ignored; supported shapes exclude the retained non-Copy enum/Mutex cases and unsupported glue shapes. Copy `get`/`update` guards and non-Copy `set` remain as required, and sanitizer evidence excludes process-lifetime UI arena leaks rather than claiming slot teardown. Hook evidence executes the generated thunk directly, not runtime dispatch.
+
+The most important follow-up is 9B.1g's Core reassignment design: the new probe proves sema accepts `mut String` reassignment, while MIR emits a pointer assignment without old-value destruction. General non-Copy update therefore remains **BLOCKED under the frozen-stage scope**, and no 9B.1g implementation was started.
