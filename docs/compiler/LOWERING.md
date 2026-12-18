@@ -97,6 +97,7 @@ overflow.
 | `extern "C"` fn | Unmangled C identifier (`Linkage::External` or `Linkage::Exported`) |
 | Closure / synthetic helper | `nx_cl_<id>` / `nx_drop_<id>` / `nx_fn_<id>` |
 | Erased per-type drop adapter | `nx_drop_<id>_void(void *)` — wraps `nx_drop_<id>` for `void *` callbacks (Phase 09 9B.1e) |
+| Per-type clone fn | `nx_clone_<id>(void *src, void *dst)` — deep-clones a supported monomorphized type into write-only `dst`; emitted only for types that need and support clone glue (Phase 09 9B.1f-impl-a; not yet called by any state operation) |
 
 ### Ownership, drop flags, and `defer`
 
