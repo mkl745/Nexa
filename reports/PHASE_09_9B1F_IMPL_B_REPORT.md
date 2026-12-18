@@ -62,30 +62,47 @@ New file: `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` (**16 tests**, all
 
 ## 8. Step 4 — Documentation
 
-Pending.
+- `docs/runtime/RUNTIME_API.md` updated: **yes** — the operation table now records `UiStateGetClone`, a new clone ABI/ownership subsection documents both paths and staging-drop suppression, and the enum/reentrancy/test boundaries include get_clone.
+- `docs/release/KNOWN_LIMITATIONS.md` updated: **yes** — records A3/OPEN-CLONE-1 (field-wise structs; custom impl Clone ignored), ordinary `.clone()` E0801, unsupported payload gates, Core enum/partial-move references, reentrancy, and the continuing no-teardown/no-hook-dispatch boundaries.
+- `docs/ui/STATE_MODEL.md` §3 touched: **yes, implementation-status text only**. The normative `get_clone` signature and ownership semantics are unchanged; stale historical status was clarified and a 9B.1f-impl-b implementation update was added.
+- `docs/compiler/LOWERING.md` also updated: the existing `nx_clone_<id>` naming row now records its get_clone call site.
+- Commit hash: this Step-4 commit (`docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation`); its hash is recorded in Git history.
 
 ## 9. Spec Corrections Made
 
-The requested `DROP_GLUE_DESIGN.md` §11 does not exist in the checked-in document; its actual clone handoff is Q8 (`get_clone` / 9B.1f), which was read together with the full document. No normative specification has been changed yet.
+- The requested `DROP_GLUE_DESIGN.md` §11 does not exist in the checked-in document; its actual clone handoff is Q8 (`get_clone` / 9B.1f), which was read together with the full document.
+- Impl-a's two old regression expectations (`get_clone` on Copy and non-Copy payloads remains E0801) were intentionally revised in Step 2 because this session's requested behavior is precisely to wire both paths. No other pre-existing test expectation was changed.
+- A3 is an explicit implementation deviation from the abstract “call Core Clone” wording for user-written impls: field-wise glue is used and the deviation is documented in `KNOWN_LIMITATIONS.md` and the STATE_MODEL implementation note. No normative language was rewritten.
+- The first get_clone Mutex implementation produced duplicate slot/operation diagnostics; Step 3 keeps the existing slot policy and suppresses the duplicate without changing the protected enum gate or OQ-UI-18.
 
 ## 10. Commits Created
 
 - `dc791b6` — `docs(report): resolve OPEN-CLONE-1 for get_clone wiring` — initial report and mandatory Part-A resolution.
 - `0aa5bd6` — `feat(mir): add UiStateGetClone RuntimeOp and lowering arm` — MIR variant, lowering, temporary compatibility arm, and Step-1 report.
 - `74d7708` — `feat(codegen-c): emit get_clone for Copy and non-Copy T` — C emission, two obsolete E0801 test expectation updates, and Step-2 report.
-- This Step-3 commit — `test(codegen): get_clone Copy, non-Copy, sanitizer, and reentrancy tests` — new 16-test wiring suite, Mutex diagnostic deduplication refinement, and test report (hash in Git history).
+- `cd51b87` — `test(codegen): get_clone Copy, non-Copy, sanitizer, and reentrancy tests` — new 16-test wiring suite, Mutex diagnostic deduplication refinement, and test report.
+- This Step-4 commit — `docs(runtime): document get_clone ABI and OPEN-CLONE-1 limitation` — runtime/UI/lowering documentation and documentation report (hash in Git history).
 
 ## 11. What Was NOT Done
 
-Implementation steps are pending at this checkpoint. No parser, sema, HIR-lowering, Core enum/partial-move, OQ-UI-18/OQ-UI-16, slot-teardown, ordinary `.clone()`, `get` non-Copy, or `update` non-Copy changes have been made.
+- No non-Copy `update` (9B.1g), non-Copy `get` (which remains permanently Copy-only), slot teardown (9B.4), OQ-UI-18, or OQ-UI-16 implementation was started.
+- No Core enum or partial-move bug was fixed; the existing gates and partial-move rejection remain intact.
+- Ordinary `.clone()` on String/Vec/structs was not wired and remains E0801. Sema `Clone` bound-checking and all parser/sema/HIR-lowering changes remain frozen and untouched.
+- Custom `impl Clone` dispatch was not implemented; A3 deliberately documents field-wise behavior instead. The Rust runtime mirror was not changed.
+- Runtime hook dispatch was not implemented. The hook test directly invokes a generated thunk only to execute its body and explicitly does not claim OQ-UI-16 resolution.
 
 ## 12. Remaining Open Items for 9B.1g
 
-To be assessed after `get_clone` is wired; no 9B.1g work is started in this session.
+- **Core reassignment probe:** a read-only `/tmp` probe of `fn assign(mut value: String) { *value = String::from("b") }` and the equivalent `State<String>::update(|v| { *v = String::from("b") })` passed `nexa check` (2 functions) and MIR emission. Sema therefore gives **no reassignment diagnostic** for non-Copy `mut T`; it accepts the assignment.
+- **Exact gap:** MIR lowers the assignment as `(*_1) = move _2` with no drop of the old pointee and with source cleanup suppressed for the moved incoming String. The current C assignment would overwrite the old slot bytes without running its destructor. Removing the `update` Copy guard alone would therefore leak the old value and would not provide sound general reassignment/partial-move cleanup.
+- **Does 9B.1g need frozen-stage changes?** A sound general implementation needs a Core/MIR reassignment design (old-pointee destruction, move/drop-flag handling, and panic/reentrancy behavior), not just this session's additive get_clone codegen. That Core/MIR lowering work was frozen and explicitly out of scope here.
+- **Status:** **BLOCKED for sound general non-Copy `update` under the current frozen-stage constraints.** The existing Copy-only update path remains valid; 9B.1g must not simply remove its guard.
 
 ## 13. Next Session Handoff (9B.1g)
 
-Pending final implementation results.
+- Recommended first task: write and approve a Core reassignment/drop-flag design using the probe above, then implement old-pointee cleanup before considering any non-Copy `update` codegen. Keep the current Copy guard until that design and its ASan regressions land.
+- Re-provision Rust 1.97.0 with Section 0 if `/tmp/arena-rust-installed` is absent; verify the starting tree by file content and run the workspace baseline rather than relying only on this report.
+- Preserve `UiStateGetClone`, the existing `nx_clone_<MirTyId>` names, the non-dropped staging-temporary rule, the 9B.1d enum gate, Mutex policy, and the A3 OPEN-CLONE-1 documentation. Do not start slot teardown or ordinary `.clone()` as a side effect of 9B.1g.
 
 ## 14. Final Honest Assessment
 
