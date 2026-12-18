@@ -2,29 +2,31 @@
 
 ## 1. Executive Summary
 
-**IN PROGRESS: Steps 0–4 are implemented and the workspace is green; Step 5 is
-next.** Step 0 added the mandatory recursive State enum gate. Step 1 enabled
-non-enum non-Copy replace/with while preserving get/set/update guards. Step 2
-converted the three conflicting old rejection tests into successful component
-executions. Step 3 added sanitized runtime/regression coverage. Step 4 documented
-the current contract and limitations in the runtime API, State Model status, and
-Known Limitations.
+**COMPLETE WITH DOCUMENTED LIMITATIONS — all 9B.1d Steps 0–5 are implemented.**
+The generated-C backend now supports replace/with for Copy payloads and the
+tested non-Copy non-enum shapes String, Vec<I32>, and owned structs. A mandatory
+recursive gate keeps nominally non-Copy Option/Result/user enums and nested enum
+payloads at E0920. Get/set/update remain Copy-only; get_clone has no backend
+operation. The three conflicting tests were updated, not deleted, and the current
+contract is documented.
 
-The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 was
+The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 reached
 **638/0/0 across 59**. Step 1's intentional intermediate run was **637/3/0**,
 with only the three reserved old assertions failing. Step 2 restored **640/0/0**.
-Step 3 is **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
-`cargo build -p nexa` passes at each implementation step.
+Steps 3–5 remain **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
+`cargo build -p nexa` passes. Hook registration is tested, but hook dispatch is
+not implemented; sanitizer runs are not leak-free claims; the Core enum defect
+and non-Copy set/update/get_clone lifecycle work remain open.
 
 ## 2. Session Status
 
-- Current step: **Step 4 complete; full workspace green**.
-- Next step: **Step 5**, finalizing the 13-section report with honest limitations
-  and the 9B.1e handoff, then stopping.
-- 9B.1e: **not started**.
-- 9B.1e and all later milestones: **not started**.
-- No parser, sema, HIR-lowering, MIR, runtime, or other frozen-stage change was
-  needed or made.
+- Status: **COMPLETE WITH DOCUMENTED LIMITATIONS**.
+- Steps 0–5: **complete**, each with its own tested commit and report section.
+- Final verification: **652 passed / 0 failed / 0 ignored across 60 binaries**.
+- 9B.1e, 9B.1f, 9B.1g, 9B.2, and 9B.3: **not started**; this session stops after
+  the Step 5 report commit.
+- No parser, sema, HIR-lowering, MIR, runtime executable code/ABI, or other
+  frozen-stage source was changed. Runtime header/test edits are comments only.
 
 ## 3. Toolchain
 
@@ -56,6 +58,10 @@ Step 3 is **652 passed / 0 failed / 0 ignored across 60 binaries**. Offline
 - Step 4 tests: `cargo test --offline --workspace --lib --tests` — **652/0/0**,
   60 result lines; log `/tmp/nexa-9b1d-step4-tests.log`. Documentation
   cross-reference target checks also passed.
+- Step 5 build: `cargo build --offline -p nexa` — passed; log
+  `/tmp/nexa-9b1d-step5-build.log`.
+- Step 5 tests: `cargo test --offline --workspace --lib --tests` — **652/0/0**,
+  60 result lines; log `/tmp/nexa-9b1d-step5-tests.log`.
 
 ## 4. Step 0 — Mandatory Option/Result Gate
 
@@ -93,8 +99,8 @@ State gate, which directly tests the additive path.
 
 ### Required behavior verified
 
-New `compiler/nexa-codegen-c/tests/state_enum_gate.rs` contains ten emission
-tests:
+At Step 0, new `compiler/nexa-codegen-c/tests/state_enum_gate.rs` contained ten
+emission tests:
 
 | Test | Verified result |
 | --- | --- |
@@ -137,9 +143,9 @@ separately documented Core enum ownership defect remains out of scope.
 
 ### Verification
 
-`state_enum_gate` now has **12 passing emission tests**. The temporary Step 0
-String-old-guard test became a positive String replace/with emission test, and
-Vec<I32>/struct-String positive emission controls were added. All Option/Result,
+At Step 1, `state_enum_gate` had **12 passing emission tests**. The temporary
+Step 0 String-old-guard test became a positive String replace/with emission test,
+and Vec<I32>/struct-String positive emission controls were added. All Option/Result,
 nested enum, user-enum, Copy Option, and ordinary non-state controls still pass.
 
 Focused native tests also passed for String/Vec get and set rejection, non-Copy
@@ -179,9 +185,8 @@ and its messages/general artifact names were made payload-neutral. Its existing
 are unchanged; all pre-existing Copy call sites still pass.
 
 Focused result: **3 passed / 0 failed**. Full workspace result: **640/0/0 across
-59 binaries**. These executions establish the updated intended behavior, while
-Step 3 remains responsible for the broader soundness/regression matrix and any
-sanitizer evidence.
+59 binaries**. These executions established the updated intended behavior; Step 3
+subsequently added the broader soundness/regression matrix and sanitizer evidence.
 
 ## 7. Step 3 — Non-Copy Runtime and Regression Tests
 
@@ -276,32 +281,85 @@ frozen-stage source was edited; the runtime header/test edits are comments only.
 - Step 1: `a8e7c5a` — `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
 - Step 2: `203c6ff` — `test(codegen): update 9B.1a-fix tests for non-Copy replace/with`.
 - Step 3: `f6e38f0` — `test(codegen): non-Copy replace/with tests (String, Vec, Struct)`.
-- Step 4, this commit: `docs(runtime): non-Copy replace/with contract and enum gate`.
+- Step 4: `a1a4dae` — `docs(runtime): non-Copy replace/with contract and enum gate`.
+- Step 5, this commit: `docs(report): complete 9B.1d non-Copy replace/with`.
+- Branch: `arena/cc28f5c6-nexa`.
 - Starting HEAD for this session: `532eb16` (`docs(report): Option/Result
   non-Copy soundness probe`).
-- No Step 5 commit exists yet.
 
 ## 11. What Was NOT Done
 
-- Get/set/update Copy guards were not removed or weakened; get_clone remains
-  unimplemented rather than silently enabled.
-- No test was deleted or ignored. Only the final Step 5 report remains.
-- No non-Copy set/get/update/get_clone support was added.
-- No Core enum fix, drop suppression, OQ-UI-16/OQ-UI-18 work, handler/hook
-  dispatch work, or 9B.1e/9B.1f/9B.1g/9B.2/9B.3 work was started.
-- No parser, sema, HIR, MIR, or runtime source was modified.
+- Non-Copy get/set/update/get_clone was not enabled. Get/set/update retain their
+  Copy guards; get remains permanently Copy-only; get_clone has no backend path.
+- No non-Copy enum runtime support was added. The Core enum defect was not fixed,
+  and no drop was suppressed to hide it. Both the older user-enum declaration
+  workaround and the additive State gate remain.
+- No hook/handler dispatch, OQ-UI-16/OQ-UI-18 resolution, dependency tracking,
+  dirty scheduling, or re-render work was added. The component test executes its
+  body and registers a hook; it does not execute the hook through a dispatcher.
+- No universal all-type ownership proof or leak-free State storage claim is made.
+  Box/Shared/custom Drop/interior mutability remain outside the tested contract,
+  and sanitizer leak checking is disabled because arenas retain allocations.
+- No parser, sema, HIR, MIR, runtime executable code/ABI, or other frozen-stage
+  source was modified. Runtime header/test changes are comments only.
+- No test was deleted or ignored. The three conflicting tests were strengthened
+  into component executions as required.
+- 9B.1e/9B.1f/9B.1g/9B.2/9B.3 were not started.
 
 ## 12. Remaining Open Items for 9B.1e
 
-The Core non-Copy enum ownership defect remains open and is deliberately gated
-rather than fixed here. Non-Copy set/update/get_clone lifecycle semantics also
-remain outside the enabled replace/with scope. These items must not be described
-as resolved by the Step 0 diagnostic gate. Detailed handoff criteria will be
-updated after the requested 9B.1d steps are complete.
+1. **Core enum ownership:** borrowed observation/consumption, owned return,
+   struct storage, and wildcard cleanup still have the separately reproduced
+   Option/Result/user-enum defects. The proper ownership-lowering fix and its
+   lifecycle matrix must land before either enum gate is removed.
+2. **Non-Copy set and slot lifetime:** `nx_ui_state_write` is still a size-checked
+   memcpy and State records have no type-directed drop metadata. Non-Copy set
+   needs destruction of the displaced value exactly once, a defined owner for the
+   new value, and an explicit slot/arena teardown policy. Replace must preserve
+   its established invariant: the old allocation moves to the result, while the
+   new allocation belongs to the slot.
+3. **Payload boundary:** String, Vec<I32>, and the tested owned struct are not a
+   proof for Box/Shared/custom Drop/interior mutability. OQ-UI-18 needs an
+   explicit structural policy before those cases are claimed or dirty tracking is
+   called sound for them.
+4. **Later operations:** get_clone needs real Clone glue rather than bytewise
+   duplication; non-Copy update needs mutable overwrite/drop semantics. These
+   remain separate later-milestone decisions. Get remains Copy-only.
+5. **Rust mirror:** `runtime/nexa-ui/src/lib.rs` is unchanged and has different
+   bounds/API. Any mirror work requires an explicit scope decision and matching
+   tests; it must not be inferred from the generated-C result.
+6. **Hooks:** lifecycle thunks are stored but never invoked. Hook dispatch and
+   escaping-environment lifetime remain OQ-UI-16 work, not a side effect of State
+   replace/with.
 
 ## 13. Next Session Handoff (9B.1e)
 
-9B.1e has not been started. The immediate continuation is **9B.1d Step 5**, not
-9B.1e: finalize the 13-section report with the complete commit/test evidence,
-honest limitations, and explicit 9B.1e handoff; commit that report and stop.
-Do not begin 9B.1e in this session.
+**Entry state:** start from this Step 5 report commit on
+`arena/cc28f5c6-nexa` with a clean tree. The verified starting suite is **652/0/0
+across 60 binaries**; logs are `/tmp/nexa-9b1d-step5-build.log` and
+`/tmp/nexa-9b1d-step5-tests.log`. Rust/Cargo 1.97.0 are already provisioned in
+this environment; do not reprovision unless a new environment lacks them.
+
+**First actions for the approved 9B.1e scope:**
+
+1. Confirm the milestone's exact non-Copy set/lifecycle authorization before
+   editing frozen stages. Design where type-directed drop metadata lives and how
+   slot teardown owns it; currently neither exists.
+2. Add lifecycle tests before relaxing set's Copy guard: displaced String/Vec/
+   struct values are dropped exactly once, the new value remains owned by the
+   slot, chained set/replace operations preserve ownership, and scope/slot
+   teardown has defined behavior. Keep replace's old-value transfer regression
+   tests unchanged and passing.
+3. Keep get/set/update restrictions except for the explicitly approved set change;
+   do not pull get_clone/update into 9B.1e. Keep every non-Copy enum rejection
+   until the separate Core fix and its lifecycle matrix pass.
+4. Run ASan/UBSan for invalid ownership and UB. Enable LSan only when arena
+   teardown makes leak results meaningful; until then use `detect_leaks=0` and
+   state that limitation. Re-run the 18 enum-gate tests, six sanitized runtime
+   tests, 23 native State tests, canonical V-01, and the full workspace.
+5. Update Runtime API, STATE_MODEL, Known Limitations, and the phase report with
+   the actual implemented boundary. Obtain a separate explicit decision before
+   changing the Rust mirror or starting hook dispatch/later milestones.
+
+**9B.1e has not been started in this session.** This report is the required
+stopping point; no later-milestone code, test, or documentation work was performed.
