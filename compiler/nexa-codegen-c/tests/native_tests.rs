@@ -1103,63 +1103,40 @@ int main(void) {{
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Frozen sema registers `State::replace` with no `T: Copy` bound
-/// (docs/ui/STATE_MODEL.md §3.1 specifies no bound in the full version), so
-/// the Copy-only scope of 9B.1a is enforced at emission: a non-Copy payload
-/// must be rejected rather than lowered to a bytewise swap that would alias
-/// ownership. Non-Copy support is 9B.1c.
+/// 9B.1d Step 2 — non-Copy String replace returns each previous value and
+/// stores its replacement. The second replace observes the first replacement,
+/// so both sides of the transfer are checked by the component harness.
 #[test]
-fn state_replace_non_copy_payload_rejected_at_codegen() {
-    let dir = tmp_dir("statrepl_noncopy");
-    let nx = dir.join("main.nx");
-    fs::write(
-        &nx,
-        "use std::collections::Vec;\n\
-         use ui::State;\n\
-         \n\
-         pub component Bad(take children: Vec<ui::Node>) {\n\
-         \x20   state title: String = String::from(\"a\")\n\
-         \x20   let old: String = title.replace(String::from(\"b\"))\n\
-         \n\
-         \x20   view {\n\
-         \x20       Column(gap: 4.0) {\n\
-         \x20           Text(text: \"x\")\n\
-         \x20       }\n\
-         \x20   }\n\
-         }\n",
-    )
-    .unwrap();
-    let obj = dir.join("bad.o");
-    let err = build_file_profiled(
-        &nx,
-        &obj,
-        ArtifactKind::Object,
-        OptLevel::O0,
-        OverflowMode::Checked,
-        vec![],
-        false,
-        vec![],
-        RuntimeProfile::Server,
-    )
-    .expect_err("non-Copy State::replace must be rejected in 9B.1a");
-    assert!(
-        err.as_slice().iter().any(|d| d.code == E_CODEGEN
-            && d.message
-                .contains("State::replace is only supported for Copy payloads")),
-        "expected the Copy-only replace guard, got {:?}",
-        err
+fn state_string_replace_non_copy_payload_works() {
+    run_state_case(
+        "state_string_replace_noncopy",
+        "StringReplace",
+        r#"use ui::State;
+pub component StringReplace() {
+    state title: String = String::from("a")
+    let first: String = title.replace(String::from("bb"))
+    let second: String = title.replace(String::from("ccc"))
+    view {
+        Column(gap: 4.0) {
+            if first.len_bytes() == 1 && second.len_bytes() == 2 {
+                Text(text: "string-replace-ok")
+            }
+        }
+    }
+}
+"#
+        .into(),
+        "string-replace-ok",
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
-/// 9B.1a-fix — build and run one Copy-payload component.  The component
-/// performs get -> set -> get -> replace -> get and only emits its marker
+/// Build and run one State component. The component emits its marker only
 /// when every observed value matches the expected state transition.
-fn run_state_copy_case(tag: &str, component: &str, source: String, marker: &str) {
+fn run_state_case(tag: &str, component: &str, source: String, marker: &str) {
     let dir = tmp_dir(tag);
     let nx = dir.join("main.nx");
     fs::write(&nx, source).unwrap();
-    let obj = dir.join("copy.o");
+    let obj = dir.join("state.o");
     let out = build_file_profiled(
         &nx,
         &obj,
@@ -1171,10 +1148,10 @@ fn run_state_copy_case(tag: &str, component: &str, source: String, marker: &str)
         vec![],
         RuntimeProfile::Server,
     )
-    .expect("Copy State::get/set/replace must compile in the server profile");
+    .expect("State component must compile in the server profile");
     let mut c = out.emitted_c.expect("emitted C source");
     let harness = format!(
-        r#"/* --- 9B.1a-fix Copy state end-to-end harness (test only) --- */
+        r#"/* --- State end-to-end harness (test only) --- */
 int main(void) {{
     uint64_t root = nx_ui_context_root();
     uint64_t res = nx_u_{component}(root);
@@ -1185,9 +1162,9 @@ int main(void) {{
 "#
     );
     c.push_str(&harness);
-    let c_path = dir.join("copy_e2e.c");
+    let c_path = dir.join("state_e2e.c");
     fs::write(&c_path, &c).unwrap();
-    let bin = dir.join("copy_e2e");
+    let bin = dir.join("state_e2e");
     let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
     let comp = Command::new(&tc.cc)
         .args([
@@ -1211,19 +1188,19 @@ int main(void) {{
         .expect("failed to spawn cc");
     assert!(
         comp.status.success(),
-        "Copy state harness must compile clean under -Werror:\n{}",
+        "State harness must compile clean under -Werror:\n{}",
         String::from_utf8_lossy(&comp.stderr)
     );
     let run = Command::new(&bin).output().expect("exec failed");
     assert!(
         run.status.success(),
-        "Copy state harness run failed: {}",
+        "State harness run failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
         stdout.starts_with("count=2\n") && stdout.contains(&format!("Text(text: \"{marker}\"")),
-        "get/set/replace produced an unexpected tree for {component}:\n{stdout}"
+        "State operations produced an unexpected tree for {component}:\n{stdout}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1261,7 +1238,7 @@ fn state_copy_source(
 
 #[test]
 fn state_i32_get_set_replace_copy_payload_works() {
-    run_state_copy_case(
+    run_state_case(
         "state_i32_copy",
         "CopyI32",
         state_copy_source(
@@ -1279,7 +1256,7 @@ fn state_i32_get_set_replace_copy_payload_works() {
 
 #[test]
 fn state_bool_get_set_replace_copy_payload_works() {
-    run_state_copy_case(
+    run_state_case(
         "state_bool_copy",
         "CopyBool",
         state_copy_source(
@@ -1297,7 +1274,7 @@ fn state_bool_get_set_replace_copy_payload_works() {
 
 #[test]
 fn state_f32_get_set_replace_copy_payload_works() {
-    run_state_copy_case(
+    run_state_case(
         "state_f32_copy",
         "CopyF32",
         state_copy_source(
@@ -1446,7 +1423,7 @@ fn state_with_basic_source() -> String {
 
 #[test]
 fn state_with_copy_types_and_return_values_end_to_end() {
-    run_state_copy_case(
+    run_state_case(
         "state_with_basic",
         "WithBasic",
         state_with_basic_source(),
@@ -1481,7 +1458,7 @@ fn state_with_capture_source() -> String {
 
 #[test]
 fn state_with_captures_and_immutable_reentrancy_end_to_end() {
-    run_state_copy_case(
+    run_state_case(
         "state_with_capture",
         "WithCapture",
         state_with_capture_source(),
@@ -1520,29 +1497,58 @@ fn state_with_emits_typed_adapters_for_copy_types() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 9B.1d Step 2 — with lends a non-Copy String without requiring Copy.
 #[test]
-fn state_string_with_non_copy_payload_rejected_at_codegen() {
-    assert_state_non_copy_rejected(
+fn state_string_with_non_copy_payload_works() {
+    run_state_case(
         "state_string_with_noncopy",
-        "BadStringWith",
-        "String",
-        "String::from(\"a\")",
-        "let result = value.with(|v| v.len_bytes())",
-        "with",
-        "String",
+        "StringWith",
+        r#"use ui::State;
+pub component StringWith() {
+    state title: String = String::from("hello")
+    let length: Usize = title.with(|v| v.len_bytes())
+    view {
+        Column(gap: 4.0) {
+            if length == 5 {
+                Text(text: "string-with-ok")
+            }
+        }
+    }
+}
+"#
+        .into(),
+        "string-with-ok",
     );
 }
 
+/// 9B.1d Step 2 — with lends an allocated non-Copy Vec<I32> without copying it.
 #[test]
-fn state_vec_i32_with_non_copy_payload_rejected_at_codegen() {
-    assert_state_non_copy_rejected(
+fn state_vec_i32_with_non_copy_payload_works() {
+    run_state_case(
         "state_vec_with_noncopy",
-        "BadVecWith",
-        "Vec<I32>",
-        "Vec::new()",
-        "let result = value.with(|v| v.len())",
-        "with",
-        "Vec<I32>",
+        "VecWith",
+        r#"use std::collections::Vec;
+use ui::State;
+fn make_values() -> Vec<I32> {
+    let mut values: Vec<I32> = Vec::new()
+    values.push(7)
+    values.push(11)
+    values
+}
+pub component VecWith() {
+    state values: Vec<I32> = make_values()
+    let length: Usize = values.with(|v| v.len())
+    view {
+        Column(gap: 4.0) {
+            if length == 2 {
+                Text(text: "vec-with-ok")
+            }
+        }
+    }
+}
+"#
+        .into(),
+        "vec-with-ok",
     );
 }
 
@@ -1604,7 +1610,7 @@ fn state_with_owned_result_source() -> String {
 
 #[test]
 fn state_with_owned_result_end_to_end() {
-    run_state_copy_case(
+    run_state_case(
         "state_with_owned_result",
         "WithOwnedResult",
         state_with_owned_result_source(),
@@ -1816,7 +1822,7 @@ int main(void) {
 
 #[test]
 fn state_update_copy_end_to_end() {
-    run_state_copy_case("state_update_copy", "UpdateCopy", r#"use ui::State;
+    run_state_case("state_update_copy", "UpdateCopy", r#"use ui::State;
 pub component UpdateCopy() {
     state n: I32 = 10
     state flag: Bool = false

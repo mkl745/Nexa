@@ -2,24 +2,24 @@
 
 ## 1. Executive Summary
 
-**IN PROGRESS: Steps 0 and 1 are implemented; Step 2 is next.** Step 0 added
-the mandatory recursive State enum gate. Step 1 removes the replace Copy guard
-and restricts the shared adapter Copy guard to update, enabling non-enum
-non-Copy replace/with emission while preserving get/set/update guards.
+**IN PROGRESS: Steps 0–2 are implemented and the workspace is green; Step 3 is
+next.** Step 0 added the mandatory recursive State enum gate. Step 1 enabled
+non-enum non-Copy replace/with while preserving get/set/update guards. Step 2
+converted the three conflicting old rejection tests into successful component
+executions without deleting or weakening them.
 
 The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 was
-**638/0/0 across 59**. The intentional intermediate Step 1 workspace run is
-**637 passed / 3 failed / 0 ignored across 59**: the only failures are the three
-old 9B.1a-fix assertions whose dedicated Step 2 update comes next. All focused
-Step 1 emission/guard tests and all other workspace tests pass. Offline
-`cargo build -p nexa` passes at each step.
+**638/0/0 across 59**. Step 1's intentional intermediate run was **637/3/0**,
+with only the three reserved old assertions failing. After their Step 2 update,
+the full workspace is **640 passed / 0 failed / 0 ignored across 59 binaries**.
+Offline `cargo build -p nexa` passes at each implementation step.
 
 ## 2. Session Status
 
-- Current step: **Step 1 complete and tested at the focused level**.
-- Next step: **Step 2**, updating the three conflicting 9B.1a-fix tests to the
-  new intended success behavior and restoring a green workspace.
-- Steps 3–5: **not started**.
+- Current step: **Step 2 complete; full workspace green**.
+- Next step: **Step 3**, expanding sound non-Copy runtime, rejection, capture,
+  Copy-regression, V-01, and component/hook coverage.
+- Steps 4–5: **not started**.
 - 9B.1e and all later milestones: **not started**.
 - No parser, sema, HIR-lowering, MIR, runtime, or other frozen-stage change was
   needed or made.
@@ -43,6 +43,8 @@ Step 1 emission/guard tests and all other workspace tests pass. Offline
 - Step 1 tests: `cargo test --offline --workspace --lib --tests --no-fail-fast`
   — exit 101 with **637/3/0**, 59 result lines; only the three expected Step 2
   conflicts failed; log `/tmp/nexa-9b1d-step1-tests.log`.
+- Step 2 tests: `cargo test --offline --workspace --lib --tests` — **640/0/0**,
+  59 result lines; log `/tmp/nexa-9b1d-step2-tests.log`.
 
 ## 4. Step 0 — Mandatory Option/Result Gate
 
@@ -146,10 +148,29 @@ is deferred to Step 3.
 
 ## 6. Step 2 — Conflicting Test Updates
 
-**PENDING.** The three tests named above remain unchanged and are the only three
-failures in the intermediate Step 1 workspace run. Step 2 will update their
-names/assertions to successful non-Copy replace/with behavior without deleting
-or weakening them.
+Updated all three conflicting tests in `native_tests.rs`; none was deleted,
+ignored, or reduced to a compile-only assertion:
+
+- `state_replace_non_copy_payload_rejected_at_codegen` became
+  `state_string_replace_non_copy_payload_works`. Two chained String replacements
+  verify the original old value and the intermediate stored value through the
+  returned Strings.
+- `state_string_with_non_copy_payload_rejected_at_codegen` became
+  `state_string_with_non_copy_payload_works`. A component harness observes a
+  five-byte String through `with`.
+- `state_vec_i32_with_non_copy_payload_rejected_at_codegen` became
+  `state_vec_i32_with_non_copy_payload_works`. An allocated two-element Vec is
+  observed through `with`.
+
+The shared harness was renamed from `run_state_copy_case` to `run_state_case`
+and its messages/general artifact names were made payload-neutral. Its existing
+`-Werror` C build, component invocation, `count=2` check, and marker assertion
+are unchanged; all pre-existing Copy call sites still pass.
+
+Focused result: **3 passed / 0 failed**. Full workspace result: **640/0/0 across
+59 binaries**. These executions establish the updated intended behavior, while
+Step 3 remains responsible for the broader soundness/regression matrix and any
+sanitizer evidence.
 
 ## 7. Step 3 — Non-Copy Runtime Tests
 
@@ -172,16 +193,18 @@ check is implemented entirely in C codegen as required.
 ## 10. Commits Created
 
 - Step 0: `95c6112` — `fix(codegen): gate non-Copy enum payloads from state ops`.
-- Step 1, this commit: `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
+- Step 1: `a8e7c5a` — `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
+- Step 2, this commit: `test(codegen): update 9B.1a-fix tests for non-Copy replace/with`.
 - Starting HEAD for this session: `532eb16` (`docs(report): Option/Result
   non-Copy soundness probe`).
-- No Step 2–5 commit exists yet.
+- No Step 3–5 commit exists yet.
 
 ## 11. What Was NOT Done
 
 - Get/set/update Copy guards were not removed or weakened; get_clone remains
   unimplemented rather than silently enabled.
-- The three conflicting old tests were not deleted, ignored, or rewritten yet.
+- No test was deleted or ignored; the broader Step 3 runtime/rejection matrix is
+  not complete yet.
 - No non-Copy set/get/update/get_clone support was added.
 - No Core enum fix, drop suppression, OQ-UI-16/OQ-UI-18 work, handler/hook
   dispatch work, or 9B.1e/9B.1f/9B.1g/9B.2/9B.3 work was started.
@@ -197,8 +220,9 @@ updated after the requested 9B.1d steps are complete.
 
 ## 13. Next Session Handoff (9B.1e)
 
-9B.1e has not been started. The immediate continuation is **9B.1d Step 2**, not
-9B.1e: update only the three identified 9B.1a-fix tests to expect successful
-non-Copy replace/with, rerun their runtime behavior and the full workspace,
-update this report, and make the required separate Step 2 commit. Do not begin
-9B.1e until the final 9B.1d report explicitly hands off.
+9B.1e has not been started. The immediate continuation is **9B.1d Step 3**, not
+9B.1e: add the specified sound String/Vec/struct runtime tests, closure
+captures, enum/nested rejections, retained guards, Copy regressions, V-01, and
+the requested component/hook case; then update this report and make the separate
+Step 3 commit. Do not begin 9B.1e until the final 9B.1d report explicitly hands
+off.
