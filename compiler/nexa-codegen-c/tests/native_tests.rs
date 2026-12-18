@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nexa_ast::Surface;
 use nexa_codegen::{
     ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
-    E_UNSUPPORTED_PROFILE, OverflowMode, Sanitizer, TargetSpec, discover_toolchain, sha256,
+    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec, discover_toolchain,
+    sha256,
 };
 use nexa_codegen_c::C11Backend;
 use nexa_hir::{lower_to_hir, verify_hir};
@@ -44,6 +45,50 @@ fn build_file(
     sanitizers: Vec<Sanitizer>,
     strip: bool,
     link_args: Vec<String>,
+) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
+    build_file_with(
+        path, out_path, kind, opt, overflow, sanitizers, strip, link_args, None,
+    )
+}
+
+/// [`build_file`] with an explicit runtime profile (the plain helper always
+/// analyses against the default `core` profile).
+#[allow(clippy::too_many_arguments)]
+fn build_file_profiled(
+    path: &Path,
+    out_path: &Path,
+    kind: ArtifactKind,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+    strip: bool,
+    link_args: Vec<String>,
+    runtime_profile: RuntimeProfile,
+) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
+    build_file_with(
+        path,
+        out_path,
+        kind,
+        opt,
+        overflow,
+        sanitizers,
+        strip,
+        link_args,
+        Some(runtime_profile),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_file_with(
+    path: &Path,
+    out_path: &Path,
+    kind: ArtifactKind,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+    strip: bool,
+    link_args: Vec<String>,
+    runtime_profile: Option<RuntimeProfile>,
 ) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
     let src = fs::read_to_string(path).unwrap();
     let mut sources = SourceMap::new();
@@ -91,7 +136,33 @@ fn build_file(
     opts.strip = strip;
     opts.link_args = link_args;
     opts.opt_stats = stats;
+    if let Some(profile) = runtime_profile {
+        opts.runtime_profile = profile;
+    }
     C11Backend.emit_and_link(&verified, &sources, &opts)
+}
+
+/// docs/ui/UI_LANGUAGE.md §10.1 V-01 — children property, state, handler,
+/// conditional. The canonical end-to-end UI fixture.
+fn v01_toggle_source() -> String {
+    concat!(
+        "use std::collections::Vec;\n",
+        "use ui::{State, ClickEvent};\n",
+        "\n",
+        "pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {\n",
+        "    state open: Bool = false\n",
+        "\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            Button(label: label, on_click: move |_| open.set(!open.get()))\n",
+        "            if open.get() {\n",
+        "                { children }\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
 }
 
 fn build_and_run_src(
@@ -645,5 +716,83 @@ fn ui_component_in_core_profile_rejected_with_e0801() {
         err
     );
     assert!(!obj.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Sub-task 3 (X-27 positive case, deferred from sub-task 1 — report
+/// §4/§11): with UI emission implemented, a `server`-profile component
+/// containing UI builtins compiles to an object with `nxr_ui` embedded.
+#[test]
+fn ui_component_in_server_profile_builds_object() {
+    let dir = tmp_dir("uiserver");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, v01_toggle_source()).unwrap();
+    let obj = dir.join("out.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("server-profile UI component must build");
+    assert!(obj.exists(), "object artifact must be produced");
+    let c = out.emitted_c.expect("emitted C source");
+    // Embedded runtime + generated calls for each builtin family (V-01).
+    assert!(c.contains("NXR_UI_EMBEDDED"), "nxr_ui must be embedded");
+    assert!(c.contains("nx_ui_state_slot(_"), "state slot call");
+    assert!(c.contains("nx_ui_handler_new("), "handler new call");
+    assert!(c.contains("nx_ui_element(_"), "element call");
+    assert!(c.contains("nx_ui_context_child(_"), "context child call");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The X-27 backstop must catch UI handle types with generics
+/// (`Handler<T>` — `display_name` carries the arguments), not just the
+/// monomorphic `Node`/`Context` signatures.
+#[test]
+fn handler_typed_component_in_core_profile_rejected_with_e0801() {
+    let dir = tmp_dir("uihandler");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use ui::Handler;\n\
+         pub component Modal(take on_close: Handler<()>) {\n\
+         \x20   view { Text(text: \"hi\") }\n\
+         }\n\
+         \n\
+         fn main() -> () {}\n",
+    )
+    .unwrap();
+    let obj = dir.join("out.o");
+    let err = build_file(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .expect_err("Handler-typed UI in core profile must fail with E0801");
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_PROFILE),
+        "expected {E_UNSUPPORTED_PROFILE}, got {:?}",
+        err
+    );
+    assert!(
+        err.as_slice().iter().any(|d| d
+            .message
+            .contains("module `ui` is not available in profile `core`")),
+        "expected the X-27 module/profile message, got {:?}",
+        err
+    );
     let _ = fs::remove_dir_all(&dir);
 }

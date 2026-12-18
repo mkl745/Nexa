@@ -31,6 +31,8 @@ session; this section is updated at session end)
     binaries (verified before any edit)
   - after sub-task 1: **581 passed / 0 failed** across 55 test binaries
     (+5 new tests)
+  - after sub-task 2: **591 / 0** (57 binaries, +10)
+  - after sub-task 3: **593 / 0** (+2)
 
 - Prior state verified (576/0, cleanup5 report): **yes** —
   `reports/PHASE_09_PART5_CLEANUP_REPORT.md`, `docs/ui/UI_LANGUAGE.md`,
@@ -94,7 +96,10 @@ session; this section is updated at session end)
   - committed here: non-UI `core` package builds cleanly (gate does not
     fire on non-UI references) — **pass** (step 4 of the CLI test)
   - `server` profile + UI component builds cleanly: **added with
-    sub-task 3** (commit 3), where the UI runtime ops exist
+    sub-task 3** (commit 3), where the UI runtime ops exist — now landed:
+    `native_tests::ui_component_in_server_profile_builds_object` and
+    `cli_tests::ui_component_in_server_profile_builds_and_runs` both
+    **pass**
 - **Existing async E0801 regression:** `cli_json_diagnostics_on_error_
   and_e0801` **pass**, `async_example_rejected_with_e0801` **pass**
   (unchanged code paths; async checks were not touched — anti-shortcut
@@ -188,7 +193,90 @@ session; this section is updated at session end)
 
 ## 6. Sub-task 3 — UI Codegen
 
-_Pending — appended by the sub-task 3 commit._
+- **HIR→C codegen for `ui::*` calls (non-UI path untouched):** implemented
+  as MIR runtime ops plus `nexa-codegen-c` emission — HIR lowering is
+  frozen (9A.1.4) and was **not** touched.
+  - **`nexa-mir` `RuntimeOp` variants** (ir.rs): `UiElement { name }`,
+    `UiContextChild`, `UiContextKeyed`, `UiKeyNone`, `UiKeyIndex`,
+    `UiKeyFromI64`, `UiKeyFromStr`, `UiStateSlot`, `UiStateGet`,
+    `UiStateSet`, `UiHandlerNew`, `UiHook { kind }`.
+  - **Lowering hooks** (lower.rs) on the existing builtin dispatch, so the
+    non-UI arms are byte-identical:
+    - `lower_builtin_fn`: `ui::__state_slot` → `UiStateSlot`;
+      `ui::__hook_{mount,update,unmount}` → `UiHook {0|1|2}`; `ui::*`
+      names in the §4.7 element list → `UiElement` (the element call heads
+      arrive here via the commit-1 `HirCallKind::Function` dispatch);
+      everything else keeps the existing `UnsupportedProfile` fallback
+      (`nxr-async`/`nxr-sys` feature split unchanged).
+    - `lower_builtin_assoc`: `Handler::new` → `UiHandlerNew`;
+      `Key::none/index` → `UiKeyNone/Index`; `Key::from` → `UiKeyFromI64`
+      for integer key types, `UiKeyFromStr` for `str`/`String`, otherwise
+      the existing unsupported-profile fallback.
+    - `lower_builtin_method`: `Context::child/keyed` → `UiContextChild/
+      Keyed` (receiver + args), `State::get/set` → `UiStateGet/Set`.
+    - All UI op arguments are bound through fresh temporaries
+      (`lower_ui_operand`) so codegen always sees addressable places
+      (`&value` for state writes, closure binding for thunks) — matching
+      §9.3.2's "evaluate into temporaries before the call".
+  - **`nexa-codegen-c` emission** (emit.rs):
+    - Embeds `nxr_ui.h`/`nxr_ui.c` after `nxr-core` with
+      `#define NXR_UI_EMBEDDED 1` — the same single-TU shape as nxr-core
+      (unused builtins are already covered by `-Wno-unused-function` in the
+      link flags).
+    - **UI handle adts (`Node`/`State`/`Handler`/`Key`/`Context`, any
+      generic instantiation) lower to plain `uint64_t`** in generated C
+      (`c_ty`), and their struct definitions are skipped — handles cross
+      the `nxr_ui` boundary without conversion.
+    - Element calls emit an `nx_ui_prop[]` array in §4.7 declaration order
+      with a per-type packer: `str`/`String`→`NX_UIV_STR`, floats, ints,
+      `Bool`, fieldless enums (`Align`/`Axis`/`TextRole` tags)→`U64`,
+      `Option<T>` props → a **runtime tag test** (`Some` packs the payload,
+      `None` packs `NX_UIV_NONE`), `Vec<Node>`→`NX_UIV_NODES`,
+      `State<E>`→`NX_UIV_STATE`, `Handler<E>`→`NX_UIV_HANDLER`. Unknown
+      prop types fail with `E0920` (never silent).
+    - `nx_ui_state_slot` emission runs the fresh-guard exactly as §9.3.1
+      requires: allocate, `if (fresh) { T v = thunk(); write; }` — the
+      initializer thunk is invoked at most once per (instance, ordinal).
+      `State::get/set` emit `nx_ui_state_read/write` with `sizeof(T)`.
+    - `Handler::new`/hooks emit an `nx_ui_thunk` literal
+      `{ .fn = mangled closure, .env = &closure or NULL, .env_size }` —
+      stored, never invoked (OQ-UI-16 stays open, §11/§12).
+  - **Two correctness fixes found while bringing up emission** (both
+    required, neither touches frozen stages):
+    1. `nexa-mir` `mono_adt`: the five opaque UI handles are now `Copy`
+       (`!info.opaque || is_ui_handle`) — §9.3.6/§9.3.7 require
+       `Context`/`State` to be `Copy`, and without it every read (context
+       receiver, state in `if open.get()`, closure captures) became a move
+       and failed MIR verification with `E0913`. Other opaque adts
+       (Path/File/…) keep their move semantics.
+    2. `nexa-ui/nxr_ui.h`: `#include "nxr_core.h"` is now guarded by
+       `#ifndef NXR_CORE_H` — generated translation units inline nxr-core
+       as text and pass no `-I`, so an unguarded include was a link-time
+       `fatal error`. Also fixed `display_name` matching for generic
+       instantiations (`Handler<ClickEvent>`): `is_ui_handle_adt` strips
+       the `<…>` suffix, and the X-27 backstop (`ty_references_ui`) now
+       routes through the same helper — closing a gap where a
+       `core`-profile component taking `Handler<T>` would have slipped
+       past the E0801 gate (regression test added below).
+- **Observability:** the embedded runtime's `nx_ui_dump`/`nx_ui_node_count`
+  are the inspectable in-memory tree (§1 scope); exercised end-to-end in
+  sub-task 4 (§7).
+- **Tests added:**
+  - `ui_component_in_server_profile_builds_object` — the X-27 **positive
+    server-profile case deferred from sub-task 1** (report §4/§11): V-01
+    source, `RuntimeProfile::Server`, `ArtifactKind::Object` builds clean
+    (compiled with `-Wall -Wextra -Werror`), emitted C contains the
+    embedded runtime and generated calls for element/state/handler/context.
+  - `handler_typed_component_in_core_profile_rejected_with_e0801` —
+    guards the generics gap in the backstop: `Handler<()>` in a `core`
+    component fails with E0801 + the §11.2 message.
+  - Harness refactor: `build_file` now delegates to `build_file_with(…
+    Option<RuntimeProfile>)` with a `build_file_profiled` wrapper — no
+    existing call sites changed.
+- **Regression:** all pre-existing tests pass — **yes**; workspace
+  591/0 → **593/0** (57 binaries; +2 new tests). Non-UI emission is
+  byte-for-byte on the old paths (the only shared-code change is the
+  additive `is_ui_handle_adt` branch in `c_ty`/`define_ty`).
 
 ## 7. Sub-task 4 — End-to-End V-01
 
@@ -196,12 +284,14 @@ _Pending — appended by the sub-task 4 commit._
 
 ## 8. Tests
 
-- New tests so far: 15 — sub-task 1: `ui_gate` unit ×3 (nexa-build),
+- New tests so far: 17 — sub-task 1: `ui_gate` unit ×3 (nexa-build),
   CLI X-27 ×1 (nexa), emission backstop ×1 (nexa-codegen-c);
-  sub-task 2: `nexa-ui` Rust unit ×8, C ABI integration ×2.
+  sub-task 2: `nexa-ui` Rust unit ×8, C ABI integration ×2;
+  sub-task 3: server-profile object build ×1, `Handler<T>` core backstop
+  ×1 (nexa-codegen-c).
 - Regression: all 576 pre-existing tests still pass — **yes**
-  (591/0 across 57 binaries after sub-task 2; +15 are the new tests).
-- Workspace test totals (before → after): 576/0 → 591/0.
+  (593/0 across 57 binaries after sub-task 3; +17 are the new tests).
+- Workspace test totals (before → after): 576/0 → 593/0.
 
 ## 9. Spec Corrections Made
 
@@ -213,11 +303,11 @@ _None so far._
    sub-task 1 implementation, tests, and this report section.
 2. `feat(runtime): implement UI runtime builtins per §9.3` — sub-task 2
    (`runtime/nexa-ui`), tests, and §5.
+3. `feat(codegen): emit C calls for UI runtime builtins` — sub-task 3
+   implementation, tests, and §6.
 
 ## 11. What Was NOT Done
 
-- The `server`-profile positive build test (needs sub-task 3's UI
-  runtime ops); the gate itself is complete.
 - `ui::run` (Provisional §9.3.9) and any host/preview integration —
   out of scope (9B/9G).
 
