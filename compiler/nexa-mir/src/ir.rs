@@ -877,6 +877,8 @@ pub enum RuntimeOp {
         closure: MirTyId,
         dest_type: MirTyId,
     },
+    /// Synchronous exclusive slot access; operands [state, closure], result ().
+    UiStateUpdate { slot: MirTyId, closure: MirTyId },
     /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,

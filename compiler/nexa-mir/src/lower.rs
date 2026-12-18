@@ -4312,7 +4312,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             // closure value is materialized by `lower_ui_operand`, just like
             // handler/hook closures; its `ClosureDef` retains the concrete
             // parameter and result types needed by C codegen.
-            ("State", "with") => {
+            ("State", op @ ("with" | "update")) => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
                 ops.extend(self.lower_ui_args(args));
                 let closure_ty = match ops.get(1) {
@@ -4322,7 +4322,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     Some(Operand::Constant(c)) => c.ty,
                     None => self.mono.error_ty,
                 };
-                // Frozen sema guarantees the `|borrow T| -> R` shape.  Carry
+                // Frozen sema guarantees the closure shape.  Carry
                 // the payload type explicitly in the runtime op so codegen
                 // does not confuse it with the result type `R`.
                 let slot_ty = match self.mono.program.types.get(closure_ty).clone() {
@@ -4330,6 +4330,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         let cl = self.mono.program.types.closure(cid).clone();
                         match cl.param_tys.as_slice() {
                             [param] => match self.mono.program.types.get(*param).clone() {
+                                MirTy::MutRef(inner) if op == "update" => inner,
                                 MirTy::Ref(inner) => inner,
                                 _ => self.mono.error_ty,
                             },
@@ -4339,10 +4340,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     _ => self.mono.error_ty,
                 };
                 let out = self.emit_rt_call(
-                    RuntimeOp::UiStateWith {
-                        slot: slot_ty,
-                        closure: closure_ty,
-                        dest_type: ret_ty,
+                    if op == "update" {
+                        RuntimeOp::UiStateUpdate { slot: slot_ty, closure: closure_ty }
+                    } else {
+                        RuntimeOp::UiStateWith {
+                            slot: slot_ty,
+                            closure: closure_ty,
+                            dest_type: ret_ty,
+                        }
                     },
                     ops,
                     ret_ty,

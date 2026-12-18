@@ -1941,6 +1941,7 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "      {dst} = _sr{h}; }}");
             }
+            RuntimeOp::UiStateUpdate { .. } => self.err(E_CODEGEN, span, "update adapter pending"),
             RuntimeOp::UiStateWith {
                 slot,
                 closure,
