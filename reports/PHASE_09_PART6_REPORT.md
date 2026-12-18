@@ -11,12 +11,15 @@ naming the module and the profile, wired from `Manifest.runtime` through
 `CodegenOptions.runtime_profile` to both a HIR gate in the package
 pipeline and a MIR backstop in the C backend.
 
-*(Sections for sub-tasks 2–5 are appended by their commits; see §10.)*
+All four sub-tasks are complete and committed (§10): the UI runtime
+builtins (`runtime/nexa-ui`), HIR→C emission for the `ui::*` surface, and
+the V-01 end-to-end compile-and-run test. Final regression: **595 passed /
+0 failed** across 57 test binaries (576 pre-existing + 19 new).
 
 ## 2. Session Status
 
-PASSED (in progress — sub-tasks 2–5 land in subsequent commits of this
-session; this section is updated at session end)
+PASSED — all four sub-tasks implemented, tested, and committed (§10);
+full regression 595/0.
 
 ## 3. Toolchain
 
@@ -33,7 +36,8 @@ session; this section is updated at session end)
     (+5 new tests)
   - after sub-task 2: **591 / 0** (57 binaries, +10)
   - after sub-task 3: **593 / 0** (+2)
-
+  - after sub-task 4 (final): **595 passed / 0 failed** across 57 test
+    binaries (+19 new tests total; every pre-existing test still passes)
 - Prior state verified (576/0, cleanup5 report): **yes** —
   `reports/PHASE_09_PART5_CLEANUP_REPORT.md`, `docs/ui/UI_LANGUAGE.md`,
   `compiler/nexa-hir/src/lower.rs` all present by file content
@@ -280,22 +284,62 @@ session; this section is updated at session end)
 
 ## 7. Sub-task 4 — End-to-End V-01
 
-_Pending — appended by the sub-task 4 commit._
+- **V-01 (`Toggle`) compiles and runs end-to-end:** parse → sema → HIR →
+  MIR → C → object → harness main → `cc -Werror` → run, with the
+  inspectable in-memory tree as the observable output. The harness is
+  appended to the emitted C (single TU, same shape as generated code) and
+  declares:
+  - `native_tests::v01_toggle_end_to_end_dumps_tree` — builds V-01
+    (`RuntimeProfile::Server`, `ArtifactKind::Object`), extracts the
+    `Vec<ui::Node>` parameter type from Toggle's forward declaration,
+    appends a harness `main` that creates a root context, builds one `Text`
+    child, passes it as `children`, calls `nx_u_Toggle`, prints
+    `nx_ui_node_count` + `nx_ui_dump`, compiles with the linker's exact
+    flag set (`-std=c11 -Wall -Wextra -Werror … -lm`) and asserts the
+    exact stdout:
+    ```
+    count=2
+    Column(gap: 4, padding: <none>, align: <none>)
+      Button(label: "toggle", on_click: <handler#1>, enabled: <none>, a11y_label: <none>)
+    ```
+    `count=2` (not 3) while a child was passed proves the §9.3.1
+    conditional embed is observable: the child is only embedded when the
+    state is open, and the toggle starts closed. **pass**
+  - `cli_tests::ui_component_in_server_profile_builds_and_runs` — full
+    project (`[runtime] profile = "server"`, component + `main`):
+    `nexa check` **passes**, `nexa build` **passes**, `nexa run`
+    **passes** and prints `uisrv ok`. **pass**
+- **Build/link/run verification:** the harness binary exits 0; every C
+  translation unit (generated + embedded `nxr-core` + embedded `nxr-ui`)
+  compiles clean under the production warning set (`-Werror`, including
+  `-Wmissing-braces`, which shaped the `NX_UIV_NONE` union initialiser).
+- **Regression:** all pre-existing tests pass — **yes**; workspace
+  593/0 → **595/0** (57 binaries; +2 new tests).
 
 ## 8. Tests
 
-- New tests so far: 17 — sub-task 1: `ui_gate` unit ×3 (nexa-build),
-  CLI X-27 ×1 (nexa), emission backstop ×1 (nexa-codegen-c);
+- New tests: 19 — sub-task 1: `ui_gate` unit ×3 (nexa-build), CLI X-27
+  ×1 (nexa), emission backstop ×1 (nexa-codegen-c);
   sub-task 2: `nexa-ui` Rust unit ×8, C ABI integration ×2;
   sub-task 3: server-profile object build ×1, `Handler<T>` core backstop
-  ×1 (nexa-codegen-c).
-- Regression: all 576 pre-existing tests still pass — **yes**
-  (593/0 across 57 binaries after sub-task 3; +17 are the new tests).
-- Workspace test totals (before → after): 576/0 → 593/0.
+  ×1 (nexa-codegen-c);
+  sub-task 4: V-01 end-to-end dump ×1 (nexa-codegen-c), server-profile
+  CLI build+run ×1 (nexa).
+- Regression: all 576 pre-existing tests still pass — **yes** (final
+  595/0 across 57 binaries; the +19 are the new tests).
+- Workspace test totals (before → after): 576/0 → 595/0.
+- Targeted re-checks: existing async E0801 tests
+  (`cli_json_diagnostics_on_error_and_e0801`,
+  `async_example_rejected_with_e0801`) pass; X-27 core rejection passes;
+  `nexa-ui` 10/10; `nexa-sema` 49/49 and `nexa-parser` 30/30 (frozen
+  stages byte-identical to HEAD).
 
 ## 9. Spec Corrections Made
 
-_None so far._
+_None._ UI_LANGUAGE.md was followed as written; the one place where
+reality disagreed with the spec (MIR treated the opaque UI handles as
+move-only while §9.3.6/§9.3.7 require `Context`/`State` to be `Copy`)
+was fixed on the implementation side, not the spec side (§6).
 
 ## 10. Commits Created
 
@@ -305,6 +349,9 @@ _None so far._
    (`runtime/nexa-ui`), tests, and §5.
 3. `feat(codegen): emit C calls for UI runtime builtins` — sub-task 3
    implementation, tests, and §6.
+4. `test(codegen): end-to-end UI compile and run (V-01)` — sub-task 4
+   tests, this report's final sections (§7/§8/§13/§14), and §1–§3
+   session status.
 
 ## 11. What Was NOT Done
 
@@ -324,9 +371,59 @@ _None so far._
 
 ## 13. Next Session Handoff
 
-_Pending — finalized at session end._
+- **Done this session (4 commits):** X-27 profile gating (`f558357`),
+  `runtime/nexa-ui` builtins (`13b5d15`), UI codegen (`571c735`), V-01
+  end-to-end (this commit). Workspace: **595 passed / 0 failed**, no new
+  warnings (the one `nexa-sema` dead-const warning is pre-existing and
+  untouched).
+- **Frozen stages honored:** parser, sema, and HIR lowering are
+  byte-identical to HEAD (`git diff HEAD -- compiler/nexa-parser
+  compiler/nexa-sema compiler/nexa-hir` is empty). Do NOT run
+  workspace-wide `cargo fmt` — it reformats the frozen crates (they are
+  not rustfmt-clean at baseline); use `cargo fmt -p <crate>` for crates
+  this line of work touches.
+- **If continuing UI work (9B+):** the next levers are `ui::run`
+  (Provisional §9.3.9), handler invocation (OQ-UI-16), reactive state
+  (`State::with/update/get_clone/replace` — `get_clone` needs deep-copy
+  semantics not provided by the handle read), `ui::spawn`, and
+  layout/rendering (9C/9D). All of those currently fail with E0801-style
+  unsupported-profile paths or E0920 — never silently.
+- **Manual verification recipes:**
+  - X-27 core rejection: `nexa build` on a `[runtime] profile = "core"`
+    package with a component → `error[E0801] … module \`ui\` is not
+    available in profile \`core\``; `check`/`--emit hir`/`--emit mir`
+    pass.
+  - End-to-end tree: `cargo test -p nexa-codegen-c --test native_tests
+    v01_toggle_end_to_end_dumps_tree -- --exact`.
+  - C ABI smoke: `cargo test -p nexa-ui --lib --tests` (compiles
+    `runtime/nexa-ui` single-TU with `-Werror` and asserts the dump).
 
 ## 14. Final Honest Assessment
 
-_Pending — finalized at session end._
-
+- **Deliverables vs brief:** all five brief items are done — (1) X-27
+  profile gating with the positive server case; (2) `runtime/nexa-ui`
+  with unit + C ABI smoke tests; (3) HIR→C codegen for the `ui::*` calls
+  the frozen HIR emits (non-UI path untouched); (4) V-01 end-to-end with
+  observable output; (5) full regression 576 → 595/0, no new warnings.
+  Report complete in all 14 sections; four commits, one per sub-task.
+- **Scope discipline:** no invented §9.3 builtins (the brief's
+  `ui::if_else`/`ui::for_each`/`ui::match_arms` examples do not exist in
+  §9.3 and were not added); no parser/sema/HIR changes; no OQ resolved
+  (all 13 stay open, OQ-UI-16 explicitly still open); async E0801
+  behavior untouched; no reactive/layout/rendering — an inspectable
+  in-memory tree only.
+- **Honest limits of the result:**
+  - The runtime is construction + inspection only: no re-render loop, no
+    reclamation, thunks stored but never invoked (9B).
+  - `State<String>`-style non-`Copy` payloads would alias through the
+    handle `memcpy` read — only `Copy` payloads (V-01 uses `Bool`) are
+    sound today; `get_clone`/`with`/`update` remain unsupported (E0920/
+    E0801 paths).
+  - Node `kind`/string props are borrowed (static or caller-owned) —
+    fine for generated code (string literals), a footgun for manual FFI
+    callers who free early.
+  - Profile → `ui` availability beyond the §1.5 floor is provisionally
+    "every non-core profile" (§12).
+  - The X-27 gate keys on HIR references; a hypothetical UI use visible
+    only after MIR construction would be caught by the codegen backstop,
+    not the package gate.

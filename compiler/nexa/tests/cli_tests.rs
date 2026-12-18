@@ -309,3 +309,80 @@ fn x27_ui_component_in_core_profile_rejected_with_e0801() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// X-27 counterpart (Part 6, sub-task 3/4): the same UI component in a
+/// `server`-profile project passes check, builds, and runs — the positive
+/// case paired with `x27_..._rejected_with_e0801`.
+#[test]
+fn ui_component_in_server_profile_builds_and_runs() {
+    let dir = tmp_dir("ui_server");
+    let pkg = dir.join("pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("nexa.toml"),
+        "[package]\nname = \"uisrv\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\
+         surface = \"compact\"\n\n[targets]\n\
+         bin = [{ name = \"uisrv\", path = \"src/main.nx\" }]\n\n[runtime]\n\
+         profile = \"server\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.nx"),
+        "use std::collections::Vec;\n\
+         use std::console;\n\
+         use ui::{State, ClickEvent};\n\
+         \n\
+         pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {\n\
+         \x20   state open: Bool = false\n\
+         \n\
+         \x20   view {\n\
+         \x20       Column(gap: 4.0) {\n\
+         \x20           Button(label: label, on_click: move |_| open.set(!open.get()))\n\
+         \x20           if open.get() {\n\
+         \x20               { children }\n\
+         \x20           }\n\
+         \x20       }\n\
+         \x20   }\n\
+         }\n\
+         \n\
+         fn main() {\n\
+         \x20   let _ = console::write(\"uisrv ok\\n\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let check = Command::new(nexa_bin())
+        .arg("check")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "check must pass in server profile: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let build = Command::new(nexa_bin())
+        .arg("build")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "server-profile UI package must build: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = Command::new(nexa_bin())
+        .arg("run")
+        .current_dir(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "nexa run must succeed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(out.contains("uisrv ok"), "unexpected output: {out}");
+    let _ = fs::remove_dir_all(&dir);
+}

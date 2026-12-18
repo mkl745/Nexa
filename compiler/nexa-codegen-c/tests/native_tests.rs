@@ -796,3 +796,112 @@ fn handler_typed_component_in_core_profile_rejected_with_e0801() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Sub-task 4 — V-01 end-to-end (docs/ui/UI_LANGUAGE.md §10.1): parse →
+/// sema → HIR → MIR → C → object → harness main → cc → run, with the
+/// inspectable in-memory tree as the observable output. The harness passes
+/// one `Text` child; the toggle starts closed, so the child must NOT be
+/// embedded (`count` stays 2) — the §9.3.1 conditional is observable.
+#[test]
+fn v01_toggle_end_to_end_dumps_tree() {
+    let dir = tmp_dir("v01e2e");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, v01_toggle_source()).unwrap();
+    let obj = dir.join("toggle.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("V-01 must compile to an object");
+    assert!(obj.exists());
+    let mut c = out.emitted_c.expect("emitted C source");
+
+    // `Vec<ui::Node>` parameter type from Toggle's forward declaration.
+    let sig = c
+        .lines()
+        .find(|l| l.contains("nx_u_Toggle(") && l.contains(';'))
+        .expect("Toggle forward declaration")
+        .to_string();
+    let vec_ty = sig
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|tok| tok.starts_with("nx_vec_"))
+        .expect("Vec parameter type in the Toggle signature")
+        .to_string();
+
+    // Harness: root context, a `Text` child passed as `children`, call the
+    // component, print the tree (embedded nxr_ui is in this same TU).
+    let harness = format!(
+        r#"/* --- V-01 end-to-end harness (test only) --- */
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    nx_str label = {{ (const uint8_t *)"toggle", 6u }};
+    nx_ui_prop cp[2];
+    cp[0] = (nx_ui_prop){{ "text", NX_UIV_STR, {{ .s = {{ (const uint8_t *)"child", 5u }} }} }};
+    cp[1] = (nx_ui_prop){{ "role", NX_UIV_NONE, {{ {{0}} }} }};
+    uint64_t child = nx_ui_element(root, "Text", 2, cp);
+    {vec_ty} kids = {{0}};
+    kids.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids.cap = 1;
+    kids.ptr[0] = child;
+    kids.len = 1;
+    uint64_t res = nx_u_Toggle(root, label, kids);
+    printf("count=%zu\n", nx_ui_node_count(res));
+    nx_ui_dump(res);
+    return 0;
+}}
+"#
+    );
+    c.push_str(&harness);
+    let c_path = dir.join("v01_e2e.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("v01_e2e");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "harness must compile clean under -Werror:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(
+        run.status.success(),
+        "harness run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout,
+        "count=2\n\
+         Column(gap: 4, padding: <none>, align: <none>)\n\
+         \x20 Button(label: \"toggle\", on_click: <handler#1>, enabled: <none>, a11y_label: <none>)\n",
+        "V-01 tree dump must match exactly (child not embedded while closed)"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
