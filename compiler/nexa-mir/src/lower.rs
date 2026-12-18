@@ -4299,6 +4299,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let out = self.emit_rt_call(RuntimeOp::UiStateSet, ops, ret_ty, span);
                 (out, ret_ty)
             }
+            // `State::replace(v)` → read-then-write (`ret_ty` is the old
+            // `T`; the argument is the new owned `T`). Copy-only in 9B.1a
+            // (docs/ui/STATE_MODEL.md §3.1–3.2).
+            ("State", "replace") => {
+                let mut ops = vec![self.lower_ui_operand(receiver)];
+                ops.extend(self.lower_ui_args(args));
+                let out = self.emit_rt_call(RuntimeOp::UiStateReplace, ops, ret_ty, span);
+                (out, ret_ty)
+            }
             ("String", "len_bytes") => {
                 let st = self.mono.program.types.intern(MirTy::String);
                 let rt = self.mono.intern_ref(st, false);

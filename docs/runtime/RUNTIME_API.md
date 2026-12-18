@@ -70,6 +70,35 @@ today, and this document does not claim it does.
 Verified on 2026-12-17: the command above compiles clean with
 `-Wall -Wextra -Werror` and the test binary exits 0.
 
+### UI state ABI (`runtime/nexa-ui/nxr_ui.h`)
+
+The `nxr-ui` C runtime stores each `ui::State<T>` slot as opaque, size-checked
+byte storage. The compiler emits four operations against it
+(docs/ui/STATE_MODEL.md §2–§3):
+
+| Operation | C ABI | Notes |
+| --- | --- | --- |
+| slot creation | `nx_ui_state_slot(ctx, ordinal, size)` + `nx_ui_state_is_fresh` | one fresh-guarded initializer run per `(instance, ordinal)` |
+| `get` | `nx_ui_state_read(state, &out, size)` | value copy; `T: Copy` required by the model |
+| `set` | `nx_ui_state_write(state, &value, size)` | move-in; `()` result |
+| `replace` | read-then-write: `nx_ui_state_read(state, &old, size)` then `nx_ui_state_write(state, &new, size)` | returns the previous value (`old`), stores `new` |
+
+`State::replace` adds no new ABI entry point: codegen emits the read into a
+distinct C temporary and then the write, so the previous value survives the
+store and the expression result is an independent value copy
+(docs/ui/STATE_MODEL.md §3.1–3.2). Both helpers reject a size mismatch with a
+runtime panic.
+
+**Scope: `T: Copy` only.** Both `get` and `replace` are implemented for
+`Copy` payloads, where a `memcpy`-based swap is sound. Frozen sema registers
+`replace` without a `T: Copy` bound (STATE_MODEL §3.1 leaves the full-version
+bound unconstrained), so codegen enforces the scope: a non-`Copy` payload is
+rejected with `E0920` rather than emitted as a bytewise swap that would alias
+ownership. Non-`Copy` payloads (`replace`, `get_clone`, `set` with drop glue)
+need typed ownership, drop and clone glue in the ABI and are **not**
+implemented; `update`/`with` need typed synchronous closure adapters and are
+also not implemented (9B.1b/9B.1c).
+
 ## Rust runtime core
 
 ### Lifecycle

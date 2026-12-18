@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nexa_ast::Surface;
 use nexa_codegen::{
     ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
-    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec, discover_toolchain,
+    E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec,
+    discover_toolchain,
     sha256,
 };
 use nexa_codegen_c::C11Backend;
@@ -902,6 +903,251 @@ int main(void) {{
          Column(gap: 4, padding: <none>, align: <none>)\n\
          \x20 Button(label: \"toggle\", on_click: <handler#1>, enabled: <none>, a11y_label: <none>)\n",
         "V-01 tree dump must match exactly (child not embedded while closed)"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 9B.1a — `State::replace` for Copy payloads (docs/ui/STATE_MODEL.md §3.
+/// §3.1–3.2: `replace(take value: T) -> T` swaps in the new value and
+/// returns the previous one. The component exercises the three Copy shapes
+/// named by the session scope (`I32`, `Bool`, `F32`), chained replaces on
+/// one slot, and interaction with `get`. Each `if` in the view only embeds
+/// its `Text` when the observed value matches the specified semantics, so
+/// the dumped tree is the observable proof.
+fn state_replace_source() -> String {
+    concat!(
+        "use std::collections::Vec;\n",
+        "use ui::{State, ClickEvent};\n",
+        "\n",
+        "pub component Swap(take children: Vec<ui::Node>) {\n",
+        "    state n: I32 = 10\n",
+        "    state flag: Bool = false\n",
+        "    state ratio: F32 = 1.5\n",
+        "    let seeded = n.set(10)\n",
+        "    let first: I32 = n.replace(20)\n",
+        "    let second: I32 = n.replace(30)\n",
+        "    let prev_flag: Bool = flag.replace(true)\n",
+        "    let prev_ratio: F32 = ratio.replace(2.5)\n",
+        "\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            if first == 10 && second == 20 && n.get() == 30 {\n",
+        "                Text(text: \"i32-ok\")\n",
+        "            }\n",
+        "            if prev_flag == false && flag.get() == true {\n",
+        "                Text(text: \"bool-ok\")\n",
+        "            }\n",
+        "            if prev_ratio < 2.0 && ratio.get() > 2.0 {\n",
+        "                Text(text: \"f32-ok\")\n",
+        "            }\n",
+        "            { children }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
+}
+
+/// The emission side of 9B.1a: every `replace` lowers to exactly one
+/// read-then-write pair over the existing size-checked ABI, with the old
+/// value landing in the operation's destination temporary.
+#[test]
+fn state_replace_emits_read_then_write_for_copy_types() {
+    let dir = tmp_dir("statrepl");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, state_replace_source()).unwrap();
+    let obj = dir.join("swap.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("State::replace must compile in the server profile");
+    let c = out.emitted_c.expect("emitted C source");
+
+    // Four replaces: I32, I32 (chained), Bool, F32.
+    let reads = c.matches("nx_ui_state_read(_a").count();
+    assert!(
+        reads >= 4,
+        "expected a state read per replace (plus state slot reads), got {reads}:\n{c}"
+    );
+    assert!(
+        c.contains("_sr") && c.contains("nx_ui_state_write(_a"),
+        "replace must emit a read into a distinct temporary then a write"
+    );
+    // The old value is read before the new one is written: for each emitted
+    // pair the read statement must precede the write statement.
+    let lines: Vec<&str> = c.lines().collect();
+    let pair_count = lines
+        .windows(2)
+        .filter(|w| {
+            w[0].contains("nx_ui_state_read(_a") && w[1].contains("nx_ui_state_write(_a")
+        })
+        .count();
+    assert!(
+        pair_count >= 4,
+        "expected >=4 adjacent read-then-write pairs, got {pair_count}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 9B.1a end-to-end: parse → sema → HIR → MIR → C → object → harness → cc →
+/// run. The harness calls the component and dumps the tree; the three
+/// `Text` nodes only appear when `replace` returned the previous value and
+/// stored the new one, for `I32` (chained), `Bool`, and `F32`.
+#[test]
+fn state_replace_copy_types_end_to_end_dumps_tree() {
+    let dir = tmp_dir("statrepl_e2e");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, state_replace_source()).unwrap();
+    let obj = dir.join("swap.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("State::replace must compile to an object");
+    let mut c = out.emitted_c.expect("emitted C source");
+
+    let sig = c
+        .lines()
+        .find(|l| l.contains("nx_u_Swap(") && l.contains(';'))
+        .expect("Swap forward declaration")
+        .to_string();
+    let vec_ty = sig
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|tok| tok.starts_with("nx_vec_"))
+        .expect("Vec parameter type in the Swap signature")
+        .to_string();
+
+    let harness = format!(
+        r#"/* --- 9B.1a replace end-to-end harness (test only) --- */
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    nx_ui_prop cp[2];
+    cp[0] = (nx_ui_prop){{ "text", NX_UIV_STR, {{ .s = {{ (const uint8_t *)"child", 5u }} }} }};
+    cp[1] = (nx_ui_prop){{ "role", NX_UIV_NONE, {{ {{0}} }} }};
+    uint64_t child = nx_ui_element(root, "Text", 2, cp);
+    {vec_ty} kids = {{0}};
+    kids.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids.cap = 1;
+    kids.ptr[0] = child;
+    kids.len = 1;
+    uint64_t res = nx_u_Swap(root, kids);
+    printf("count=%zu\n", nx_ui_node_count(res));
+    nx_ui_dump(res);
+    return 0;
+}}
+"#
+    );
+    c.push_str(&harness);
+    let c_path = dir.join("replace_e2e.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("replace_e2e");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "harness must compile clean under -Werror:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(
+        run.status.success(),
+        "harness run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout,
+        "count=5\n\
+         Column(gap: 4, padding: <none>, align: <none>)\n\
+         \x20 Text(text: \"i32-ok\", role: <none>)\n\
+         \x20 Text(text: \"bool-ok\", role: <none>)\n\
+         \x20 Text(text: \"f32-ok\", role: <none>)\n\
+         \x20 Text(text: \"child\", role: <none>)\n",
+        "replace must return the old value and store the new one for I32 (chained), Bool and F32"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Frozen sema registers `State::replace` with no `T: Copy` bound
+/// (docs/ui/STATE_MODEL.md §3.1 specifies no bound in the full version), so
+/// the Copy-only scope of 9B.1a is enforced at emission: a non-Copy payload
+/// must be rejected rather than lowered to a bytewise swap that would alias
+/// ownership. Non-Copy support is 9B.1c.
+#[test]
+fn state_replace_non_copy_payload_rejected_at_codegen() {
+    let dir = tmp_dir("statrepl_noncopy");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use std::collections::Vec;\n\
+         use ui::State;\n\
+         \n\
+         pub component Bad(take children: Vec<ui::Node>) {\n\
+         \x20   state title: String = String::from(\"a\")\n\
+         \x20   let old: String = title.replace(String::from(\"b\"))\n\
+         \n\
+         \x20   view {\n\
+         \x20       Column(gap: 4.0) {\n\
+         \x20           Text(text: \"x\")\n\
+         \x20       }\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    let obj = dir.join("bad.o");
+    let err = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect_err("non-Copy State::replace must be rejected in 9B.1a");
+    assert!(
+        err.as_slice().iter().any(|d| d.code == E_CODEGEN
+            && d.message
+                .contains("State::replace is only supported for Copy payloads")),
+        "expected the Copy-only replace guard, got {:?}",
+        err
     );
     let _ = fs::remove_dir_all(&dir);
 }

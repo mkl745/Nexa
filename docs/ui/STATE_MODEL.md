@@ -97,7 +97,9 @@ text.with(|v| text.set(v.clone()))         // invalid reentrant same-slot access
 
 There is deliberately **no equality short-cut**: no `T: Eq`/`PartialEq` requirement exists, equality may be expensive or semantically surprising, and `UI_LANGUAGE.md` §6.2 explicitly says every write marks dirty. `set(old.clone())` therefore marks dirty. A future explicit `set_if_changed` may use a declared equality bound but is not implicit semantics.
 
-The current C implementation's `nx_ui_state_read/write` are size-checked `memcpy` calls (`runtime/nexa-ui/nxr_ui.c` ~193–250). That representation cannot implement non-`Copy` ownership, deep cloning, drops, or mutation closures soundly. Part 6 report §14 confirms non-`Copy` payload aliases are unsound and `with/update/get_clone/replace` are not implemented in generated C. This specification requires 9B to replace or constrain that behavior before exposing those operations; it does not claim the current path meets this contract.
+The current C implementation's `nx_ui_state_read/write` are size-checked `memcpy` calls (`runtime/nexa-ui/nxr_ui.c` ~193–250). That representation cannot implement non-`Copy` ownership, deep cloning, drops, or mutation closures soundly. Part 6 report §14 confirms non-`Copy` payload aliases are unsound and `with/update/get_clone/replace` were not implemented in generated C. This specification requires 9B to replace or constrain that behavior before exposing those operations; it does not claim the current path meets this contract.
+
+**Implementation status (9B.1a).** `State::replace` is implemented for `Copy` payloads only: generated C performs a size-checked read into a distinct temporary followed by a write, so the returned value is an independent copy and the stored value is the new one. This satisfies §3.1–3.2 for `Copy` `T` and nothing broader. `set` for non-`Copy` `T` (drop of the previous value), `replace` for non-`Copy` `T`, `get_clone`, `with` and `update` remain unimplemented and are scoped to 9B.1b/9B.1c.
 
 **Valid:**
 ```nx
