@@ -1974,3 +1974,122 @@ Each item: the question, why it cannot be decided here, and what resolves it. It
 | ~~OQ-UI-15~~ **RESOLVED** (2026-12-17) | Closure parameters. | — | **Decision:** for MVP 4, capturing closures are accepted only by the closed list of `ui` builtins in §9.5 (`State::update`/`with`, `Handler::new`, hooks, state initialiser, timers, `ui::run`) through the builtin-only callable class; generalisation to user-defined functions is a **Core roadmap item** (ROADMAP line added by 9A.1.4; ADR under ADR-0004 v2), explicitly not dropped. Preserves Closures (§19): closures exist and work at the language level; only passing capturing closures to user functions — never permitted in Core v0.1 — stays deferred. |
 | **OQ-UI-16** | How does Backend 0 (C11) represent erased escaping closures for `Handler<E>` and hooks — boxed environment + generated call thunk, refcounted cell, or per-closure adapter behind a runtime vtable? **9A-blocking for codegen, not for the front end** | No closure boxing exists in the current codegen; the choice affects runtime ABI and the preview interpreter, but not language semantics. | 9A/9B implementation spike with the Counter example compiled through Backend 0. |
 | **OQ-UI-17** | How does Pro spell a `let`-bound **capturing** handler? Pro requires an explicit type on every `let` (parser rule) and closure types are anonymous; only non-capturing closures can be typed `fn(E) -> ()`. | This is a Core gap exposed by UI (named handlers are common); `nexa fmt --surface pro` must currently refuse such conversions rather than invent a type. | Either a nameable `Handler<E>` annotation with an element-site-independent rule H for `let` (`let h: Handler<E> = move |e| …`), or a Core decision on inferred closure bindings in Pro. Recommended: the former, decided in 9A.1. |
+
+---
+
+## 13. Reactive-state specification companion (additive clarification)
+
+This appendix is additive and does not alter the Compact/Pro grammar, diagnostic allocation, or the existing 13 OPEN questions in §12. Runtime semantics are specified in [`STATE_MODEL.md`](STATE_MODEL.md). All syntax and behavior below remains **specified, not implemented** unless a separate implementation report establishes otherwise.
+
+### 13.1 Existing state declaration syntax
+
+The existing member production is the complete state-declaration syntax for this version:
+
+```ebnf
+(* Compact *) state_decl = "state", NAME, [ ":", type ], "=", expr ;
+(* Pro *)     state_decl = "state", NAME, ":", type, "=", expr, ";" ;
+```
+
+Compact type inference, Pro explicit type, static member-level placement, owned-payload E1018, and one-time per-instance initialization remain as §§2.5, 3.1 and 6.3 specify. State operations do not add syntax or new diagnostics. The `State<T>` operation signatures, ownership, deep-copy requirements and invalidation contract are in `STATE_MODEL.md` §§2–3.
+
+Compact/Pro equivalent pairs:
+```nx
+// Compact
+state count = 0
+// Pro
+state count: I32 = 0;
+```
+```nx
+// Compact
+state name: String = String::from("Nexa")
+// Pro
+state name: String = String::from("Nexa");
+```
+
+### 13.2 Derived values: no new declaration form
+
+A normal component `let` is the only specified derived calculation: it is recomputed during each render, and is not a state slot. There is **no** `derived` keyword/member production or memoization guarantee. OQ-UI-3 remains OPEN; see `STATE_MODEL.md` §6 / OQ-UI-19. This appendix deliberately does not add an EBNF production for an unapproved form.
+
+Compact/Pro equivalent pairs (ordinary `let`, not memoized signals):
+```nx
+// Compact
+let doubled = count.get() * 2
+// Pro
+let doubled: I32 = count.get() * 2;
+```
+```nx
+// Compact
+let empty = items.with(|xs| xs.is_empty())
+// Pro
+let empty: Bool = items.with(|xs: borrow Vec<Item>| xs.is_empty());
+```
+
+The following is invalid under the current grammar; implementations MUST NOT silently accept it as an already-defined feature:
+```nx
+component Counter() {
+    derived doubled = count.get() * 2
+    view { Text(text: doubled) }
+}
+```
+
+### 13.3 Async state: ordinary state plus existing async work
+
+There is no async-state declaration syntax. Existing `state` slots may hold an application-defined enum (`Loading`, `Ready(T)`, `Failed(E)`); existing `ui::spawn`/async-handler rules (§7.4) may update it. No implicit async initializer, stored `Future<T>`, built-in loading/error tag, or automatic cancellation rule beyond the component task-scope contract is introduced. See `STATE_MODEL.md` §9 and OQ-UI-20.
+
+Compact/Pro equivalent pairs:
+```nx
+// Compact
+state remote: Remote = Remote::Loading
+// Pro
+state remote: Remote = Remote::Loading;
+```
+```nx
+// Compact
+on mount { ui::spawn(load_user(id, remote)) }
+// Pro
+on mount { ui::spawn(load_user(id, remote)); }
+```
+
+Invalid / not specified:
+```nx
+async state user: User = fetch_user(id)
+```
+The absence of this syntax does not prohibit async handlers or `ui::spawn` that already have the shape defined by §7.4.
+
+### 13.4 Error values: ordinary enum state, no error-boundary syntax
+
+UI-2027 defines no `error state`, `try view`, `catch`, or error-boundary production. Errors from async work can be represented in an application enum stored in ordinary `State<T>` and rendered with `match`; component render remains `ui::Node`, panic remains abort under ADR-0005, and OQ-UI-6 stays OPEN. No new diagnostic code is allocated. See `STATE_MODEL.md` §10.
+
+Compact/Pro equivalent pairs:
+```nx
+// Compact
+state result: Remote = Remote::Loading
+// Pro
+state result: Remote = Remote::Loading;
+```
+```nx
+// Compact
+match result.get_clone() { Remote::Failed(e) => Text(text: e), _ => Text(text: "working") }
+// Pro
+match result.get_clone() { Remote::Failed(e) => Text(text: e); _ => Text(text: "working"); };
+```
+
+Invalid / not specified:
+```nx
+component Screen() {
+    error state problem: NetError
+    view { Text(text: problem) }
+}
+```
+
+### 13.5 Event dispatch, hooks, runner, and spawn references
+
+No new event or hook syntax is introduced. Event invocation and committed-handler replacement are specified in `STATE_MODEL.md` §7; lifecycle timing follows §8.1 and is expanded in `STATE_MODEL.md` §8. Compact/Pro event and hook spellings remain those in §§2.6–2.8 and 3.1–3.4; Pro requires explicit closure parameter types and statement terminators.
+
+`ui::spawn(future) -> ()` keeps the existing provisional-but-decided shape from §7.4: component-context hooks and handlers only, instance-scoped structured task, no render-time spawn. It is not a new syntax form. `ui::run(App)` remains provisional in §9.3.9; exact signature, blocking behavior, root multiplicity and shutdown are OPEN in `STATE_MODEL.md` §13 / OQ-UI-21. This appendix does not settle them.
+
+### 13.6 Diagnostics and equivalence
+
+No additional diagnostic code is allocated. Existing E1018 applies to view/reference state payloads; existing E0201/E0202 apply to Core type/inference failures; E1016/E0602 apply to invalid spawn placement/context; E0603 remains the Core worker-boundary diagnostic. The diagnostic family remains E1010–E1018 as in §11.3. OQ-UI-16 remains OPEN with the 9B.2 resolution plan in `STATE_MODEL.md` §14.
+
+The Compact and Pro spellings above describe the same semantic constructs and MUST lower identically, consistent with ADR-0002 and §§3.5/9.7. A construct without an approved syntax has no surface-specific spelling and is not made available in either surface by this appendix.
