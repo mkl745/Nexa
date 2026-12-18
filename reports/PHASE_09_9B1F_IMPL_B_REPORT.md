@@ -30,15 +30,21 @@ INCOMPLETE
 - Lowering arm location: `compiler/nexa-mir/src/lower.rs`, `lower_builtin_method`, immediately after the `State::get` arm. `State::get_clone` now emits the new op instead of falling through to `UnsupportedProfile`.
 - Type invariants: `slot` is the monomorphized State payload `T`; `dest_type` is the cloned result type; lowering sets both from the method return type, so `dest_type == slot`. The call has one operand, the State handle, and its destination is `dest_type`. The slot's existence and runtime size remain runtime ABI checks.
 - Verifier: `compiler/nexa-mir/src/verify.rs` has no per-`RuntimeOp` arms; its `Callee::Runtime(_)` arm explicitly delegates runtime-op type validation to construction/codegen. No verifier change was needed.
-- Commit: `feat(mir): add UiStateGetClone RuntimeOp and lowering arm` (this Step-1 commit; its hash is recorded in Git history). A temporary codegen compatibility arm preserves the old E0801 result until Step 2 so this intermediate commit remains buildable and the 686/0 baseline stays green; it is replaced in Step 2.
+- Commit hash: `0aa5bd6` (`feat(mir): add UiStateGetClone RuntimeOp and lowering arm`). A temporary codegen compatibility arm preserved the old E0801 result in that intermediate commit so it remained buildable and the 686/0 baseline stayed green; Step 2 replaces it.
 
 ## 6. Step 2 — Codegen
 
-Pending.
+- Copy path: `RuntimeOp::UiStateGetClone` checks the MIR type invariant, preserves the recursive enum/Mutex E0920 gates, and uses the existing `nx_ui_state_read(state, &tmp, sizeof(T))` size-checked memcpy ABI for Copy payloads. The staged value is assigned to the MIR destination; no `nx_clone_<id>` symbol is emitted or called for a Copy-only payload.
+- Non-Copy path: for a supported type that needs glue, codegen reads the slot bytes into a C-only `_sc<N>` temporary and calls the existing `nx_clone_<MirTyId>(&_sc<N>, &(dst))`. The clone writes directly into the zero-initialized MIR destination, which becomes the sole owner of the deep copy. Resource-free non-Copy aggregates use the same trivial read/assignment path because no ownership-aliasing glue is needed.
+- If new ABI function needed (`nx_ui_state_read_ptr`?): **no**. Inspection found no such function; the existing `nx_ui_state_read` ABI is sufficient, so `runtime/nexa-ui/nxr_ui.{c,h}` is unchanged.
+- Temp drop suppression: `_sc<N>` is emitted only as a C block local, never as a MIR local and never registered with `nx_drop_*`. It is a shallow alias of the slot for non-Copy payloads and must not be destroyed. There is no second C result temporary; the clone initializes `dst` directly, avoiding an extra shallow owner.
+- Reentrancy interaction: the read calls `nxui_check_access`, which rejects the same slot while `updating` or `dropping` (and the existing `with` rules remain unchanged). Clone glue itself is field-wise allocation/copy code and introduces no user Clone callback under the Part-A A3 resolution.
+- Unsupported payloads: if glue is needed but `clone_supported` is false, codegen emits E0920 rather than referencing a missing `nx_clone_<id>` symbol. The protected 9B.1d enum gate and separate Mutex policy are called, not modified.
+- Commit hash: this Step-2 commit (`feat(codegen-c): emit get_clone for Copy and non-Copy T`); its hash is recorded in Git history. The two impl-a tests that explicitly asserted the old E0801 behavior were updated to the newly required success/emission expectations in this commit so the intermediate tree remains green.
 
 ## 7. Step 3 — Tests
 
-Pending.
+The Step-2 compatibility updates keep the original 686-test count green. Comprehensive Copy/non-Copy, sanitizer, rejection, reentrancy, OPEN-CLONE-1, end-to-end, and MIR regression coverage is added in the Step-3 commit.
 
 ## 8. Step 4 — Documentation
 
@@ -50,7 +56,9 @@ The requested `DROP_GLUE_DESIGN.md` §11 does not exist in the checked-in docume
 
 ## 10. Commits Created
 
-- This Part A report commit records the mandatory pre-implementation resolution.
+- `dc791b6` — `docs(report): resolve OPEN-CLONE-1 for get_clone wiring` — initial report and mandatory Part-A resolution.
+- `0aa5bd6` — `feat(mir): add UiStateGetClone RuntimeOp and lowering arm` — MIR variant, lowering, temporary compatibility arm, and Step-1 report.
+- This Step-2 commit — `feat(codegen-c): emit get_clone for Copy and non-Copy T` — C emission, two obsolete E0801 test expectation updates, and Step-2 report (hash in Git history).
 
 ## 11. What Was NOT Done
 
