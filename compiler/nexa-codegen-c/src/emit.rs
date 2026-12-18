@@ -465,6 +465,12 @@ impl<'a> CEmitter<'a> {
             && matches!(base, "Node" | "State" | "Handler" | "Key" | "Context")
     }
 
+    fn is_ui_handler_adt(&self, aid: AdtId) -> bool {
+        let adt = self.types().adt(aid);
+        adt.role == AdtRole::Opaque
+            && adt.display_name.split('<').next() == Some("Handler")
+    }
+
     /// [`Self::is_ui_handle_adt`] for a type id.
     fn is_ui_handle_ty(&self, tid: MirTyId) -> bool {
         matches!(self.types().get(tid), MirTy::Adt(aid) if self.is_ui_handle_adt(*aid))
@@ -683,6 +689,64 @@ impl<'a> CEmitter<'a> {
         Some(format!(
             "(nx_ui_thunk){{ .fn = (uint64_t)(uintptr_t)({fname}), .env = {env}, .env_size = {env_size} }}"
         ))
+    }
+
+    /// Emits an escaping handler's per-closure erase adapter and returns the
+    /// adapter name plus optional generated env-drop callback. The runtime
+    /// copies the stack-local env passed at the create site.
+    fn ui_handler_glue(
+        &mut self,
+        closure_ty: MirTyId,
+        span: Span,
+    ) -> Option<(String, String)> {
+        let cid = match *self.types().get(closure_ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(E_CODEGEN, span, "expected a closure value for Handler::new");
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        if cl.param_tys.len() != 1 || !self.types().is_unit(cl.ret_ty) {
+            self.err(
+                E_CODEGEN,
+                span,
+                "Handler::new closure must have one event parameter and return ()",
+            );
+            return None;
+        }
+        let event_ty = cl.param_tys[0];
+        let event_c_ty = self.c_ty(event_ty);
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let adapter = format!("_nx_handler_adapter_{}", cid.0);
+        if self.emitted_helpers.insert(adapter.clone()) {
+            let mut body = String::new();
+            let _ = writeln!(
+                body,
+                "static void {adapter}(void *env, void *event_ptr, size_t event_size) {{"
+            );
+            let _ = writeln!(body, "    (void)event_size;");
+            let call = if cl.env_fields.is_empty() {
+                let _ = writeln!(body, "    (void)env;");
+                format!("{fname}(*({event_c_ty} *)event_ptr)")
+            } else {
+                format!(
+                    "{fname}((nx_cl_{} *)env, *({event_c_ty} *)event_ptr)",
+                    cid.0
+                )
+            };
+            let _ = writeln!(body, "    (void){call};");
+            let _ = writeln!(body, "}}");
+            self.helpers.push_str(&body);
+        }
+        let drop = if self.types().needs_drop(closure_ty) {
+            self.drop_fn_name(closure_ty)
+        } else {
+            "NULL".to_string()
+        };
+        Some((adapter, drop))
     }
 
     /// Whether `id` can contain a view/reference.  Frozen sema does not
@@ -1050,6 +1114,7 @@ impl<'a> CEmitter<'a> {
                 .env_fields
                 .iter()
                 .any(|f| self.clone_needs_glue(f.ty, visiting)),
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => true,
             MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => false,
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(aid).clone();
@@ -1086,6 +1151,7 @@ impl<'a> CEmitter<'a> {
             MirTy::String => true,
             MirTy::Vec(elem) | MirTy::Array(elem, _) => self.clone_supported(elem, visiting),
             MirTy::Tuple(fields) => fields.iter().all(|&f| self.clone_supported(f, visiting)),
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => true,
             MirTy::Adt(aid) if !self.is_ui_handle_adt(aid) => {
                 let adt = self.types().adt(aid).clone();
                 adt.kind == AdtKind::Struct
@@ -1178,6 +1244,9 @@ impl<'a> CEmitter<'a> {
                     let dst = format!("d->f{i}");
                     self.emit_clone_child(f, &src, &dst, "    ");
                 }
+            }
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
+                self.out.push_str("    *d = nx_ui_handler_retain(*s);\n");
             }
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(aid).clone();
@@ -1581,6 +1650,9 @@ impl<'a> CEmitter<'a> {
         match self.types().get(tid).clone() {
             MirTy::String => {
                 self.out.push_str("    nx_string_drop(p);\n");
+            }
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
+                self.out.push_str("    nx_ui_handler_drop(*p);\n");
             }
             MirTy::Box(elem) => {
                 self.out.push_str("    if (*p != NULL) {\n");
@@ -2614,10 +2686,42 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "      {dst} = _wo{h}; }}");
             }
             RuntimeOp::UiHandlerNew => {
-                let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {
+                let Some((adapter, env_drop)) = self.ui_handler_glue(args[0].1, span) else {
                     return;
                 };
-                let _ = writeln!(self.out, "    {dst} = nx_ui_handler_new({thunk});");
+                let closure_ty = self.c_ty(args[0].1);
+                let (env, env_size) = match *self.types().get(args[0].1) {
+                    MirTy::Closure(cid) if self.types().closure(cid).env_fields.is_empty() => {
+                        ("NULL".to_string(), "0u".to_string())
+                    }
+                    MirTy::Closure(_) => (
+                        format!("(const void *)&({})", args[0].0),
+                        format!("sizeof({closure_ty})"),
+                    ),
+                    _ => return,
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_ui_handler_new_erased({adapter}, {env_drop}, {env}, {env_size});"
+                );
+            }
+            RuntimeOp::UiHandlerCall { event } => {
+                let handle = format!("*({})", args[0].0);
+                let event_value = &args[1].0;
+                let event_c_ty = self.c_ty(*event);
+                if self.types().needs_drop(*event) {
+                    let event_drop = self.drop_fn_name(*event);
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_handler_call_with_drop({handle}, (void *)&({event_value}), sizeof({event_c_ty}), {event_drop});"
+                    );
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_handler_call({handle}, (void *)&({event_value}), sizeof({event_c_ty}));"
+                    );
+                }
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UiHook { kind } => {
                 let c = &args[0].0;

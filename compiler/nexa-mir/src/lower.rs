@@ -4274,6 +4274,21 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     ) -> (Operand, MirTyId) {
         let ret_ty = self.mono_ty(expr_ty, span);
         match (owner, name) {
+            // Handler::call borrows the opaque handle and takes one event value.
+            ("Handler", "call") => {
+                let handler_ty = self.mono_ty(receiver.ty, receiver.span);
+                let handler_ref_ty = self.mono.intern_ref(handler_ty, false);
+                let handler = self.lower_arg_for_param(receiver, handler_ref_ty);
+                let event_ty = self.mono_ty(args[0].ty, args[0].span);
+                let event = self.lower_arg_for_param(&args[0], event_ty);
+                let out = self.emit_rt_call(
+                    RuntimeOp::UiHandlerCall { event: event_ty },
+                    vec![handler, event],
+                    ret_ty,
+                    span,
+                );
+                (out, ret_ty)
+            }
             // `Context::child(slot, key)` / `Context::keyed(key)` → frames (§9.3.3).
             ("Context", "child") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];

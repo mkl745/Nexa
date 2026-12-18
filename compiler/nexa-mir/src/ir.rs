@@ -323,7 +323,11 @@ impl MirTypeArena {
                     .any(|f| self.needs_drop_inner(f.ty, seen))
             }),
             Some(MirTy::Adt(adt_id)) => self.try_adt(*adt_id).is_some_and(|a| {
-                a.drop_fn.is_some()
+                // Handler is an opaque uint64_t in C but an owning language
+                // value: scope cleanup must release its runtime table ref.
+                let is_handler = a.display_name.split('<').next() == Some("Handler");
+                is_handler
+                    || a.drop_fn.is_some()
                     || a.fields.iter().any(|f| self.needs_drop_inner(f.ty, seen))
                     || a.variants
                         .iter()
@@ -888,9 +892,12 @@ pub enum RuntimeOp {
     },
     /// Synchronous exclusive slot access; operands [state, closure], result ().
     UiStateUpdate { slot: MirTyId, closure: MirTyId },
-    /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new`;
+    /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new_erased`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,
+    /// `handler.call(event)` invokes the erased adapter synchronously;
+    /// args = `[&handler, event]`, with `event` identifying its concrete ABI type.
+    UiHandlerCall { event: MirTyId },
     /// `ui::__hook_mount/update/unmount(ctx, closure)` → `nx_ui_hook`;
     /// args = `[ctx, closure]`, `kind` is `NX_UI_HOOK_*`.
     UiHook { kind: u8 },
