@@ -268,6 +268,9 @@ bool nx_ui_state_is_fresh(uint64_t state) {
 }
 
 static void nxui_check_access(const nx_ui_state_rec *rec) {
+    if (rec->dropping) {
+        nx_panic_cstr("reentrant ui state access during drop", "<nxr-ui>", 0);
+    }
     if (rec->updating) {
         nx_panic_cstr("reentrant ui state access during update", "<nxr-ui>", 0);
     }
@@ -294,6 +297,34 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
         /* STATE_MODEL §3.2 / UI_LANGUAGE §6.2: a with/update closure must
          * not mutate its receiver reentrantly.  Reads remain allowed. */
         nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
+    }
+    if (size > 0) {
+        memcpy(rec->bytes, value, size);
+    }
+    rec->initialized = true;
+}
+
+void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
+    nx_ui_state_rec *rec = nxui_state(state);
+    nxui_check_access(rec);
+    if (rec->size != size) {
+        nx_panic_cstr("ui state drop-write with mismatched size", "<nxr-ui>", 0);
+    }
+    if (rec->with_depth > 0) {
+        nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
+    }
+    if (rec->drop_fn == NULL) {
+        nx_panic_cstr("ui state drop-write without registered drop callback",
+                      "<nxr-ui>", 0);
+    }
+    if (rec->initialized) {
+        nx_ui_drop_fn drop_fn = rec->drop_fn;
+        rec->initialized = false;
+        rec->dropping = true;
+        drop_fn(rec->bytes);
+        /* User drop code may allocate another slot, moving the state arena. */
+        rec = nxui_state(state);
+        rec->dropping = false;
     }
     if (size > 0) {
         memcpy(rec->bytes, value, size);

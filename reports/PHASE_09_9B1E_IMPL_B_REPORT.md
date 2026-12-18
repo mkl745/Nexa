@@ -38,7 +38,12 @@ INCOMPLETE
 
 ## 6. Step 2 — Write_drop ABI
 
-Pending.
+- New function signature (header): `void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size)`.
+- Drop-before-write logic: validates handle/access/size/with borrow/drop callback first; when initialized, clears the initialized bit, marks the slot dropping, calls its callback on the old slot bytes, then reacquires the slot and copies the incoming bytes. Fresh slots skip the callback. Raw `nx_ui_state_write` remains unchanged in meaning and marks initialized after the copy.
+- Reentrancy check (per Q3): shared access checks reject the same slot while dropping, including reads and access routed through `with`/`update`; the existing write-in-with guard remains before any destructor call.
+- Rust mirror added: no; this session's ABI is the C runtime, and the separately documented Rust API mirror is intentionally not changed.
+- C ABI smoke test: verifies initialized overwrite calls once, the fresh first write does not call, subsequent overwrite calls once, and the new bytes are current. `cargo test -p nexa-ui --test c_abi_smoke` passed (2/2).
+- Commit hash: pending.
 
 ## 7. Step 3 — Codegen for Non-Copy Set
 
@@ -63,7 +68,8 @@ Pending.
 ## 12. Commits Created
 
 - `d2c036a` — `docs(report): record impl-b design resolutions` — initial report containing Part A decisions.
-- Slot ABI commit pending.
+- `ec56064` — `feat(runtime): per-slot drop callback ABI` — header, C runtime slot metadata/registration, initial codegen registration, report.
+- Write_drop ABI commit pending.
 
 ## 13. What Was NOT Done
 
