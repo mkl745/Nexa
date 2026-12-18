@@ -105,6 +105,9 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
  * evaluates the initializer thunk exactly once, on first creation. */
 uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size);
 bool nx_ui_state_is_fresh(uint64_t state);
+/* Size-checked memcpy read/write. Generated code implements
+ * `State::replace` (Copy-only, 9B.1a) as read-into-temporary then write, so no
+ * dedicated replace entry point exists; see docs/ui/STATE_MODEL.md §3. */
 void nx_ui_state_read(uint64_t state, void *out, size_t size);
 void nx_ui_state_write(uint64_t state, const void *value, size_t size);
 
