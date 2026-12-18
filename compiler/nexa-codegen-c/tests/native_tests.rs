@@ -1151,3 +1151,268 @@ fn state_replace_non_copy_payload_rejected_at_codegen() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 9B.1a-fix — build and run one Copy-payload component.  The component
+/// performs get -> set -> get -> replace -> get and only emits its marker
+/// when every observed value matches the expected state transition.
+fn run_state_copy_case(tag: &str, component: &str, source: String, marker: &str) {
+    let dir = tmp_dir(tag);
+    let nx = dir.join("main.nx");
+    fs::write(&nx, source).unwrap();
+    let obj = dir.join("copy.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("Copy State::get/set/replace must compile in the server profile");
+    let mut c = out.emitted_c.expect("emitted C source");
+    let harness = format!(
+        r#"/* --- 9B.1a-fix Copy state end-to-end harness (test only) --- */
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    uint64_t res = nx_u_{component}(root);
+    printf("count=%zu\n", nx_ui_node_count(res));
+    nx_ui_dump(res);
+    return 0;
+}}
+"#
+    );
+    c.push_str(&harness);
+    let c_path = dir.join("copy_e2e.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("copy_e2e");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "Copy state harness must compile clean under -Werror:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(
+        run.status.success(),
+        "Copy state harness run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with("count=2\n") && stdout.contains(&format!("Text(text: \"{marker}\"")),
+        "get/set/replace produced an unexpected tree for {component}:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn state_copy_source(
+    component: &str,
+    payload_ty: &str,
+    initial: &str,
+    set_value: &str,
+    replace_value: &str,
+    condition: &str,
+    marker: &str,
+) -> String {
+    format!(
+        "use ui::State;\n\
+         \n\
+         pub component {component}() {{\n\
+         \x20   state value: {payload_ty} = {initial}\n\
+         \x20   let initial_value: {payload_ty} = value.get()\n\
+         \x20   let set_result = value.set({set_value})\n\
+         \x20   let after_set: {payload_ty} = value.get()\n\
+         \x20   let previous: {payload_ty} = value.replace({replace_value})\n\
+         \x20   let final_value: {payload_ty} = value.get()\n\
+         \n\
+         \x20   view {{\n\
+         \x20       Column(gap: 4.0) {{\n\
+         \x20           if {condition} {{\n\
+         \x20               Text(text: \"{marker}\")\n\
+         \x20           }}\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn state_i32_get_set_replace_copy_payload_works() {
+    run_state_copy_case(
+        "state_i32_copy",
+        "CopyI32",
+        state_copy_source(
+            "CopyI32",
+            "I32",
+            "1",
+            "2",
+            "3",
+            "initial_value == 1 && after_set == 2 && previous == 2 && final_value == 3",
+            "i32-ok",
+        ),
+        "i32-ok",
+    );
+}
+
+#[test]
+fn state_bool_get_set_replace_copy_payload_works() {
+    run_state_copy_case(
+        "state_bool_copy",
+        "CopyBool",
+        state_copy_source(
+            "CopyBool",
+            "Bool",
+            "false",
+            "true",
+            "false",
+            "initial_value == false && after_set == true && previous == true && final_value == false",
+            "bool-ok",
+        ),
+        "bool-ok",
+    );
+}
+
+#[test]
+fn state_f32_get_set_replace_copy_payload_works() {
+    run_state_copy_case(
+        "state_f32_copy",
+        "CopyF32",
+        state_copy_source(
+            "CopyF32",
+            "F32",
+            "1.0",
+            "2.0",
+            "3.0",
+            "initial_value < 1.5 && after_set > 1.5 && after_set < 2.5 && previous > 1.5 && previous < 2.5 && final_value > 2.5",
+            "f32-ok",
+        ),
+        "f32-ok",
+    );
+}
+
+/// Assert that one non-Copy operation is stopped by the C emitter, rather
+/// than by an earlier stage or by a successful bytewise emission.
+fn assert_state_non_copy_rejected(
+    tag: &str,
+    component: &str,
+    payload_ty: &str,
+    initializer: &str,
+    operation: &str,
+    operation_name: &str,
+    expected_payload: &str,
+) {
+    let dir = tmp_dir(tag);
+    let nx = dir.join("main.nx");
+    let source = format!(
+        "use std::collections::Vec;\n\
+         use ui::State;\n\
+         \n\
+         pub component {component}() {{\n\
+         \x20   state value: {payload_ty} = {initializer}\n\
+         \x20   {operation}\n\
+         \n\
+         \x20   view {{ Text(text: \"x\") }}\n\
+         }}\n"
+    );
+    fs::write(&nx, source).unwrap();
+    let obj = dir.join("bad.o");
+    let err = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect_err("non-Copy State::get/set must be rejected at codegen");
+    let expected_message = format!(
+        "State<T>::{operation_name} requires a Copy payload; T = {expected_payload} is not Copy"
+    );
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_CODEGEN && d.message.contains(&expected_message)),
+        "expected E0920 with {expected_message:?}, got {:?}",
+        err
+    );
+    assert!(!obj.exists(), "rejected state operation produced an artifact");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_string_get_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_string_get_noncopy",
+        "BadStringGet",
+        "String",
+        "String::from(\"a\")",
+        "let copied: String = value.get()",
+        "get",
+        "String",
+    );
+}
+
+#[test]
+fn state_string_set_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_string_set_noncopy",
+        "BadStringSet",
+        "String",
+        "String::from(\"a\")",
+        "let result = value.set(String::from(\"b\"))",
+        "set",
+        "String",
+    );
+}
+
+#[test]
+fn state_vec_i32_get_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_vec_get_noncopy",
+        "BadVecGet",
+        "Vec<I32>",
+        "Vec::new()",
+        "let copied: Vec<I32> = value.get()",
+        "get",
+        "Vec<I32>",
+    );
+}
+
+#[test]
+fn state_vec_i32_set_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_vec_set_noncopy",
+        "BadVecSet",
+        "Vec<I32>",
+        "Vec::new()",
+        "let result = value.set(Vec::new())",
+        "set",
+        "Vec<I32>",
+    );
+}
