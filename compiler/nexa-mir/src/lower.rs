@@ -222,6 +222,8 @@ impl<'a> MonoCtx<'a> {
             let id = AdtId(self.program.types.adts.len() as u32);
             self.program.types.adts.push(AdtDef {
                 id,
+                source_def: Some(def),
+                type_args: args.clone(),
                 display_name: format!("unknown_{}", def.0),
                 c_name: format!("nx_t_unk_{}", id.0),
                 kind: AdtKind::Struct,
@@ -246,6 +248,8 @@ impl<'a> MonoCtx<'a> {
             let id = AdtId(self.program.types.adts.len() as u32);
             self.program.types.adts.push(AdtDef {
                 id,
+                source_def: Some(def),
+                type_args: args.clone(),
                 display_name: info.name.clone(),
                 c_name: format!("nx_t_ovf_{}", id.0),
                 kind: AdtKind::Struct,
@@ -287,6 +291,8 @@ impl<'a> MonoCtx<'a> {
         // Insert placeholder before recursing so self-referential Box/Vec ADTs terminate.
         self.program.types.adts.push(AdtDef {
             id,
+            source_def: Some(def),
+            type_args: args.clone(),
             display_name,
             c_name,
             kind: match info.kind {
@@ -4358,7 +4364,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 };
                 let out = self.emit_rt_call(
                     if op == "update" {
-                        RuntimeOp::UiStateUpdate { slot: slot_ty, closure: closure_ty }
+                        RuntimeOp::UiStateUpdate {
+                            slot: slot_ty,
+                            closure: closure_ty,
+                        }
                     } else {
                         RuntimeOp::UiStateWith {
                             slot: slot_ty,

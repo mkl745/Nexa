@@ -16,6 +16,7 @@ use nexa_mir::{
     MirTy, MirTyId, MirTypeArena, MirUnaryOp, Operand, Place, Projection, RuntimeOp, Rvalue,
     StatementKind, TerminatorKind, VerifiedMir, operand_ty, place_ty,
 };
+use nexa_sema::builtins::{DEF_LOCAL_CELL, DEF_LOCAL_SHARED, DEF_REF_CELL, DEF_UI_STATE, DEF_WEAK};
 use nexa_source::{SourceMap, Span};
 
 const NXR_CORE_H: &str = include_str!("../../../runtime/nxr-core/nxr_core.h");
@@ -49,6 +50,7 @@ pub fn emit_c11(
         last_line: None,
         diagnostics: Diagnostics::new(),
         tmp_counter: 0,
+        state_interior_diagnostics: BTreeSet::new(),
     };
     emitter.check_supported();
     if emitter.diagnostics.has_errors() {
@@ -59,6 +61,7 @@ pub fn emit_c11(
         return Err(emitter.diagnostics);
     }
     emitter.emit_program();
+    emitter.check_state_handle_types();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
@@ -85,6 +88,7 @@ struct CEmitter<'a> {
     last_line: Option<(String, u32)>,
     diagnostics: Diagnostics,
     tmp_counter: u32,
+    state_interior_diagnostics: BTreeSet<MirTyId>,
 }
 
 impl<'a> CEmitter<'a> {
@@ -293,61 +297,88 @@ impl<'a> CEmitter<'a> {
         result
     }
 
-    /// Whether an owned State payload structurally contains interior-mutable
-    /// `Mutex<T>`. This separate policy predicate preserves the 9B.1d enum gate
-    /// unchanged while keeping Mutex outside the State payload boundary.
-    fn state_payload_contains_mutex(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
+    /// State payload policy: reject mutation primitives and sharing handles,
+    /// including owned aggregates and closure environments containing them.
+    /// Use nominal DefId identity, never a user-spoofable display name.
+    fn state_payload_contains_interior_mutability(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
         if !visiting.insert(ty) {
             return false;
         }
-        let result = match self.types().get(ty).clone() {
-            MirTy::Mutex(_) => true,
-            MirTy::Adt(id) => {
-                let adt = self.types().adt(id).clone();
-                adt.fields
+        let result =
+            match self.types().get(ty).clone() {
+                MirTy::Mutex(_) | MirTy::Shared(_) => true,
+                MirTy::Adt(id) => {
+                    let adt = self.types().adt(id).clone();
+                    matches!(
+                        adt.source_def,
+                        Some(DEF_REF_CELL | DEF_LOCAL_CELL | DEF_LOCAL_SHARED | DEF_WEAK)
+                    ) || adt
+                        .type_args
+                        .iter()
+                        .any(|&arg| self.state_payload_contains_interior_mutability(arg, visiting))
+                        || adt.fields.iter().any(|field| {
+                            self.state_payload_contains_interior_mutability(field.ty, visiting)
+                        })
+                        || adt.variants.iter().any(|variant| {
+                            variant.fields.iter().any(|&field| {
+                                self.state_payload_contains_interior_mutability(field, visiting)
+                            })
+                        })
+                }
+                MirTy::Array(inner, _)
+                | MirTy::Vec(inner)
+                | MirTy::Box(inner)
+                | MirTy::Range(inner)
+                | MirTy::Future(inner) => {
+                    self.state_payload_contains_interior_mutability(inner, visiting)
+                }
+                MirTy::Tuple(fields) => fields
                     .iter()
-                    .any(|field| self.state_payload_contains_mutex(field.ty, visiting))
-                    || adt.variants.iter().any(|variant| {
-                        variant
-                            .fields
-                            .iter()
-                            .any(|&field| self.state_payload_contains_mutex(field, visiting))
-                    })
-            }
-            MirTy::Array(inner, _)
-            | MirTy::Vec(inner)
-            | MirTy::Box(inner)
-            | MirTy::Shared(inner)
-            | MirTy::Range(inner)
-            | MirTy::Future(inner) => self.state_payload_contains_mutex(inner, visiting),
-            MirTy::Tuple(fields) => fields
-                .iter()
-                .any(|&field| self.state_payload_contains_mutex(field, visiting)),
-            MirTy::Closure(cid) => self
-                .types()
-                .closure(cid)
-                .env_fields
-                .iter()
-                .any(|field| self.state_payload_contains_mutex(field.ty, visiting)),
-            _ => false,
-        };
+                    .any(|&field| self.state_payload_contains_interior_mutability(field, visiting)),
+                MirTy::Closure(cid) => self.types().closure(cid).env_fields.iter().any(|field| {
+                    self.state_payload_contains_interior_mutability(field.ty, visiting)
+                }),
+                _ => false,
+            };
         visiting.remove(&ty);
         result
     }
 
-    fn check_state_mutex_payload(&mut self, payload_ty: MirTyId, span: Span) -> bool {
-        if !self.state_payload_contains_mutex(payload_ty, &mut BTreeSet::new()) {
+    fn check_state_interior_payload(&mut self, payload_ty: MirTyId, span: Span) -> bool {
+        if !self.state_payload_contains_interior_mutability(payload_ty, &mut BTreeSet::new()) {
             return true;
         }
-        let payload = self.types().format(payload_ty);
-        self.err(
-            E_CODEGEN,
-            span,
-            format!(
-                "State<T> does not support Mutex<T> payloads; interior-mutable State payload policy remains open (OQ-UI-18); T = {payload}"
-            ),
-        );
+        // A source component may contain both a slot and several operations.
+        // Diagnose each payload type once while rejecting all its uses, including
+        // operations in functions receiving an existing State handle.
+        if self.state_interior_diagnostics.insert(payload_ty) {
+            let payload = self.types().format(payload_ty);
+            self.err(
+                E_CODEGEN,
+                span,
+                format!("interior-mutable type cannot be a State payload; mutation would bypass state tracking (OQ-UI-18); T = {payload}"),
+            );
+        }
         false
+    }
+
+    /// A State handle can occur in a signature without any slot or operation.
+    /// Check retained State instantiations as a final backstop as well.
+    fn check_state_handle_types(&mut self) {
+        let handles: Vec<_> = self.program.types.adts.iter()
+            .filter(|adt| adt.source_def == Some(DEF_UI_STATE))
+            .filter_map(|adt| adt.type_args.first().copied().map(|payload| (adt.id, payload, adt.span)))
+            .collect();
+        for (id, payload, fallback) in handles {
+            let span = self.program.functions.iter().flat_map(|f| f.locals.iter())
+                .find(|local| matches!(self.types().get(local.ty), MirTy::Adt(aid) if *aid == id))
+                .map_or(fallback, |local| local.span);
+            self.check_state_interior_payload(payload, span);
+        }
     }
 
     /// Reject a non-Copy enum anywhere in an owned State payload before the
@@ -802,10 +833,7 @@ impl<'a> CEmitter<'a> {
         let fname = self.program.functions[cl.call_fn.0 as usize]
             .mangled_name
             .clone();
-        let adapter_name = format!(
-            "_ui_{method}_adapter_{}_{}_{}",
-            cid.0, slot_ty.0, dest_ty.0
-        );
+        let adapter_name = format!("_ui_{method}_adapter_{}_{}_{}", cid.0, slot_ty.0, dest_ty.0);
         if self.emitted_helpers.insert(adapter_name.clone()) {
             let tc = self.c_ty(slot_ty);
             let rc = self.c_ty(dest_ty);
@@ -814,10 +842,7 @@ impl<'a> CEmitter<'a> {
             let call = if cl.env_fields.is_empty() {
                 format!("{fname}(({qualifier}{tc} *)slot)")
             } else {
-                format!(
-                    "{fname}((nx_cl_{} *)env, ({qualifier}{tc} *)slot)",
-                    cid.0
-                )
+                format!("{fname}((nx_cl_{} *)env, ({qualifier}{tc} *)slot)", cid.0)
             };
             let mut body = String::new();
             let _ = writeln!(
@@ -2330,7 +2355,7 @@ impl<'a> CEmitter<'a> {
                     }
                 };
                 let cl = self.types().closure(cid).clone();
-                if !self.check_state_mutex_payload(cl.ret_ty, span) {
+                if !self.check_state_interior_payload(cl.ret_ty, span) {
                     return;
                 }
                 let retc = self.c_ty(cl.ret_ty);
@@ -2360,6 +2385,9 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
             }
             RuntimeOp::UiStateGet => {
+                if !self.check_state_interior_payload(dest_ty, span) {
+                    return;
+                }
                 // `get` returns the payload by value.  A bytewise read is
                 // sound only for Copy payloads; frozen sema does not encode
                 // that bound, so enforce it here before emitting the read.
@@ -2368,9 +2396,7 @@ impl<'a> CEmitter<'a> {
                     self.err(
                         E_CODEGEN,
                         span,
-                        format!(
-                            "State<T>::get requires a Copy payload; T = {payload} is not Copy"
-                        ),
+                        format!("State<T>::get requires a Copy payload; T = {payload} is not Copy"),
                     );
                     return;
                 }
@@ -2399,20 +2425,20 @@ impl<'a> CEmitter<'a> {
                     return;
                 }
                 if args.len() != 1 {
-                    self.err(E_CODEGEN, span, "State::get_clone expects one State operand");
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "State::get_clone expects one State operand",
+                    );
+                    return;
+                }
+                if !self.check_state_interior_payload(slot, span) {
                     return;
                 }
                 // Keep the existing recursive State payload boundaries. In
                 // particular, Option/Result/user enums never reach the
                 // clone_fn call, even though sema has no Clone bound.
                 if !self.check_state_enum_payload("get_clone", slot, span) {
-                    return;
-                }
-                // Mutex policy is enforced by UiStateSlot, as it is for the
-                // other State operations. Stop here without issuing a second
-                // diagnostic for the same rejected payload; the slot invariant
-                // guarantees that this gate has already run for source MIR.
-                if self.state_payload_contains_mutex(slot, &mut BTreeSet::new()) {
                     return;
                 }
                 let needs_glue = self.clone_needs_glue(slot, &mut BTreeSet::new());
@@ -2452,10 +2478,7 @@ impl<'a> CEmitter<'a> {
                     // second C result temporary is registered for cleanup;
                     // only `dst` owns the returned deep clone.
                     let clone = self.clone_fn_name(slot);
-                    let _ = writeln!(
-                        self.out,
-                        "      {clone}(&_sc{h}, &({dst})); }}"
-                    );
+                    let _ = writeln!(self.out, "      {clone}(&_sc{h}, &({dst})); }}");
                 }
             }
             RuntimeOp::UiStateSet => {
@@ -2463,6 +2486,9 @@ impl<'a> CEmitter<'a> {
                 // the value argument. Keep the recursive Core-enum E0920 gate
                 // before selecting either the Copy or drop-aware path.
                 let payload_ty = self.strip_ref_ty(args[1].1).0;
+                if !self.check_state_interior_payload(payload_ty, span) {
+                    return;
+                }
                 if !self.check_state_enum_payload("set", payload_ty, span) {
                     return;
                 }
@@ -2498,6 +2524,9 @@ impl<'a> CEmitter<'a> {
                 // rather than cloning it; no drop/clone glue is added here.
                 // The additive structural enum gate remains mandatory so the
                 // builtin Option/Result ownership bug is never exposed.
+                if !self.check_state_interior_payload(dest_ty, span) {
+                    return;
+                }
                 if !self.check_state_enum_payload("replace", dest_ty, span) {
                     return;
                 }
@@ -2521,6 +2550,9 @@ impl<'a> CEmitter<'a> {
             | RuntimeOp::UiStateWith { slot, closure, .. } => {
                 let slot = *slot;
                 let closure = *closure;
+                if !self.check_state_interior_payload(slot, span) {
+                    return;
+                }
                 let update = matches!(op, RuntimeOp::UiStateUpdate { .. });
                 let dest_type = match op {
                     RuntimeOp::UiStateWith { dest_type, .. } => *dest_type,
@@ -2538,8 +2570,7 @@ impl<'a> CEmitter<'a> {
                     );
                     return;
                 }
-                let Some(adapter) =
-                    self.ui_state_adapter(slot, closure, dest_type, update, span)
+                let Some(adapter) = self.ui_state_adapter(slot, closure, dest_type, update, span)
                 else {
                     return;
                 };
@@ -2557,9 +2588,11 @@ impl<'a> CEmitter<'a> {
                 let (file, line) = self.span_loc(span);
                 // Both adapters run inline; captured stack storage cannot escape.
                 if update {
-                    let _ = writeln!(self.out,
+                    let _ = writeln!(
+                        self.out,
                         "    if (nx_ui_state_update({st}, sizeof({tc}), {adapter}, {env}) != 0) nx_panic_cstr(\"ui state update failed\", \"{}\", {line}u);",
-                        escape_c_path(&file));
+                        escape_c_path(&file)
+                    );
                     let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
                     return;
                 }
