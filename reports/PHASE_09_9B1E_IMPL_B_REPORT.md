@@ -27,4 +27,56 @@ INCOMPLETE
 
 ---
 
-Implementation sections will be completed as the work proceeds.
+## 5. Step 1 — Slot ABI
+
+- New function signature (header): `uint64_t nx_ui_state_slot_with_drop(uint64_t ctx, uint64_t ordinal, size_t size, nx_ui_drop_fn drop_fn)`; `nx_ui_drop_fn` is `void (*)(void *)`.
+- Implementation details: slot records now retain a fixed nullable callback and a separate `initialized` bit. Existing `(ctx, ordinal)` lookups validate both size and callback identity. Legacy `nx_ui_state_slot` registers a null callback; the additive API rejects null.
+- Fresh-guard interaction: first raw initializer write marks initialized after copying; `fresh` remains independently consumed by `nx_ui_state_is_fresh`.
+- Codegen emission change: at `UiStateSlot`, `needs_drop(T)` payloads call `nx_ui_state_slot_with_drop(..., nx_drop_<MirTyId>_void)`; other payloads retain `nx_ui_state_slot`.
+- Focused validation: `cargo test -p nexa-codegen-c --test state_noncopy_runtime` passed (6/6), including sanitized existing State<String>/Vec/struct replace/with fixtures.
+- Commit hash: pending.
+
+## 6. Step 2 — Write_drop ABI
+
+Pending.
+
+## 7. Step 3 — Codegen for Non-Copy Set
+
+Pending.
+
+## 8. Step 4 — Partial-Move Guard
+
+Pending.
+
+## 9. Step 5 — Tests
+
+Pending.
+
+## 10. Step 6 — Documentation
+
+Pending.
+
+## 11. Spec Corrections Made
+
+Pending.
+
+## 12. Commits Created
+
+- `d2c036a` — `docs(report): record impl-b design resolutions` — initial report containing Part A decisions.
+- Slot ABI commit pending.
+
+## 13. What Was NOT Done
+
+Implementation in progress.
+
+## 14. Remaining Open Items for 9B.1f
+
+Pending; 9B.1f will not be started in this session.
+
+## 15. Next Session Handoff (9B.1f)
+
+Pending.
+
+## 16. Final Honest Assessment
+
+INCOMPLETE while implementation remains in progress.

@@ -2031,9 +2031,18 @@ impl<'a> CEmitter<'a> {
                     format!("{fname}(&({clo}))")
                 };
                 let h = self.next_tmp();
+                let drop_aware = self.types().needs_drop(cl.ret_ty);
+                let slot_call = if drop_aware {
+                    format!(
+                        "nx_ui_state_slot_with_drop({c}, (uint64_t)({ord}), sizeof({retc}), {})",
+                        self.drop_fn_name(cl.ret_ty)
+                    )
+                } else {
+                    format!("nx_ui_state_slot({c}, (uint64_t)({ord}), sizeof({retc}))")
+                };
                 let _ = writeln!(
                     self.out,
-                    "    {{ uint64_t _ss{h} = nx_ui_state_slot({c}, (uint64_t)({ord}), sizeof({retc}));"
+                    "    {{ uint64_t _ss{h} = {slot_call};"
                 );
                 let _ = writeln!(
                     self.out,

@@ -107,10 +107,13 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
                        const nx_ui_prop *props);
 
 /* -- state slots (§9.3.1 `ui::__state_slot`) ----------------------------- */
-/* Creates (or returns the existing) slot for (ctx, ordinal) with `size`-byte
- * storage. Freshness is consumed by `nx_ui_state_is_fresh`, so generated code
- * evaluates the initializer thunk exactly once, on first creation. */
+typedef void (*nx_ui_drop_fn)(void *value);
+/* Creates or returns a slot with no registered drop callback. */
 uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size);
+/* Additive drop-aware registration for drop-bearing payloads. The callback
+ * identity and size are fixed for a (ctx, ordinal) slot. */
+uint64_t nx_ui_state_slot_with_drop(uint64_t ctx, uint64_t ordinal,
+                                    size_t size, nx_ui_drop_fn drop_fn);
 bool nx_ui_state_is_fresh(uint64_t state);
 /* Size-checked memcpy read/write. Generated code implements
  * `State::replace` as read-into-temporary then write, so no dedicated replace
