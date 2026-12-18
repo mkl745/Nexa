@@ -10,11 +10,11 @@ nexa-source.workspace = true
 nexa-diag.workspace = true
 nexa-ast.workspace = true
 nexa-mir.workspace = true
+nexa-sema.workspace = true
 nexa-codegen.workspace = true
 
 [dev-dependencies]
 nexa-parser.workspace = true
-nexa-sema.workspace = true
 nexa-hir.workspace = true
 
 [lints]

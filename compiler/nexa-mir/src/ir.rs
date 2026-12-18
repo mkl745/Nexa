@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nexa_ast::ParamMode;
+use nexa_sema::types::DefId;
 use nexa_source::Span;
 
 /// Interned monomorphized MIR type handle.
@@ -461,6 +462,10 @@ pub struct AdtVariant {
 #[derive(Clone, Debug)]
 pub struct AdtDef {
     pub id: AdtId,
+    /// Original nominal definition identity, retained for builtin policies.
+    pub source_def: Option<DefId>,
+    /// Monomorphized arguments retained even for opaque or fieldless ADTs.
+    pub type_args: Vec<MirTyId>,
     pub display_name: String,
     pub c_name: String,
     pub kind: AdtKind,
@@ -863,10 +868,7 @@ pub enum RuntimeOp {
     /// `state.get_clone()` → read the slot and produce an owned clone.
     /// args = `[state]`; `slot` is the payload `T`, and `dest_type` is the
     /// cloned result type. The lowering invariant is `dest_type == slot`.
-    UiStateGetClone {
-        slot: MirTyId,
-        dest_type: MirTyId,
-    },
+    UiStateGetClone { slot: MirTyId, dest_type: MirTyId },
     /// `state.set(v)` → `nx_ui_state_write`; args = `[state, value]`.
     UiStateSet,
     /// `state.replace(v)` → read-then-write: `nx_ui_state_read` into the

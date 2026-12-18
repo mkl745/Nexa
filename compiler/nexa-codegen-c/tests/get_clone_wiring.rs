@@ -507,7 +507,7 @@ pub component MutexClone() {
     let diagnostics = expect_e0920(
         "mutex_rejection",
         source,
-        "does not support Mutex<T> payloads",
+        "interior-mutable type cannot be a State payload",
     );
     assert_eq!(
         diagnostics.as_slice().len(),
