@@ -1,0 +1,12 @@
+[package]
+name = "nexa-ui"
+description = "Nexa UI runtime: node tree, contexts, state slots, handlers and hooks (docs/ui/UI_LANGUAGE.md §9.3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
