@@ -907,6 +907,22 @@ impl<'a> CEmitter<'a> {
             let _ = writeln!(self.out, "static void {}(void *v);", self.drop_fn_name(tid));
         }
 
+        // Clone glue (Phase 09 9B.1f-impl-a): one `void *`-erased clone fn per
+        // monomorphized type that needs and supports clone. Declared up front
+        // so clone bodies may call each other in any order.
+        let clone_tys: Vec<MirTyId> = self.collect_clone_types();
+        if !clone_tys.is_empty() {
+            self.out
+                .push_str("\n/* === Clone helper forward declarations === */\n");
+        }
+        for &tid in &clone_tys {
+            let _ = writeln!(
+                self.out,
+                "static void {}(void *src, void *dst);",
+                self.clone_fn_name(tid)
+            );
+        }
+
         // Pre-render all function bodies into a temporary buffer so any lazy
         // runtime helper functions they require are emitted BEFORE them.
         let mut bodies = String::new();
@@ -921,6 +937,14 @@ impl<'a> CEmitter<'a> {
         for &tid in &drop_tys {
             self.emit_drop_helper(tid);
             self.emit_drop_fn(tid);
+        }
+
+        if !clone_tys.is_empty() {
+            self.out
+                .push_str("\n/* === Clone helper definitions === */\n");
+        }
+        for &tid in &clone_tys {
+            self.emit_clone_fn(tid);
         }
 
         if !self.helpers.is_empty() {
@@ -973,6 +997,173 @@ impl<'a> CEmitter<'a> {
         let _ = writeln!(self.out, "static void {name}(void *v) {{");
         self.out.push_str("    if (v == NULL) return;\n");
         let _ = writeln!(self.out, "    nx_drop_{}(({ct} *)v);", tid.0);
+        self.out.push_str("}\n");
+    }
+
+    /// Whether a bytewise copy of `ty` would alias an owned runtime resource,
+    /// so that a real clone is required (Phase 09 9B.1f-impl-a; see
+    /// `reports/PHASE_09_9B1F_IMPL_A_REPORT.md` §4.4). Structural and
+    /// monomorphization-specific: unlike `is_copy` it does not depend on a
+    /// nominal `derive(Copy)` flag, and unlike `needs_drop` it is false for
+    /// opaque UI handles. Conservatively true for any ADT with a `drop_fn`.
+    fn clone_needs_glue(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty).clone() {
+            MirTy::String
+            | MirTy::Vec(_)
+            | MirTy::Box(_)
+            | MirTy::Shared(_)
+            | MirTy::Mutex(_)
+            | MirTy::LockGuard(_) => true,
+            MirTy::Array(inner, len) => len > 0 && self.clone_needs_glue(inner, visiting),
+            MirTy::Tuple(fields) => fields.iter().any(|&f| self.clone_needs_glue(f, visiting)),
+            MirTy::Closure(cid) => self
+                .types()
+                .closure(cid)
+                .env_fields
+                .iter()
+                .any(|f| self.clone_needs_glue(f.ty, visiting)),
+            MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => false,
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                adt.drop_fn.is_some()
+                    || adt
+                        .fields
+                        .iter()
+                        .any(|f| self.clone_needs_glue(f.ty, visiting))
+                    || adt
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|&f| self.clone_needs_glue(f, visiting)))
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    /// Whether this session's clone glue can soundly clone `ty`. A type that
+    /// needs no glue is trivially supported (bytewise copy). Supported
+    /// non-trivial types are `String`, `Vec<U>`/`[U; N]`/tuples/structs whose
+    /// children are supported. Enums with owned payloads (9B.1d E0920 gate),
+    /// `Box`/`Shared`/`Mutex`/`LockGuard`, and closures are unsupported.
+    /// Recursive containers are resolved co-inductively via `visiting`.
+    fn clone_supported(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
+        if !self.clone_needs_glue(ty, &mut BTreeSet::new()) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return true;
+        }
+        let result = match self.types().get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => self.clone_supported(elem, visiting),
+            MirTy::Tuple(fields) => fields.iter().all(|&f| self.clone_supported(f, visiting)),
+            MirTy::Adt(aid) if !self.is_ui_handle_adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                adt.kind == AdtKind::Struct
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|f| self.clone_supported(f.ty, visiting))
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    /// Monomorphized types that receive a clone fn: those that need glue and
+    /// are supported. Deterministic `MirTyId` order, one entry per type.
+    fn collect_clone_types(&self) -> Vec<MirTyId> {
+        (0..self.types().len())
+            .map(|i| MirTyId(i as u32))
+            .filter(|&tid| {
+                self.clone_needs_glue(tid, &mut BTreeSet::new())
+                    && self.clone_supported(tid, &mut BTreeSet::new())
+            })
+            .collect()
+    }
+
+    /// Clone-fn name for a monomorphized MIR type: `nx_clone_<id>`. Unlike the
+    /// drop adapter there is no typed sibling, so no `_void` suffix is needed;
+    /// the function is already `void *`-erased (see report §4.5).
+    fn clone_fn_name(&self, tid: MirTyId) -> String {
+        format!("nx_clone_{}", tid.0)
+    }
+
+    /// Emits a clone of one child value. Children that need glue are cloned
+    /// through their own clone fn; plain children are copied by assignment.
+    /// `src` and `dst` are C lvalues of the child's type.
+    fn emit_clone_child(&mut self, child: MirTyId, src: &str, dst: &str, indent: &str) {
+        if self.clone_needs_glue(child, &mut BTreeSet::new()) {
+            let name = self.clone_fn_name(child);
+            let _ = writeln!(self.out, "{indent}{name}(&({src}), &({dst}));");
+        } else {
+            let _ = writeln!(self.out, "{indent}{dst} = {src};");
+        }
+    }
+
+    /// Emits the clone fn for one supported monomorphized type. The fn
+    /// initializes `*dst` as an independent owned clone of `*src`; prior
+    /// contents of `dst` are never read or dropped (write-only contract).
+    fn emit_clone_fn(&mut self, tid: MirTyId) {
+        let ct = self.c_ty(tid);
+        let name = self.clone_fn_name(tid);
+        let _ = writeln!(self.out, "static void {name}(void *src, void *dst) {{");
+        let _ = writeln!(self.out, "    {ct} *s = ({ct} *)src;");
+        let _ = writeln!(self.out, "    {ct} *d = ({ct} *)dst;");
+        self.out.push_str("    (void)s; (void)d;\n");
+        match self.types().get(tid).clone() {
+            MirTy::String => {
+                // Exact-capacity copy; nx_alloc(0) yields NULL, matching an
+                // empty owned String (`ptr == NULL`).
+                self.out
+                    .push_str("    d->ptr = (uint8_t *)nx_alloc(s->len);\n");
+                self.out
+                    .push_str("    if (s->len != 0) { memcpy(d->ptr, s->ptr, s->len); }\n");
+                self.out.push_str("    d->len = s->len;\n");
+                self.out.push_str("    d->cap = s->len;\n");
+            }
+            MirTy::Vec(elem) => {
+                let et = self.c_ty(elem);
+                let _ = writeln!(
+                    self.out,
+                    "    d->ptr = ({et} *)nx_alloc(s->len * sizeof({et}));"
+                );
+                self.out.push_str("    d->len = s->len;\n");
+                self.out.push_str("    d->cap = s->len;\n");
+                self.out
+                    .push_str("    for (size_t i = 0; i < s->len; i++) {\n");
+                self.emit_clone_child(elem, "s->ptr[i]", "d->ptr[i]", "        ");
+                self.out.push_str("    }\n");
+            }
+            MirTy::Array(elem, len) => {
+                if len > 0 {
+                    let _ = writeln!(self.out, "    for (size_t i = 0; i < {len}; i++) {{");
+                    self.emit_clone_child(elem, "s->data[i]", "d->data[i]", "        ");
+                    self.out.push_str("    }\n");
+                }
+            }
+            MirTy::Tuple(fields) => {
+                for (i, &f) in fields.iter().enumerate() {
+                    let src = format!("s->f{i}");
+                    let dst = format!("d->f{i}");
+                    self.emit_clone_child(f, &src, &dst, "    ");
+                }
+            }
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                for (i, f) in adt.fields.iter().enumerate() {
+                    let src = format!("s->f{i}");
+                    let dst = format!("d->f{i}");
+                    self.emit_clone_child(f.ty, &src, &dst, "    ");
+                }
+            }
+            _ => {}
+        }
         self.out.push_str("}\n");
     }
 
