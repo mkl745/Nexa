@@ -21,7 +21,7 @@ INCOMPLETE
 - Q1 (drop order): accepted default — drop the previous initialized value before copying the incoming owned value into the slot. MIR provides a materialized incoming temporary, so it remains available throughout the old-value destructor.
 - Q2 (slot teardown): accepted default — defer slot teardown to 9B.4. This session makes no claim of leak-free State lifetime or final slot-value destruction.
 - Q3 (destructor reentrancy): accepted default — same-slot access during drop panics, including reads and writes; access to other slots remains independent. The runtime marks the slot as dropping before invoking user cleanup.
-- Q4 (Mutex<T>): accepted default — no Mutex payload support is added; the existing recursive E0920 gate remains the boundary. OQ-UI-18 remains open and `needs_drop` is not changed.
+- Q4 (Mutex<T>): accepted default — no Mutex payload support is added; an additional recursive State-payload E0920 guard rejects Mutex wrappers at slot emission, without changing the existing Option/Result/enum gate. OQ-UI-18 remains open and MIR `needs_drop` is not changed.
 - Q5 (non-Copy move transfer): accepted default — pass `&_tmp` to `nx_ui_state_write_drop`; runtime drops the previous slot value then copies the temp into the slot; MIR move state suppresses local cleanup of the transferred temporary.
 - Any BLOCKED: no.
 
@@ -70,7 +70,7 @@ INCOMPLETE
 - Basic non-Copy set with drop: State<String>, State<Vec<I32>>, and State<Struct{String,I32}> each ran as an ASan/UBSan component fixture; displaced values are overwritten, new values are observed through `with`, all pass.
 - Drop count correctness: C ABI smoke directly counted 3 drops across initialized overwrite/repeated overwrite and a fresh-first-write case; fresh first write caused no callback. Pass.
 - Copy regression: the Copy State component passes; emitted call sites use legacy `nx_ui_state_write` and contain no generated `nx_ui_state_write_drop`/drop-slot registration calls.
-- Non-Copy rejections still fire: Option<String> and user enum State::set both fail via E0920; get/update guards remain in place. Pass.
+- Non-Copy rejections still fire: Option<String>, user enum, and Mutex State payloads fail via E0920; get/update guards remain in place. Pass. Mutex uses a separate recursive payload-policy check at UiStateSlot; the enum gate is unchanged.
 - Non-Copy replace/with unchanged: existing String, Vec, and struct sanitized coverage passes.
 - Partial-move guard tests: 2/2 (set and replace) reject projected Holder.name move with E0920; whole-value local set remains accepted.
 - C ABI smoke test: pass; validates registration ABI, initialized/fresh drop counts, and current value after overwrite.
@@ -78,8 +78,8 @@ INCOMPLETE
 - End-to-end: component State<String>::set compiles/runs and observes the new value; an on-mount hook body also compiles with set and emits registration. Hook dispatch remains out of scope and is not claimed.
 - Regression: all baseline tests and V-01 covered in full suite; final full-suite result pending.
 - V-01 unchanged: pending final regression run.
-- Total new tests: 7 Rust test functions (plus C ABI assertions added to existing smoke test).
-- Total workspace (before → after): 662 → 669 expected; pending final run.
+- Total new tests: 8 Rust test functions (plus C ABI assertions added to existing smoke test).
+- Total workspace (before → after): 662 → 670 expected; pending final run.
 - Commit hash: pending.
 
 ## 10. Step 6 — Documentation
@@ -96,7 +96,9 @@ Pending.
 - `ec56064` — `feat(runtime): per-slot drop callback ABI` — header, C runtime slot metadata/registration, initial codegen registration, report.
 - `5d02d92` — `feat(runtime): add drop-aware state write ABI` — runtime implementation/header, C ABI smoke test, report.
 - `e50e873` — `feat(codegen-c): support drop-aware non-copy State::set` — C emitter, sanitized runtime tests, E0920 enum-gate regression tests, report.
-- Focused partial-move guard test commit pending.
+- `a43733d` — `fix(codegen-c): reject partial moves into state operations` — focused partial-move E0920 tests and report.
+- `f8c6424` — `test(ui): cover non-copy state set drop semantics` — generated-C ABI assertions, C drop counter/reentrancy smoke tests, E2E tests, updated pre-existing expectations, report.
+- Mutex policy guard/test commit pending.
 
 ## 13. What Was NOT Done
 

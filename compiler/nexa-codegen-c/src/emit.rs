@@ -293,6 +293,67 @@ impl<'a> CEmitter<'a> {
         result
     }
 
+    /// Whether an owned State payload structurally contains interior-mutable
+    /// `Mutex<T>`. This separate policy predicate preserves the 9B.1d enum gate
+    /// unchanged while keeping Mutex outside the State payload boundary.
+    fn state_payload_contains_mutex(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let result = match self.types().get(ty).clone() {
+            MirTy::Mutex(_) => true,
+            MirTy::Adt(id) => {
+                let adt = self.types().adt(id).clone();
+                adt.fields
+                    .iter()
+                    .any(|field| self.state_payload_contains_mutex(field.ty, visiting))
+                    || adt.variants.iter().any(|variant| {
+                        variant
+                            .fields
+                            .iter()
+                            .any(|&field| self.state_payload_contains_mutex(field, visiting))
+                    })
+            }
+            MirTy::Array(inner, _)
+            | MirTy::Vec(inner)
+            | MirTy::Box(inner)
+            | MirTy::Shared(inner)
+            | MirTy::Range(inner)
+            | MirTy::Future(inner) => self.state_payload_contains_mutex(inner, visiting),
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .any(|&field| self.state_payload_contains_mutex(field, visiting)),
+            MirTy::Closure(cid) => self
+                .types()
+                .closure(cid)
+                .env_fields
+                .iter()
+                .any(|field| self.state_payload_contains_mutex(field.ty, visiting)),
+            _ => false,
+        };
+        visiting.remove(&ty);
+        result
+    }
+
+    fn check_state_mutex_payload(&mut self, payload_ty: MirTyId, span: Span) -> bool {
+        if !self.state_payload_contains_mutex(payload_ty, &mut BTreeSet::new()) {
+            return true;
+        }
+        let payload = self.types().format(payload_ty);
+        self.err(
+            E_CODEGEN,
+            span,
+            format!(
+                "State<T> does not support Mutex<T> payloads; interior-mutable State payload policy remains open (OQ-UI-18); T = {payload}"
+            ),
+        );
+        false
+    }
+
     /// Reject a non-Copy enum anywhere in an owned State payload before the
     /// operation's existing Copy guard. Returns true when emission may proceed.
     fn check_state_enum_payload(&mut self, method: &str, payload_ty: MirTyId, span: Span) -> bool {
@@ -2080,6 +2141,9 @@ impl<'a> CEmitter<'a> {
                     }
                 };
                 let cl = self.types().closure(cid).clone();
+                if !self.check_state_mutex_payload(cl.ret_ty, span) {
+                    return;
+                }
                 let retc = self.c_ty(cl.ret_ty);
                 let fname = self.program.functions[cl.call_fn.0 as usize]
                     .mangled_name

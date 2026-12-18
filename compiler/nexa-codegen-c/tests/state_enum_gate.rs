@@ -262,6 +262,23 @@ pub component PartialMove() {{
 }
 
 #[test]
+fn mutex_state_payload_is_rejected_without_changing_enum_gate() {
+    let source = state_source(
+        "use std::sync::Mutex;",
+        "Mutex<I32>",
+        "Mutex::new(1)",
+        "let result: () = value.set(Mutex::new(2))",
+    );
+    let diagnostics = emit(&source).expect_err("Mutex State payload must remain unsupported");
+    assert_eq!(diagnostics.as_slice().len(), 1, "{diagnostics:?}");
+    let diagnostic = &diagnostics.as_slice()[0];
+    assert_eq!(diagnostic.code, E_CODEGEN);
+    assert_eq!(diagnostic.stage, Stage::Codegen);
+    assert!(diagnostic.message.contains("does not support Mutex<T> payloads"));
+    assert!(diagnostic.message.contains("OQ-UI-18"));
+}
+
+#[test]
 fn partial_field_move_into_set_is_rejected() {
     assert_partial_move_rejected("set", "let result: () = text.set(holder.name)");
 }
