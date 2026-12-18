@@ -663,16 +663,16 @@ pub component HookClone() {
     let compiled = compile_source("hook_clone", source);
     let (c, _) = emit_c11(&compiled.verified, &compiled.sources, &compiled.options)
         .expect("hook get_clone fixture must emit");
-    assert!(c.contains("nx_ui_hook("));
+    assert!(c.contains("nx_ui_hook_set_erased("));
+    assert!(!c.contains("\n    nx_ui_hook("), "legacy thunk is not emitted");
     assert!(c.contains("nx_fn_closure_1") && c.contains("nx_cl_1"));
     assert!(
         c.matches("nx_clone_").count() >= 4,
         "direct and hook bodies should both contain clone call sites:\n{c}"
     );
-    // OQ-UI-16 remains unresolved: nx_ui_hook stores but does not dispatch
-    // thunks. This test-only harness invokes the generated hook thunk directly
-    // after running the component, using the fixture's sole State handle (1).
-    // It therefore executes the hook body without claiming runtime dispatch.
+    // The C lifecycle loop is still not wired. This test-only harness invokes
+    // the generated closure directly after running the component, using the
+    // fixture's sole State handle (1); it does not claim runtime dispatch.
     let harness = r#"
 int main(void) {
     uint64_t root = nx_ui_context_root();
@@ -696,5 +696,6 @@ int main(void) {
     );
     assert!(stdout.contains("hook-clone-ok"), "{stdout}");
     assert!(stdout.contains("hook-value=hook"), "{stdout}");
-    assert!(full.contains("nx_ui_hook("));
+    assert!(full.contains("nx_ui_hook_set_erased("));
+    assert!(!full.contains("\n    nx_ui_hook("));
 }

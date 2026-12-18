@@ -660,37 +660,6 @@ impl<'a> CEmitter<'a> {
         ))
     }
 
-    /// `nx_ui_thunk` initialiser for a stored (never invoked by this session,
-    /// OQ-UI-16) closure value.
-    fn ui_thunk_expr(&mut self, expr: &str, ty: MirTyId, span: Span) -> Option<String> {
-        let cid = match *self.types().get(ty) {
-            MirTy::Closure(cid) => cid,
-            _ => {
-                self.err(
-                    E_CODEGEN,
-                    span,
-                    "expected a closure value for a ui handler/hook".to_string(),
-                );
-                return None;
-            }
-        };
-        let cl = self.types().closure(cid).clone();
-        let fname = self.program.functions[cl.call_fn.0 as usize]
-            .mangled_name
-            .clone();
-        let (env, env_size) = if cl.env_fields.is_empty() {
-            ("NULL".to_string(), "0u".to_string())
-        } else {
-            (
-                format!("(void *)&({expr})"),
-                format!("sizeof(struct nx_cl_{})", cid.0),
-            )
-        };
-        Some(format!(
-            "(nx_ui_thunk){{ .fn = (uint64_t)(uintptr_t)({fname}), .env = {env}, .env_size = {env_size} }}"
-        ))
-    }
-
     /// Emits an escaping handler's per-closure erase adapter and returns the
     /// adapter name plus optional generated env-drop callback. The runtime
     /// copies the stack-local env passed at the create site.
@@ -736,6 +705,51 @@ impl<'a> CEmitter<'a> {
                     "{fname}((nx_cl_{} *)env, *({event_c_ty} *)event_ptr)",
                     cid.0
                 )
+            };
+            let _ = writeln!(body, "    (void){call};");
+            let _ = writeln!(body, "}}");
+            self.helpers.push_str(&body);
+        }
+        let drop = if self.types().needs_drop(closure_ty) {
+            self.drop_fn_name(closure_ty)
+        } else {
+            "NULL".to_string()
+        };
+        Some((adapter, drop))
+    }
+
+    /// Emits the erased adapter for one zero-argument lifecycle hook and
+    /// returns its adapter name plus optional generated environment dropper.
+    /// The runtime copies the stack-local closure env passed at registration.
+    fn ui_hook_glue(&mut self, closure_ty: MirTyId, span: Span) -> Option<(String, String)> {
+        let cid = match *self.types().get(closure_ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(E_CODEGEN, span, "expected a closure value for a ui hook");
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        if !cl.param_tys.is_empty() || !self.types().is_unit(cl.ret_ty) {
+            self.err(
+                E_CODEGEN,
+                span,
+                "lifecycle hook closure must take no arguments and return ()",
+            );
+            return None;
+        }
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let adapter = format!("_nx_hook_adapter_{}", cid.0);
+        if self.emitted_helpers.insert(adapter.clone()) {
+            let mut body = String::new();
+            let _ = writeln!(body, "static void {adapter}(void *env) {{");
+            let call = if cl.env_fields.is_empty() {
+                let _ = writeln!(body, "    (void)env;");
+                format!("{fname}()")
+            } else {
+                format!("{fname}((nx_cl_{} *)env)", cid.0)
             };
             let _ = writeln!(body, "    (void){call};");
             let _ = writeln!(body, "}}");
@@ -2725,10 +2739,26 @@ impl<'a> CEmitter<'a> {
             }
             RuntimeOp::UiHook { kind } => {
                 let c = &args[0].0;
-                let Some(thunk) = self.ui_thunk_expr(&args[1].0, args[1].1, span) else {
+                let closure = &args[1].0;
+                let closure_ty = args[1].1;
+                let Some((adapter, env_drop)) = self.ui_hook_glue(closure_ty, span) else {
                     return;
                 };
-                let _ = writeln!(self.out, "    nx_ui_hook({c}, {kind}, {thunk});");
+                let c_closure_ty = self.c_ty(closure_ty);
+                let (env, env_size) = match *self.types().get(closure_ty) {
+                    MirTy::Closure(cid) if self.types().closure(cid).env_fields.is_empty() => {
+                        ("NULL".to_string(), "0u".to_string())
+                    }
+                    MirTy::Closure(_) => (
+                        format!("(const void *)&({closure})"),
+                        format!("sizeof({c_closure_ty})"),
+                    ),
+                    _ => return,
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    nx_ui_hook_set_erased({c}, {kind}, {adapter}, {env_drop}, {env}, {env_size});"
+                );
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UnsupportedProfile { .. } => {

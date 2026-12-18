@@ -421,10 +421,14 @@ pub component HookRegistration() {
         "hook-registration-ok",
     );
     assert!(
-        c.contains("nx_ui_hook("),
-        "component must emit its on-mount hook registration"
+        c.contains("nx_ui_hook_set_erased("),
+        "component must emit erased-env on-mount registration"
+    );
+    assert!(
+        !c.contains("\n    nx_ui_hook("),
+        "codegen must not emit legacy thunks"
     );
     assert!(c.contains("    nx_ui_state_write_drop("));
-    // nx_ui_hook currently stores this thunk but never invokes it. This test
-    // claims component-body execution and registration only, not hook dispatch.
+    // This test claims component-body execution and registration only; the
+    // generated-C lifecycle loop is still a separate runtime integration task.
 }
