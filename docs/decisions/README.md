@@ -31,3 +31,4 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0017](ADR-0017-toolchain-policy.md) | Toolchain Policy: pinned `1.100.1` is authoritative, `1.97` is the MSRV floor, CI runs both | **Accepted** | Phases 03–12 (`OQ-1`) |
 | [ADR-0018](ADR-0018-performance-and-concurrency.md) | Performance Measurement Method & Thread-per-Connection Concurrency Envelope | **Accepted** | Phase 08–09 |
 | [ADR-0019](ADR-0019-async-io-policy.md) | Async I/O Policy: Task-Level Concurrency Only, All I/O Blocking | **Accepted** | Phases 08–10 |
+| [ADR-0020](ADR-0020-erased-escaping-closures.md) | Erased Escaping Closures for `Handler<E>` | **Accepted** | Phase 09 (9B.2) |
