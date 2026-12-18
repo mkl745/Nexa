@@ -120,7 +120,10 @@ No direct contradiction between this specification and an authoritative Core spe
 
 ## 10. Commits Created
 
-To be filled with commit hashes/messages after the required commits are created in this session.
+| Commit | Message | Files |
+|---|---|---|
+| `472468ea4bdb1ec64f5e25ea60940e5e494f9793` | `docs(ui): specify reactive state model` | `docs/ui/STATE_MODEL.md`, additive `docs/ui/UI_LANGUAGE.md` §13, initial complete `reports/PHASE_09_9B0_REPORT.md` |
+| Report-finalization commit | `docs(ui): record 9B.0 specification commit` | `reports/PHASE_09_9B0_REPORT.md` (this update records the preceding specification commit; the finalization commit is the commit containing this report revision and is visible in repository history) |
 
 ## 11. What Was NOT Done
 
