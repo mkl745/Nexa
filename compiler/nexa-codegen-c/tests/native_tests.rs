@@ -1087,11 +1087,13 @@ fn state_replace_emits_read_then_write_for_copy_types() {
     .expect("State::replace must compile in the server profile");
     let c = out.emitted_c.expect("emitted C source");
 
-    // Four replaces: I32, I32 (chained), Bool, F32.
-    let reads = c.matches("nx_ui_state_read(_a").count();
+    // Four replaces: I32, I32 (chained), Bool, F32. Replace's old-value
+    // ownership transfer is deliberately untracked under STATE_MODEL §4;
+    // get/get_clone/with use the tracking read entry point.
+    let reads = c.matches("nx_ui_state_read_untracked(_a").count();
     assert!(
         reads >= 4,
-        "expected a state read per replace (plus state slot reads), got {reads}:\n{c}"
+        "expected an untracked old-value read per replace, got {reads}:\n{c}"
     );
     assert!(
         c.contains("_sr") && c.contains("nx_ui_state_write(_a"),
@@ -1103,7 +1105,8 @@ fn state_replace_emits_read_then_write_for_copy_types() {
     let pair_count = lines
         .windows(2)
         .filter(|w| {
-            w[0].contains("nx_ui_state_read(_a") && w[1].contains("nx_ui_state_write(_a")
+            w[0].contains("nx_ui_state_read_untracked(_a")
+                && w[1].contains("nx_ui_state_write(_a")
         })
         .count();
     assert!(
