@@ -712,13 +712,15 @@ impl<'a> CEmitter<'a> {
             );
             return None;
         }
-        // This is deliberately the payload T, not dest_ty (R). Close the
-        // builtin Option/Result ownership gap before the temporary Copy-only
-        // guard; update retains that older guard and diagnostic unchanged.
+        // This is deliberately the payload T, not dest_ty (R). `with` lends
+        // the slot through a synchronous const pointer and does not memcpy the
+        // payload, so it does not need the Copy guard. The additive enum gate
+        // still applies. `update` remains Copy-only pending its separate
+        // mutable-lifecycle work.
         if !update && !self.check_state_enum_payload(method, slot_ty, span) {
             return None;
         }
-        if !self.types().is_copy(slot_ty) {
+        if update && !self.types().is_copy(slot_ty) {
             let payload = self.types().format(slot_ty);
             self.err(
                 E_CODEGEN,
@@ -2067,29 +2069,14 @@ impl<'a> CEmitter<'a> {
             }
             RuntimeOp::UiStateReplace => {
                 // Read-then-write using the existing size-checked ABI
-                // (docs/ui/STATE_MODEL.md §3.1–3.2). 9B.1a is Copy-only: the
-                // old value is copied out before the new one is stored, so
-                // the destination owns an independent value copy and no
-                // drop/clone glue is involved (non-Copy: 9B.1c).
-                //
-                // Frozen sema registers `replace` without a `T: Copy` bound
-                // (docs/ui/STATE_MODEL.md §3.1 leaves the full-version bound
-                // unconstrained), so refuse a non-Copy payload here instead
-                // of emitting a bytewise swap that would alias ownership.
-                // The additive structural enum gate must run first: removing
-                // the temporary Copy guard in Step 1 must not expose the
-                // builtin Option/Result ownership bug.
+                // (docs/ui/STATE_MODEL.md §3.1–3.2). The old payload is read
+                // into a distinct temporary before the new one is stored, and
+                // that temporary becomes the destination. For supported
+                // non-Copy non-enum payloads this transfers the old ownership
+                // rather than cloning it; no drop/clone glue is added here.
+                // The additive structural enum gate remains mandatory so the
+                // builtin Option/Result ownership bug is never exposed.
                 if !self.check_state_enum_payload("replace", dest_ty, span) {
-                    return;
-                }
-                if !self.types().is_copy(dest_ty) {
-                    self.err(
-                        E_CODEGEN,
-                        span,
-                        "State::replace is only supported for Copy payloads \
-                         (non-Copy payloads are deferred to 9B.1c)"
-                            .to_string(),
-                    );
                     return;
                 }
                 let st = &args[0].0;

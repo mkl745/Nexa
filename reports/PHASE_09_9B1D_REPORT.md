@@ -2,23 +2,24 @@
 
 ## 1. Executive Summary
 
-**IN PROGRESS: mandatory Step 0 is implemented and verified; Steps 1–5 are pending.**
-This commit adds an additive, recursive, State-operation-only E0920 gate for
-payloads that structurally contain non-Copy enums. It closes the builtin
-`Option`/`Result` gap before the existing replace/with Copy guards can be
-removed. It does not yet enable non-Copy replace/with.
+**IN PROGRESS: Steps 0 and 1 are implemented; Step 2 is next.** Step 0 added
+the mandatory recursive State enum gate. Step 1 removes the replace Copy guard
+and restricts the shared adapter Copy guard to update, enabling non-enum
+non-Copy replace/with emission while preserving get/set/update guards.
 
-The unmodified baseline was **628 passed / 0 failed / 0 ignored across 58 test
-binaries**. After Step 0, the workspace result is **638 passed / 0 failed / 0
-ignored across 59 test binaries**. Offline `cargo build -p nexa` passed both
-before and after the change.
+The unmodified baseline was **628/0/0 across 58 test binaries**. Step 0 was
+**638/0/0 across 59**. The intentional intermediate Step 1 workspace run is
+**637 passed / 3 failed / 0 ignored across 59**: the only failures are the three
+old 9B.1a-fix assertions whose dedicated Step 2 update comes next. All focused
+Step 1 emission/guard tests and all other workspace tests pass. Offline
+`cargo build -p nexa` passes at each step.
 
 ## 2. Session Status
 
-- Current step: **Step 0 complete and tested**.
-- Next step: **Step 1**, restricting the Copy guard to get/set/update/get_clone
-  only after this Step 0 commit exists.
-- Steps 2–5: **not started**.
+- Current step: **Step 1 complete and tested at the focused level**.
+- Next step: **Step 2**, updating the three conflicting 9B.1a-fix tests to the
+  new intended success behavior and restoring a green workspace.
+- Steps 3–5: **not started**.
 - 9B.1e and all later milestones: **not started**.
 - No parser, sema, HIR-lowering, MIR, runtime, or other frozen-stage change was
   needed or made.
@@ -37,6 +38,11 @@ before and after the change.
   `/tmp/nexa-9b1d-step0-build.log`.
 - Step 0 tests: `cargo test --workspace --lib --tests` — **638/0/0**, 59 result
   lines; log `/tmp/nexa-9b1d-step0-tests.log`.
+- Step 1 build: `cargo build --offline -p nexa` — passed; log
+  `/tmp/nexa-9b1d-step1-build.log`.
+- Step 1 tests: `cargo test --offline --workspace --lib --tests --no-fail-fast`
+  — exit 101 with **637/3/0**, 59 result lines; only the three expected Step 2
+  conflicts failed; log `/tmp/nexa-9b1d-step1-tests.log`.
 
 ## 4. Step 0 — Mandatory Option/Result Gate
 
@@ -54,10 +60,10 @@ before and after the change.
   names the complete payload type and references the existing Core-enum cleanup
   report.
 
-The gate runs before the existing temporary Copy guard for `State::replace`
-and for `State::with`. `State::update` deliberately retains its older guard and
-diagnostic path. Get/set guards are untouched. No MIR or codegen `get_clone`
-operation was found; its sema registration remains unchanged.
+At the Step 0 commit, the gate ran before the existing temporary Copy guard for
+`State::replace` and for `State::with`. `State::update` deliberately retained
+its older guard and diagnostic path. Get/set guards were untouched. No MIR or
+codegen `get_clone` operation was found; its sema registration remains unchanged.
 
 The exact new diagnostic form is:
 
@@ -96,24 +102,54 @@ tests were not edited in Step 0.
 
 ### Scope and evidence limits
 
-These are compile/emission tests, not claims that non-Copy State operations now
-run. The replace/with Copy guards remain present. No sanitizer or runtime
-soundness claim is made for the rejected enum cases. Ordinary non-state
-Option/Result coverage is intentionally emission-only because the separately
-documented Core enum ownership defect remains out of scope.
+At Step 0, these were compile/emission tests, not claims that non-Copy State
+operations now run; the replace/with Copy guards remained present. No sanitizer
+or runtime soundness claim was made for the rejected enum cases. Ordinary
+non-state Option/Result coverage is intentionally emission-only because the
+separately documented Core enum ownership defect remains out of scope.
 
 ## 5. Step 1 — Per-Operation Guard
 
-**PENDING.** The replace/with Copy guards have not been removed or restricted.
-Get/set/update guards remain unchanged. No non-Copy replace/with support is
-claimed yet.
+### Implementation
+
+- `RuntimeOp::UiStateReplace` no longer checks `types().is_copy(dest_ty)`. Its
+  read-old/write-new emission is unchanged, and the Step 0 structural enum gate
+  still runs before any C is emitted.
+- `ui_state_adapter` now applies its Copy check only when `update` is true.
+  `with` retains the structural enum gate, closure/parameter validation, and
+  the result-view escape check; its synchronous `const T *` adapter is unchanged.
+- Get/set guards are untouched. Update retains its existing E0920 Copy
+  diagnostic. No MIR/codegen get_clone operation exists to alter.
+- No parser, sema, HIR, MIR, runtime, or frozen-stage file changed.
+
+### Verification
+
+`state_enum_gate` now has **12 passing emission tests**. The temporary Step 0
+String-old-guard test became a positive String replace/with emission test, and
+Vec<I32>/struct-String positive emission controls were added. All Option/Result,
+nested enum, user-enum, Copy Option, and ordinary non-state controls still pass.
+
+Focused native tests also passed for String/Vec get and set rejection, non-Copy
+update rejection, Copy with execution, and Copy update execution. These tests
+confirm that the retained guards still fire.
+
+The full no-fail-fast workspace run passed every test except exactly:
+
+- `state_replace_non_copy_payload_rejected_at_codegen`
+- `state_string_with_non_copy_payload_rejected_at_codegen`
+- `state_vec_i32_with_non_copy_payload_rejected_at_codegen`
+
+Those tests explicitly require the removed Copy-only behavior and are unchanged
+here by design. Their failures are the expected Step 2 input, not hidden or
+ignored. Step 1's positive tests are emission-only; runtime soundness coverage
+is deferred to Step 3.
 
 ## 6. Step 2 — Conflicting Test Updates
 
-**PENDING.** The three 9B.1a-fix rejection tests remain unchanged and passing:
-`state_replace_non_copy_payload_rejected_at_codegen`,
-`state_string_with_non_copy_payload_rejected_at_codegen`, and
-`state_vec_i32_with_non_copy_payload_rejected_at_codegen`.
+**PENDING.** The three tests named above remain unchanged and are the only three
+failures in the intermediate Step 1 workspace run. Step 2 will update their
+names/assertions to successful non-Copy replace/with behavior without deleting
+or weakening them.
 
 ## 7. Step 3 — Non-Copy Runtime Tests
 
@@ -135,15 +171,17 @@ check is implemented entirely in C codegen as required.
 
 ## 10. Commits Created
 
-- Step 0, this commit: `fix(codegen): gate non-Copy enum payloads from state ops`.
+- Step 0: `95c6112` — `fix(codegen): gate non-Copy enum payloads from state ops`.
+- Step 1, this commit: `fix(codegen): restrict Copy guard to get/set/update/get_clone only`.
 - Starting HEAD for this session: `532eb16` (`docs(report): Option/Result
   non-Copy soundness probe`).
-- No Step 1–5 commit exists yet.
+- No Step 2–5 commit exists yet.
 
 ## 11. What Was NOT Done
 
-- No Copy guard was removed or weakened.
-- No conflicting old test was deleted, ignored, or rewritten.
+- Get/set/update Copy guards were not removed or weakened; get_clone remains
+  unimplemented rather than silently enabled.
+- The three conflicting old tests were not deleted, ignored, or rewritten yet.
 - No non-Copy set/get/update/get_clone support was added.
 - No Core enum fix, drop suppression, OQ-UI-16/OQ-UI-18 work, handler/hook
   dispatch work, or 9B.1e/9B.1f/9B.1g/9B.2/9B.3 work was started.
@@ -159,8 +197,8 @@ updated after the requested 9B.1d steps are complete.
 
 ## 13. Next Session Handoff (9B.1e)
 
-9B.1e has not been started. The immediate continuation is **9B.1d Step 1**, not
-9B.1e: preserve this Step 0 gate, restrict only the replace/with Copy guards as
-specified, rerun the focused and workspace suites, update this report, and make
-the required separate Step 1 commit. Do not begin 9B.1e until the final 9B.1d
-report explicitly hands off.
+9B.1e has not been started. The immediate continuation is **9B.1d Step 2**, not
+9B.1e: update only the three identified 9B.1a-fix tests to expect successful
+non-Copy replace/with, rerun their runtime behavior and the full workspace,
+update this report, and make the required separate Step 2 commit. Do not begin
+9B.1e until the final 9B.1d report explicitly hands off.

@@ -192,31 +192,36 @@ fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
 }
 
 #[test]
-fn string_replace_still_uses_the_existing_copy_guard() {
+fn string_replace_and_with_emit_after_copy_guard_restriction() {
     let source = state_source(
         "",
         "String",
         "String::from(\"a\")",
-        "let old: String = value.replace(String::from(\"b\"))",
+        "let old: String = value.replace(String::from(\"b\"))\n    let result: Usize = value.with(|v| v.len_bytes())",
     );
-    let diagnostics = emit(&source).expect_err("String replace remains Copy-only in Step 0");
-    assert!(
-        diagnostics.as_slice().iter().any(|diagnostic| {
-            diagnostic.code == E_CODEGEN
-                && diagnostic
-                    .message
-                    .contains("State::replace is only supported for Copy payloads")
-        }),
-        "expected the existing Copy guard, got {diagnostics:?}"
+    emit(&source).expect("non-enum String replace/with must emit after Step 1");
+}
+
+#[test]
+fn vec_i32_replace_and_with_emit_after_copy_guard_restriction() {
+    let source = state_source(
+        "",
+        "Vec<I32>",
+        "Vec::new()",
+        "let old: Vec<I32> = value.replace(Vec::new())\n    let result: Usize = value.with(|v| v.len())",
     );
-    assert!(
-        !diagnostics.as_slice().iter().any(|diagnostic| {
-            diagnostic
-                .message
-                .contains("structurally containing non-Copy enums")
-        }),
-        "String must not be misclassified as an enum payload: {diagnostics:?}"
+    emit(&source).expect("non-enum Vec<I32> replace/with must emit after Step 1");
+}
+
+#[test]
+fn struct_string_replace_and_with_emit_after_copy_guard_restriction() {
+    let source = state_source(
+        "struct Holder { value: String }",
+        "Holder",
+        "Holder { value: String::from(\"a\") }",
+        "let old: Holder = value.replace(Holder { value: String::from(\"b\") })\n    let result: Usize = value.with(|v| v.value.len_bytes())",
     );
+    emit(&source).expect("non-enum struct replace/with must emit after Step 1");
 }
 
 #[test]
