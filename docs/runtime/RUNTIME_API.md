@@ -73,7 +73,7 @@ Verified on 2026-12-17: the command above compiles clean with
 ### UI state ABI (`runtime/nexa-ui/nxr_ui.h`)
 
 The `nxr-ui` C runtime stores each `ui::State<T>` slot as opaque, size-checked
-byte storage. The compiler emits four operations against it
+byte storage. The compiler emits these operations against it
 (docs/ui/STATE_MODEL.md §2–§3):
 
 | Operation | C ABI | Notes |
@@ -82,6 +82,13 @@ byte storage. The compiler emits four operations against it
 | `get` | `nx_ui_state_read(state, &out, size)` | value copy; `T: Copy` required by the model |
 | `set` | `nx_ui_state_write(state, &value, size)` | move-in; `()` result |
 | `replace` | read-then-write: `nx_ui_state_read(state, &old, size)` then `nx_ui_state_write(state, &new, size)` | returns the previous value (`old`), stores `new` |
+| `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | synchronous typed closure adapter; returns the closure's `R` |
+
+`nx_ui_with_adapter` is `void (*)(void *env, void *slot, void *out)`. The
+adapter receives the borrowed payload at `slot` and writes the owned result at
+`out`; capturing closures receive their generated environment at `env`, while
+non-capturing closures pass `NULL`. The adapter is invoked inline and is never
+stored or dispatched through `nx_ui_thunk`.
 
 `State::replace` adds no new ABI entry point: codegen emits the read into a
 distinct C temporary and then the write, so the previous value survives the
@@ -89,15 +96,21 @@ store and the expression result is an independent value copy
 (docs/ui/STATE_MODEL.md §3.1–3.2). Both helpers reject a size mismatch with a
 runtime panic.
 
-**Scope: `T: Copy` only.** Both `get` and `replace` are implemented for
-`Copy` payloads, where a `memcpy`-based swap is sound. Frozen sema registers
-`replace` without a `T: Copy` bound (STATE_MODEL §3.1 leaves the full-version
-bound unconstrained), so codegen enforces the scope: a non-`Copy` payload is
-rejected with `E0920` rather than emitted as a bytewise swap that would alias
-ownership. Non-`Copy` payloads (`replace`, `get_clone`, `set` with drop glue)
-need typed ownership, drop and clone glue in the ABI and are **not**
-implemented; `update`/`with` need typed synchronous closure adapters and are
-also not implemented (9B.1b/9B.1c).
+**Scope: `T: Copy` only.** `get`, `replace`, and `with` are implemented for
+`Copy` payloads, where the byte representation and synchronous shared borrow
+are sound. Frozen sema registers these methods without a `T: Copy` bound
+(STATE_MODEL §3.1 leaves the full-version bound unconstrained), so codegen
+enforces the scope: a non-`Copy` payload is rejected with `E0920` rather than
+emitted as a bytewise operation that would alias ownership. Non-`Copy`
+payloads need typed ownership, drop and clone glue in the ABI and are **not**
+implemented. `update`, `get_clone`, and their non-`Copy` variants remain out of
+scope; `with` does not use general `nx_ui_thunk` dispatch.
+
+During `with`, nested reads and nested `with` calls on the same slot are
+allowed. A `set` or `replace` reaching the same slot while its adapter is
+active panics as forbidden reentrancy; writes to other slots remain permitted.
+The Rust mirror is `State<T: Copy>::with`, which holds a shared `RefCell`
+borrow for the synchronous closure and has the same same-slot write behavior.
 
 ## Rust runtime core
 
