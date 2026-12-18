@@ -2,18 +2,22 @@
 
 ## 1. Executive Summary
 
-This session is implementing `State::with` for Copy payloads through a
+This session implements `State::with` for Copy payloads through a
 synchronous, typed C closure adapter. The frozen frontend already recognizes
-`State::with`; the missing capability is in MIR lowering, C emission, and the
+`State::with`; the missing capability was in MIR lowering, C emission, and the
 UI runtime, not in parser/sema/HIR.
 
-This file currently records the mandatory pre-implementation checks and the
-adapter design. Implementation, tests, and final results will be filled in as
-the corresponding commits are completed.
+All eight required steps are complete. The final implementation adds the
+`UiStateWith` MIR operation, per-closure C adapters, the `nx_ui_state_with` C
+ABI and Rust mirror, reentrancy enforcement, direct C and end-to-end tests,
+and the corresponding documentation. The final workspace lib/test run is
+**615 passed / 0 failed across 57 test binaries**.
 
 ## 2. Session Status
 
-**INCOMPLETE** — design/pre-condition verification only at this point.
+**COMPLETE** — Steps 0–8 are implemented, tested, documented, and committed.
+The final report commit is the repository HEAD; implementation commits are
+listed in §12. No parser, sema, or HIR-lowering files were changed.
 
 ## 3. Toolchain
 
@@ -156,8 +160,8 @@ the corresponding commits are completed.
   arm (no per-runtime-op checks), so these invariants are not independently
   enforced by MIR verification; codegen checks them at emission.
 - A temporary E0920 codegen stub keeps the exhaustive match buildable for this
-  MIR-only commit. The full 605-test workspace suite remains green.
-- Commit: this commit (hash recorded in §13 after the final report update).
+  MIR-only commit. The full 605-test workspace suite was green at that point.
+- Commit: `9d29a4d` (`feat(mir): add UiStateWith RuntimeOp and lowering arm`).
 
 ## 8. Step 4 — Codegen
 
@@ -177,8 +181,9 @@ the corresponding commits are completed.
   check is also present because frozen sema does not enforce the escape rule.
 - Verified a server-profile `--emit c` probe with both capturing and
   non-capturing closures: the expected typed adapters and calls were emitted.
-  The complete pre-existing workspace suite remains **605/0**.
-- Commit: this commit (hash recorded in §13 after the final report update).
+  The complete workspace suite was **605/0** immediately after this step and
+  is **615/0** after the new tests were added.
+- Commit: `f699405` (`feat(codegen-c): emit State::with with typed closure adapter`).
 
 ## 9. Step 5 — Runtime C ABI
 
@@ -200,5 +205,90 @@ the corresponding commits are completed.
   `RefCell` borrow for the synchronous closure. Nested reads/with calls work;
   same-slot `set` naturally panics through `borrow_mut`.
 - `cargo build --offline -p nexa` and `cargo test -p nexa-ui --lib --tests`
-  pass after the runtime change (8 Rust unit + 2 C integration tests).
-- Commit: this commit (hash recorded in §13 after the final report update).
+  pass after the runtime change. The final runtime suite has 9 Rust unit tests
+  and 2 C integration tests (the C driver contains the direct ABI assertions).
+- Commit: `b246029` (`feat(runtime): add nx_ui_state_with C ABI and Rust mirror`).
+
+## 10. Step 6 — Tests
+
+- Added nine native codegen tests in
+  `compiler/nexa-codegen-c/tests/native_tests.rs`:
+  - Copy payloads with `I32`, `Bool`, and `F32` results, including `R != T`
+    and the unit result `R = ()`;
+  - capturing closures, explicit `borrow` parameters, nested same-slot reads,
+    and capture of a `borrow` property;
+  - an owned non-`Copy` result (`String`) to check that the result type is not
+    confused with the Copy payload type;
+  - generated-adapter shape checks for typed slot/result casts and
+    `nx_ui_state_with` calls;
+  - non-`Copy` `String` and `Vec<I32>` payload rejection through the existing
+    `E0920` (`E_CODEGEN`) path;
+  - rejection of a borrowed/view-containing result;
+  - end-to-end same-slot `set` reentrancy panic.
+- The successful end-to-end tests use the UI-capable `Server` runtime profile,
+  append a small C harness to the emitted C, compile it with the project's
+  `-Wall -Wextra -Werror` profile, and execute it. This avoids the standalone
+  file-mode core-profile `E0801` gate, which is unrelated to `with` lowering.
+- Extended `runtime/nexa-ui/tests/test_nxr_ui.c`, compiled and run by
+  `runtime/nexa-ui/tests/c_abi_smoke.rs`, with direct C ABI checks for a typed
+  adapter, no mutation of the source slot, nested shared reads, invalid
+  handle/size/callback/output arguments, and a permitted write to another
+  slot. A separate subprocess verifies that same-slot reentrant write aborts
+  with `reentrant ui state write during with`.
+- Added the Rust mirror unit test
+  `state_with_supports_shared_reentrancy_and_rejects_write`: it covers nested
+  `get`/`with`, verifies that a same-slot `set` panics, and verifies that the
+  forbidden write did not change the value.
+- Regression checks passed for V-01 (`v01_toggle_end_to_end_dumps_tree`), all
+  existing `replace` tests, the `I32`/`Bool`/`F32` get/set/replace cases, and
+  the existing String/Vec non-Copy get/set guards.
+- Commit: `d58aea4` (`test: cover State::with adapters and reentrancy`).
+
+## 11. Step 7 — Documentation
+
+- Updated `docs/runtime/RUNTIME_API.md` with the `with` ABI row, the
+  `nx_ui_with_adapter` shape, environment/result pointer conventions,
+  synchronous non-escaping behavior, Copy-only scope, and same-slot versus
+  other-slot reentrancy rules. It also documents the Rust mirror.
+- Updated the implementation-status paragraph in `docs/ui/STATE_MODEL.md` to
+  record the 9B.1b Copy-only `with` implementation and its guards. The
+  normative signatures and reentrancy rules were not rewritten.
+- No parser, sema, HIR-lowering, handler invocation, dependency-tracking, or
+  OPEN-question specification was changed.
+- Commit: `d73dde8` (`docs: document State::with runtime contract`).
+
+## 12. Step 8 — Final Report and Verification
+
+- Final validation command:
+
+  ```text
+  cargo test --workspace --lib --tests
+  ```
+
+  Result: **615 passed, 0 failed, 57 test binaries**. The increase from the
+  verified 605-test baseline is exactly the ten new Rust test cases (nine
+  native codegen tests and one Rust mirror unit test); the direct C assertions
+  run inside the existing C ABI integration test.
+- `cargo build --offline -p nexa`: passed.
+- `git diff --check`: passed.
+- `git diff --name-only 2165576..HEAD` confirms that parser, sema, and HIR
+  lowering are untouched; changes are limited to MIR, C codegen, the UI C/Rust
+  runtime, tests, documentation, and this report.
+- Completed unit commits:
+  - `c3a35c2` — Step 2 design report;
+  - `9d29a4d` — Step 3 MIR operation and lowering;
+  - `f699405` — Step 4 typed C adapter and Copy guard;
+  - `b246029` — Step 5 C ABI and Rust mirror;
+  - `d58aea4` — Step 6 tests;
+  - `d73dde8` — Step 7 documentation;
+  - final report commit: repository HEAD (created by the commit containing
+    this file).
+- Deliberate exclusions remain unchanged: no `update`, non-`Copy` payload
+  implementation, `get_clone`, OQ-UI-18, handler invocation/OQ-UI-16, or
+  dependency tracking. No general `nx_ui_thunk` dispatch was added.
+- The frozen sema does not enforce the Copy or result-escape bounds, so the
+  codegen guards are intentional. A result containing a view/reference is
+  conservatively rejected with E0920; this is narrower than trying to infer a
+  more general escape analysis in the frozen frontend. Invalid C ABI inputs
+  return a nonzero status to direct C callers, while generated code converts
+  that status to the specified panic/abort behavior.
