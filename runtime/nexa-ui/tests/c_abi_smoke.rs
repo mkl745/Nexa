@@ -67,6 +67,21 @@ fn c_abi_builtins_build_and_dump_tree() {
         "stdout={stdout}"
     );
 
+    // A same-slot write from a with adapter is a forbidden reentrant
+    // mutation.  Run it in a separate process because the contract is an
+    // abort, not a recoverable Rust/C error.
+    let reentrant = Command::new(&bin)
+        .arg("--reentrant-write")
+        .output()
+        .expect("failed to run reentrant-write smoke binary");
+    assert!(!reentrant.status.success(), "same-slot write unexpectedly succeeded");
+    assert!(
+        String::from_utf8_lossy(&reentrant.stderr)
+            .contains("reentrant ui state write during with"),
+        "unexpected reentrancy diagnostic: {}",
+        String::from_utf8_lossy(&reentrant.stderr)
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

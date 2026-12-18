@@ -78,6 +78,12 @@ typedef struct {
     size_t env_size;
 } nx_ui_thunk;
 
+/* Synchronous, non-escaping adapter for `State::with`.  `env` is the generated
+ * closure environment (or NULL), `slot` points at the borrowed payload, and
+ * `out` points at storage for the closure's R result.  The adapter is invoked
+ * inline by nx_ui_state_with and must not be retained by the runtime. */
+typedef void (*nx_ui_with_adapter)(void *env, void *slot, void *out);
+
 /* Lifecycle hook kinds (§2.8 / §9.3.1). */
 #define NX_UI_HOOK_MOUNT 0
 #define NX_UI_HOOK_UPDATE 1
@@ -110,6 +116,13 @@ bool nx_ui_state_is_fresh(uint64_t state);
  * dedicated replace entry point exists; see docs/ui/STATE_MODEL.md §3. */
 void nx_ui_state_read(uint64_t state, void *out, size_t size);
 void nx_ui_state_write(uint64_t state, const void *value, size_t size);
+/* Synchronous shared borrow for `State::with` (Copy payload, 9B.1b).
+ * Returns 0 on success and nonzero for an invalid handle/size or missing
+ * required adapter/output pointer.  A same-slot write from the adapter is a
+ * forbidden reentrant mutation and panics, as required by STATE_MODEL §3. */
+int64_t nx_ui_state_with(uint64_t state, size_t size,
+                         nx_ui_with_adapter adapter,
+                         void *env, void *out);
 
 /* -- handlers (§9.3.5 rule H: `ui::Handler::new`) ------------------------ */
 uint64_t nx_ui_handler_new(nx_ui_thunk thunk);

@@ -303,6 +303,17 @@ impl<T: Clone> State<T> {
     }
 }
 
+impl<T: Copy> State<T> {
+    /// `state.with(f)` (§3.1–3.2): lend a synchronous shared borrow and
+    /// return the closure's owned result.  The `RefCell` borrow remains active
+    /// for the call, so nested reads/with calls are allowed while a same-slot
+    /// `set` panics just as it does in the C runtime.
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let cell = self.cell.borrow();
+        f(&cell.value)
+    }
+}
+
 /// Event handler handle (§7.3 `Handler<E>`): an escaping closure stored by
 /// `ui::Handler::new` (rule H, §9.3.5).
 #[derive(Clone)]
@@ -599,6 +610,22 @@ mod tests {
         });
         assert_eq!(inits, 3);
         assert!(other.take_fresh());
+    }
+
+    #[test]
+    fn state_with_supports_shared_reentrancy_and_rejects_write() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root().child(0, Key::none());
+        let state = rt.state_slot(&ctx, 0, || 10i32);
+        assert_eq!(state.with(|v| *v + 1), 11);
+        assert_eq!(state.with(|v| state.get() + *v), 20);
+        assert_eq!(state.with(|v| state.with(|w| *w + *v)), 20);
+
+        let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.with(|_| state.set(20));
+        }));
+        assert!(write.is_err(), "same-slot write during with must panic");
+        assert_eq!(state.get(), 10, "the forbidden write did not occur");
     }
 
     #[test]

@@ -450,6 +450,172 @@ impl<'a> CEmitter<'a> {
         ))
     }
 
+    /// Whether `id` can contain a view/reference.  Frozen sema does not
+    /// enforce STATE_MODEL's `R does not borrow from T` rule for `with`, so
+    /// codegen uses this conservative check instead of emitting a result that
+    /// could point into the slot after the synchronous call returns.
+    fn type_contains_view(&self, id: MirTyId, seen: &mut BTreeSet<MirTyId>) -> bool {
+        if !seen.insert(id) {
+            return false;
+        }
+        let result = match self.types().get(id).clone() {
+            MirTy::Str
+            | MirTy::Ref(_)
+            | MirTy::MutRef(_)
+            | MirTy::Slice(_)
+            | MirTy::MutSlice(_)
+            | MirTy::UnsizedSlice(_)
+            | MirTy::LockGuard(_)
+            // A raw pointer has no provenance in MIR.  Refuse it here rather
+            // than risk returning a pointer into the borrowed slot.
+            | MirTy::RawPtr { .. } => true,
+            MirTy::Array(inner, _)
+            | MirTy::Vec(inner)
+            | MirTy::Box(inner)
+            | MirTy::Shared(inner)
+            | MirTy::Mutex(inner)
+            | MirTy::Future(inner) => self.type_contains_view(inner, seen),
+            MirTy::Tuple(items) => items
+                .iter()
+                .any(|&item| self.type_contains_view(item, seen)),
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                adt.fields
+                    .iter()
+                    .any(|field| self.type_contains_view(field.ty, seen))
+                    || adt.variants.iter().any(|variant| {
+                        variant
+                            .fields
+                            .iter()
+                            .any(|&field| self.type_contains_view(field, seen))
+                    })
+            }
+            MirTy::Closure(cid) => {
+                let cl = self.types().closure(cid).clone();
+                cl.env_fields
+                    .iter()
+                    .any(|field| self.type_contains_view(field.ty, seen))
+            }
+            _ => false,
+        };
+        seen.remove(&id);
+        result
+    }
+
+    /// Emit the typed, non-escaping adapter for one `State::with` closure.
+    /// The runtime receives only this small C callback ABI; it never sees or
+    /// stores the general escaping `nx_ui_thunk` representation.
+    fn ui_with_adapter(
+        &mut self,
+        slot_ty: MirTyId,
+        closure_ty: MirTyId,
+        dest_ty: MirTyId,
+        span: Span,
+    ) -> Option<String> {
+        let cid = match *self.types().get(closure_ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "State::with argument must be a closure value".to_string(),
+                );
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        if cl.ret_ty != dest_ty {
+            self.err(
+                E_CODEGEN,
+                span,
+                "State::with closure result type does not match its destination".to_string(),
+            );
+            return None;
+        }
+        let param_ty = match cl.param_tys.as_slice() {
+            [param] => *param,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "State::with closure must have exactly one parameter".to_string(),
+                );
+                return None;
+            }
+        };
+        let param_inner = match *self.types().get(param_ty) {
+            MirTy::Ref(inner) => inner,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "State::with closure parameter must be a shared borrow".to_string(),
+                );
+                return None;
+            }
+        };
+        if param_inner != slot_ty {
+            self.err(
+                E_CODEGEN,
+                span,
+                "State::with closure parameter and slot payload types differ".to_string(),
+            );
+            return None;
+        }
+        // This is deliberately the payload T, not dest_ty (R).
+        if !self.types().is_copy(slot_ty) {
+            let payload = self.types().format(slot_ty);
+            self.err(
+                E_CODEGEN,
+                span,
+                format!("State<T>::with requires a Copy payload; T = {payload} is not Copy"),
+            );
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        if self.type_contains_view(dest_ty, &mut seen) {
+            let result = self.types().format(dest_ty);
+            self.err(
+                E_CODEGEN,
+                span,
+                format!(
+                    "State<T>::with result must not borrow from the slot; R = {result} contains a view"
+                ),
+            );
+            return None;
+        }
+
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let adapter_name = format!(
+            "_ui_with_adapter_{}_{}_{}",
+            cid.0, slot_ty.0, dest_ty.0
+        );
+        if self.emitted_helpers.insert(adapter_name.clone()) {
+            let tc = self.c_ty(slot_ty);
+            let rc = self.c_ty(dest_ty);
+            let call = if cl.env_fields.is_empty() {
+                format!("{fname}((const {tc} *)slot)")
+            } else {
+                format!(
+                    "{fname}((nx_cl_{} *)env, (const {tc} *)slot)",
+                    cid.0
+                )
+            };
+            let mut body = String::new();
+            let _ = writeln!(
+                body,
+                "static void {adapter_name}(void *env, void *slot, void *out) {{"
+            );
+            let _ = writeln!(body, "    (void)env;");
+            let _ = writeln!(body, "    *({rc} *)out = {call};");
+            let _ = writeln!(body, "}}");
+            self.helpers.push_str(&body);
+        }
+        Some(adapter_name)
+    }
+
     fn span_loc(&self, span: Span) -> (String, u32) {
         if let Some(file) = self.sources.get(span.file) {
             let lc = file.line_column(span.start.0);
@@ -1774,6 +1940,56 @@ impl<'a> CEmitter<'a> {
                     "      nx_ui_state_write({st}, &({v}), sizeof({vc}));"
                 );
                 let _ = writeln!(self.out, "      {dst} = _sr{h}; }}");
+            }
+            RuntimeOp::UiStateWith {
+                slot,
+                closure,
+                dest_type,
+            } => {
+                let slot = *slot;
+                let closure = *closure;
+                let dest_type = *dest_type;
+                if dest_ty != dest_type {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "State::with MIR destination and result types differ".to_string(),
+                    );
+                    return;
+                }
+                let Some(adapter) =
+                    self.ui_with_adapter(slot, closure, dest_type, span)
+                else {
+                    return;
+                };
+                let st = &args[0].0;
+                let clo = &args[1].0;
+                let env = match *self.types().get(closure) {
+                    MirTy::Closure(cid) if self.types().closure(cid).env_fields.is_empty() => {
+                        "NULL".to_string()
+                    }
+                    _ => format!("(void *)&({clo})"),
+                };
+                let tc = self.c_ty(slot);
+                let rc = self.c_ty(dest_type);
+                let h = self.next_tmp();
+                let (file, line) = self.span_loc(span);
+                // The adapter is invoked synchronously by nx_ui_state_with.
+                // It is never stored, so no escaping closure/OQ-UI-16 path is
+                // introduced.  A validation error is a programmer-contract
+                // violation and follows the existing panic/abort policy.
+                let _ = writeln!(self.out, "    {{ {rc} _wo{h} = ({rc}){{0}};");
+                let _ = writeln!(
+                    self.out,
+                    "      int64_t _ws{h} = nx_ui_state_with({st}, sizeof({tc}), {adapter}, {env}, &_wo{h});"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "      if (_ws{h} != 0) nx_panic_cstr(\"ui state with failed\", \"{}\", {}u);",
+                    escape_c_path(&file),
+                    line
+                );
+                let _ = writeln!(self.out, "      {dst} = _wo{h}; }}");
             }
             RuntimeOp::UiHandlerNew => {
                 let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {

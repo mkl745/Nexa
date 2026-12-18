@@ -19,7 +19,46 @@ static nx_str lit(const char *v) {
     return r;
 }
 
-int main(void) {
+static void with_add_one(void *env, void *slot, void *out) {
+    (void)env;
+    *(int32_t *)out = *(const int32_t *)slot + 1;
+}
+
+static void with_nested_read(void *env, void *slot, void *out) {
+    uint64_t state = *(const uint64_t *)env;
+    int32_t nested = 0;
+    nx_ui_state_read(state, &nested, sizeof nested);
+    *(int32_t *)out = *(const int32_t *)slot + nested;
+}
+
+static void with_forbidden_write(void *env, void *slot, void *out) {
+    uint64_t state = *(const uint64_t *)env;
+    int32_t value = *(const int32_t *)slot;
+    (void)out;
+    nx_ui_state_write(state, &value, sizeof value);
+}
+
+static void with_write_other_slot(void *env, void *slot, void *out) {
+    uint64_t other = *(const uint64_t *)env;
+    int32_t value = *(const int32_t *)slot + 1;
+    (void)out;
+    nx_ui_state_write(other, &value, sizeof value);
+}
+
+static int reentrant_write_probe(void) {
+    uint64_t root = nx_ui_context_root();
+    uint64_t state = nx_ui_state_slot(root, 90, sizeof(int32_t));
+    int32_t initial = 7;
+    int32_t out = 0;
+    nx_ui_state_write(state, &initial, sizeof initial);
+    (void)nx_ui_state_with(state, sizeof out, with_forbidden_write, &state, &out);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--reentrant-write") == 0) {
+        return reentrant_write_probe();
+    }
     /* -- context frames ------------------------------------------------- */
     uint64_t root = nx_ui_context_root();
     assert(root != 0);
@@ -47,6 +86,29 @@ int main(void) {
     int32_t out = 0;
     nx_ui_state_read(st, &out, sizeof out);
     assert(out == 42);
+
+    /* -- synchronous typed with adapter (9B.1b) ------------------------- */
+    int32_t with_out = 0;
+    assert(nx_ui_state_with(st, sizeof with_out, with_add_one, NULL, &with_out) == 0);
+    assert(with_out == 43);
+    nx_ui_state_read(st, &out, sizeof out);
+    assert(out == 42); /* with does not mutate or replace the slot */
+    uint64_t with_state = st;
+    with_out = 0;
+    assert(nx_ui_state_with(st, sizeof with_out, with_nested_read, &with_state, &with_out) == 0);
+    assert(with_out == 84); /* nested get on the same slot is a shared read */
+    assert(nx_ui_state_with(st, sizeof with_out + 1, with_add_one, NULL, &with_out) != 0);
+    assert(nx_ui_state_with(0, sizeof with_out, with_add_one, NULL, &with_out) != 0);
+    assert(nx_ui_state_with(st, sizeof with_out, NULL, NULL, &with_out) != 0);
+    assert(nx_ui_state_with(st, sizeof with_out, with_add_one, NULL, NULL) != 0);
+
+    uint64_t other = nx_ui_state_slot(root, 91, sizeof(int32_t));
+    int32_t other_initial = 0;
+    nx_ui_state_write(other, &other_initial, sizeof other_initial);
+    assert(nx_ui_state_with(st, sizeof with_out, with_write_other_slot, &other, &with_out) == 0);
+    nx_ui_state_read(other, &out, sizeof out);
+    assert(out == 43); /* writes to a different slot remain permitted */
+
     /* Same (ctx, ordinal): existing slot, initializer must not re-run. */
     uint64_t st_again = nx_ui_state_slot(root, 0, sizeof(int32_t));
     assert(st_again == st);

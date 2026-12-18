@@ -868,6 +868,15 @@ pub enum RuntimeOp {
     /// §3.1–3.2). Copy-only in 9B.1a: the destination and the stored value
     /// are independent value copies, so no drop/clone glue is emitted.
     UiStateReplace,
+    /// `state.with(f)` → a synchronous typed closure adapter;
+    /// args = `[state, closure]`, dest = `R` (docs/ui/STATE_MODEL.md §3).
+    /// `slot` is the payload `T`, `closure` is the closure value type, and
+    /// `dest_type` is the closure result `R` (not the payload type).
+    UiStateWith {
+        slot: MirTyId,
+        closure: MirTyId,
+        dest_type: MirTyId,
+    },
     /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,
