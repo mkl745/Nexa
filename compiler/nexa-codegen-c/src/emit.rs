@@ -505,20 +505,22 @@ impl<'a> CEmitter<'a> {
     /// Emit the typed, non-escaping adapter for one `State::with` closure.
     /// The runtime receives only this small C callback ABI; it never sees or
     /// stores the general escaping `nx_ui_thunk` representation.
-    fn ui_with_adapter(
+    fn ui_state_adapter(
         &mut self,
         slot_ty: MirTyId,
         closure_ty: MirTyId,
         dest_ty: MirTyId,
+        update: bool,
         span: Span,
     ) -> Option<String> {
+        let method = if update { "update" } else { "with" };
         let cid = match *self.types().get(closure_ty) {
             MirTy::Closure(cid) => cid,
             _ => {
                 self.err(
                     E_CODEGEN,
                     span,
-                    "State::with argument must be a closure value".to_string(),
+                    format!("State::{method} argument must be a closure value"),
                 );
                 return None;
             }
@@ -528,7 +530,7 @@ impl<'a> CEmitter<'a> {
             self.err(
                 E_CODEGEN,
                 span,
-                "State::with closure result type does not match its destination".to_string(),
+                format!("State::{method} closure result type does not match its destination"),
             );
             return None;
         }
@@ -538,18 +540,19 @@ impl<'a> CEmitter<'a> {
                 self.err(
                     E_CODEGEN,
                     span,
-                    "State::with closure must have exactly one parameter".to_string(),
+                    format!("State::{method} closure must have exactly one parameter"),
                 );
                 return None;
             }
         };
         let param_inner = match *self.types().get(param_ty) {
-            MirTy::Ref(inner) => inner,
+            MirTy::Ref(inner) if !update => inner,
+            MirTy::MutRef(inner) if update => inner,
             _ => {
                 self.err(
                     E_CODEGEN,
                     span,
-                    "State::with closure parameter must be a shared borrow".to_string(),
+                    format!("State::{method} closure parameter has incorrect borrow mode"),
                 );
                 return None;
             }
@@ -558,7 +561,7 @@ impl<'a> CEmitter<'a> {
             self.err(
                 E_CODEGEN,
                 span,
-                "State::with closure parameter and slot payload types differ".to_string(),
+                format!("State::{method} closure parameter and slot payload types differ"),
             );
             return None;
         }
@@ -568,7 +571,7 @@ impl<'a> CEmitter<'a> {
             self.err(
                 E_CODEGEN,
                 span,
-                format!("State<T>::with requires a Copy payload; T = {payload} is not Copy"),
+                format!("State<T>::{method} requires a Copy payload; T = {payload} is not Copy"),
             );
             return None;
         }
@@ -579,7 +582,7 @@ impl<'a> CEmitter<'a> {
                 E_CODEGEN,
                 span,
                 format!(
-                    "State<T>::with result must not borrow from the slot; R = {result} contains a view"
+                    "State<T>::{method} result must not borrow from the slot; R = {result} contains a view"
                 ),
             );
             return None;
@@ -589,27 +592,33 @@ impl<'a> CEmitter<'a> {
             .mangled_name
             .clone();
         let adapter_name = format!(
-            "_ui_with_adapter_{}_{}_{}",
+            "_ui_{method}_adapter_{}_{}_{}",
             cid.0, slot_ty.0, dest_ty.0
         );
         if self.emitted_helpers.insert(adapter_name.clone()) {
             let tc = self.c_ty(slot_ty);
             let rc = self.c_ty(dest_ty);
+            let qualifier = if update { "" } else { "const " };
+            let output = if update { "" } else { ", void *out" };
             let call = if cl.env_fields.is_empty() {
-                format!("{fname}((const {tc} *)slot)")
+                format!("{fname}(({qualifier}{tc} *)slot)")
             } else {
                 format!(
-                    "{fname}((nx_cl_{} *)env, (const {tc} *)slot)",
+                    "{fname}((nx_cl_{} *)env, ({qualifier}{tc} *)slot)",
                     cid.0
                 )
             };
             let mut body = String::new();
             let _ = writeln!(
                 body,
-                "static void {adapter_name}(void *env, void *slot, void *out) {{"
+                "static void {adapter_name}(void *env, void *slot{output}) {{"
             );
             let _ = writeln!(body, "    (void)env;");
-            let _ = writeln!(body, "    *({rc} *)out = {call};");
+            if update {
+                let _ = writeln!(body, "    (void){call};");
+            } else {
+                let _ = writeln!(body, "    *({rc} *)out = {call};");
+            }
             let _ = writeln!(body, "}}");
             self.helpers.push_str(&body);
         }
@@ -1941,14 +1950,19 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "      {dst} = _sr{h}; }}");
             }
-            RuntimeOp::UiStateWith {
-                slot,
-                closure,
-                dest_type,
-            } => {
+            RuntimeOp::UiStateUpdate { slot, closure }
+            | RuntimeOp::UiStateWith { slot, closure, .. } => {
                 let slot = *slot;
                 let closure = *closure;
-                let dest_type = *dest_type;
+                let update = matches!(op, RuntimeOp::UiStateUpdate { .. });
+                let dest_type = match op {
+                    RuntimeOp::UiStateWith { dest_type, .. } => *dest_type,
+                    _ => dest_ty,
+                };
+                if update && !matches!(self.types().get(dest_ty), MirTy::Unit) {
+                    self.err(E_CODEGEN, span, "State::update must return unit");
+                    return;
+                }
                 if dest_ty != dest_type {
                     self.err(
                         E_CODEGEN,
@@ -1958,7 +1972,7 @@ impl<'a> CEmitter<'a> {
                     return;
                 }
                 let Some(adapter) =
-                    self.ui_with_adapter(slot, closure, dest_type, span)
+                    self.ui_state_adapter(slot, closure, dest_type, update, span)
                 else {
                     return;
                 };
@@ -1974,6 +1988,14 @@ impl<'a> CEmitter<'a> {
                 let rc = self.c_ty(dest_type);
                 let h = self.next_tmp();
                 let (file, line) = self.span_loc(span);
+                // Both adapters run inline; captured stack storage cannot escape.
+                if update {
+                    let _ = writeln!(self.out,
+                        "    if (nx_ui_state_update({st}, sizeof({tc}), {adapter}, {env}) != 0) nx_panic_cstr(\"ui state update failed\", \"{}\", {line}u);",
+                        escape_c_path(&file));
+                    let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+                    return;
+                }
                 // The adapter is invoked synchronously by nx_ui_state_with.
                 // It is never stored, so no escaping closure/OQ-UI-16 path is
                 // introduced.  A validation error is a programmer-contract

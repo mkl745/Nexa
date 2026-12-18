@@ -67,6 +67,8 @@ State<T>::update(borrow self, f: |mut T| -> ()) -> ()
 
 These match `UI_LANGUAGE.md` §6.2. `with` and `update` take compiler-known synchronous, non-escaping callables as described in §9.5; they do not establish general user-function `Fn` parameters. No `set_if_changed`, `take`, `modify_async`, or fallible variant is specified. Such additions require a future additive language/library decision.
 
+While a `with` closure is active, nested `get` and `with` on the same slot are permitted; `set`, `replace`, and `update` on that slot MUST panic at runtime.
+
 ### 3.2 Effects, result and invalidation
 
 - `get`/`get_clone` read the current value and add the slot to the active render's read set when called during render. Reads do not dirty anything.
@@ -74,6 +76,7 @@ These match `UI_LANGUAGE.md` §6.2. `with` and `update` take compiler-known sync
 - `set(v)` moves the owned `v` into the slot, drops the previous value, returns `()`, and marks the slot's owning instance dirty even if the values compare equal. It requires neither `Clone` nor `Copy` nor `Eq`.
 - `replace(v)` swaps in `v`, returns the old owned `T`, and marks the owner dirty, even if equal. It requires neither `Clone` nor `Copy` nor `Eq`.
 - `update(f)` gives `f` exclusive mutable access to the current value synchronously, returns `()`, and marks the owner dirty once after normal completion. `f` may mutate in place; there is no implicit clone/copy of `T`. A panic follows ADR-0005 (abort); no rollback guarantee is made. It MUST NOT reenter `set`/`update`/`replace` for that same slot while its mutable access is active; current §6.2 specifies a runtime panic for such reentrancy. Updates to other slots are allowed.
+  While an `update` closure holds exclusive mutable access, any `get`, `get_clone`, `with`, `set`, `replace`, or `update` operation targeting the same slot MUST panic at runtime. Operations targeting other slots remain permitted.
 - A write becomes visible to a subsequent `get`/`with` immediately, before the next render; only tree work is deferred. Several writes do not create several renders in one frame.
 
 There is no ordinary recoverable error return from these methods. Invalid/stale handles, type/size mismatches, forbidden reentrancy, or write-during-render are programmer/runtime contract violations and panic/abort under ADR-0005 unless a later diagnostic contract narrows the case. Allocation failure follows Core/runtime policy; no UI-specific recovery is promised.
@@ -99,7 +102,7 @@ There is deliberately **no equality short-cut**: no `T: Eq`/`PartialEq` requirem
 
 The current C implementation's `nx_ui_state_read/write` are size-checked `memcpy` calls (`runtime/nexa-ui/nxr_ui.c` ~193–250). That representation cannot implement non-`Copy` ownership, deep cloning, drops, or mutation closures soundly. Part 6 report §14 confirms non-`Copy` payload aliases are unsound and `with/update/get_clone/replace` were not implemented in generated C. This specification requires 9B to replace or constrain that behavior before exposing those operations; it does not claim the current path meets this contract.
 
-**Implementation status (9B.1a/9B.1b).** `State::replace` is implemented for `Copy` payloads only: generated C performs a size-checked read into a distinct temporary followed by a write, so the returned value is an independent copy and the stored value is the new one. `State::with` is also implemented for `Copy` payloads only: codegen emits a per-closure typed synchronous adapter, and the C runtime invokes it inline with a shared-borrow depth guard. Nested `get`/`with` reads are allowed; `set`/`replace` on the same slot while the adapter is active panic, while other slots remain writable. The result must not contain a view/borrow; non-`Copy` payloads are rejected with E0920 rather than given bytewise ownership semantics. `set` for non-`Copy` `T` (drop of the previous value), `replace` for non-`Copy` `T`, `get_clone`, and `update` remain unimplemented and are scoped to 9B.1c or later work.
+**Implementation status (through 9B.1c).** `update` uses an inline mutable adapter and per-slot exclusive guard for `Copy` payloads. `State::replace` is implemented for `Copy` payloads only: generated C performs a size-checked read into a distinct temporary followed by a write, so the returned value is an independent copy and the stored value is the new one. `State::with` is also implemented for `Copy` payloads only: codegen emits a per-closure typed synchronous adapter, and the C runtime invokes it inline with a shared-borrow depth guard. Nested `get`/`with` reads are allowed; `set`/`replace`/`update` on the same slot while the adapter is active panic, while other slots remain writable. The result must not contain a view/borrow; non-`Copy` payloads are rejected with E0920 rather than given bytewise ownership semantics. `set` for non-`Copy` `T` (drop of the previous value), `replace` for non-`Copy` `T`, `get_clone`, and non-`Copy` `update` remain unimplemented (9B.1d).
 
 **Valid:**
 ```nx

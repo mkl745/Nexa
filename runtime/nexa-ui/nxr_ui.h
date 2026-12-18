@@ -83,6 +83,7 @@ typedef struct {
  * `out` points at storage for the closure's R result.  The adapter is invoked
  * inline by nx_ui_state_with and must not be retained by the runtime. */
 typedef void (*nx_ui_with_adapter)(void *env, void *slot, void *out);
+typedef void (*nx_ui_update_adapter)(void *env, void *slot);
 
 /* Lifecycle hook kinds (§2.8 / §9.3.1). */
 #define NX_UI_HOOK_MOUNT 0
@@ -120,6 +121,7 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size);
  * Returns 0 on success and nonzero for an invalid handle/size or missing
  * required adapter/output pointer.  A same-slot write from the adapter is a
  * forbidden reentrant mutation and panics, as required by STATE_MODEL §3. */
+int64_t nx_ui_state_update(uint64_t state, size_t size, nx_ui_update_adapter adapter, void *env);
 int64_t nx_ui_state_with(uint64_t state, size_t size,
                          nx_ui_with_adapter adapter,
                          void *env, void *out);

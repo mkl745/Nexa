@@ -45,6 +45,16 @@ static void with_write_other_slot(void *env, void *slot, void *out) {
     nx_ui_state_write(other, &value, sizeof value);
 }
 
+static void increment(void *env, void *slot) {
+    (void)env;
+    ++*(int32_t *)slot;
+}
+
+static void nested_update(void *env, void *slot) {
+    (void)slot;
+    (void)nx_ui_state_update(*(uint64_t *)env, sizeof(int32_t), increment, NULL);
+}
+
 static int reentrant_write_probe(void) {
     uint64_t root = nx_ui_context_root();
     uint64_t state = nx_ui_state_slot(root, 90, sizeof(int32_t));
@@ -56,6 +66,10 @@ static int reentrant_write_probe(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--nested-update") == 0) {
+        uint64_t state = nx_ui_state_slot(nx_ui_context_root(), 90, sizeof(int32_t));
+        return (int)nx_ui_state_update(state, sizeof(int32_t), nested_update, &state);
+    }
     if (argc == 2 && strcmp(argv[1], "--reentrant-write") == 0) {
         return reentrant_write_probe();
     }
@@ -108,6 +122,12 @@ int main(int argc, char **argv) {
     assert(nx_ui_state_with(st, sizeof with_out, with_write_other_slot, &other, &with_out) == 0);
     nx_ui_state_read(other, &out, sizeof out);
     assert(out == 43); /* writes to a different slot remain permitted */
+    assert(nx_ui_state_update(other, sizeof out + 1, increment, NULL) != 0);
+    assert(nx_ui_state_update(other, sizeof out, NULL, NULL) != 0);
+    assert(nx_ui_state_update(0, sizeof out, increment, NULL) != 0);
+    assert(nx_ui_state_update(other, sizeof out, increment, NULL) == 0);
+    nx_ui_state_read(other, &out, sizeof out);
+    assert(out == 44);
 
     /* Same (ctx, ordinal): existing slot, initializer must not re-run. */
     uint64_t st_again = nx_ui_state_slot(root, 0, sizeof(int32_t));

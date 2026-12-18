@@ -1614,7 +1614,29 @@ fn state_with_owned_result_end_to_end() {
 
 #[test]
 fn state_with_same_slot_write_panics_end_to_end() {
-    let dir = tmp_dir("state_with_reentrant_write");
+    check_state_panic("state_with_reentrant_write", "n.with(|v| n.set(*v))",
+        "reentrant ui state write during with");
+}
+
+#[test]
+fn state_update_reentrancy_end_to_end() {
+    for (name, nested) in [
+        ("get", "n.get()"),
+        ("with", "n.with(|x| *x)"),
+        ("set", "n.set(2)"),
+        ("replace", "n.replace(2)"),
+        ("update", "n.update(|x| ())"),
+    ] {
+        check_state_panic(&format!("update_{name}"),
+            &format!("n.update(|v| {{ let ignored = {nested}; }})"),
+            "reentrant ui state access during update");
+    }
+    check_state_panic("with_update", "n.with(|v| n.update(|x| ()))",
+        "reentrant ui state write during with");
+}
+
+fn check_state_panic(name: &str, expr: &str, diagnostic: &str) {
+    let dir = tmp_dir(name);
     let nx = dir.join("main.nx");
     fs::write(
         &nx,
@@ -1623,10 +1645,10 @@ fn state_with_same_slot_write_panics_end_to_end() {
             "\n",
             "pub component WithReentrantWrite() {\n",
             "    state n: I32 = 1\n",
-            "    let result: () = n.with(|v| n.set(*v))\n",
+            "    let result: () = EXPR\n",
             "    view { Text(text: \"unreachable\") }\n",
             "}\n",
-        ),
+        ).replace("EXPR", expr),
     )
     .unwrap();
     let obj = dir.join("with-reentrant.o");
@@ -1685,7 +1707,7 @@ int main(void) {
     assert!(!run.status.success(), "same-slot write unexpectedly succeeded");
     assert!(
         String::from_utf8_lossy(&run.stderr)
-            .contains("reentrant ui state write during with"),
+            .contains(diagnostic),
         "unexpected reentrancy diagnostic: {}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -1694,7 +1716,17 @@ int main(void) {
 
 #[test]
 fn state_with_captures_borrow_property_end_to_end() {
-    let dir = tmp_dir("state_with_property");
+    check_property_capture("state_with_property", "let result: Bool = current.with(|v| !*v && *flag)");
+}
+
+#[test]
+fn state_update_borrow_property() {
+    check_property_capture("state_update_property",
+        "let done = current.update(|v| { *v = *flag; })\n    let result = current.get()");
+}
+
+fn check_property_capture(name: &str, body: &str) {
+    let dir = tmp_dir(name);
     let nx = dir.join("main.nx");
     fs::write(
         &nx,
@@ -1703,14 +1735,14 @@ fn state_with_captures_borrow_property_end_to_end() {
             "\n",
             "pub component WithProperty(borrow flag: Bool) {\n",
             "    state current: Bool = false\n",
-            "    let result: Bool = current.with(|v| !*v && *flag)\n",
+            "    BODY\n",
             "    view {\n",
             "        Column(gap: 4.0) {\n",
             "            if result { Text(text: \"with-property-ok\") }\n",
             "        }\n",
             "    }\n",
             "}\n",
-        ),
+        ).replace("BODY", body),
     )
     .unwrap();
     let obj = dir.join("with-property.o");
@@ -1780,4 +1812,33 @@ int main(void) {
         "unexpected property-capture tree:\n{stdout}"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_update_copy_end_to_end() {
+    run_state_copy_case("state_update_copy", "UpdateCopy", r#"use ui::State;
+pub component UpdateCopy() {
+    state n: I32 = 10
+    state flag: Bool = false
+    state ratio: F32 = 1.5
+    let delta: I32 = 5
+    let result: () = n.update(|v| { *v += 1; *v *= 2; })
+    let second = n.update(|v| { *v += delta; flag.update(|b| { *b = !*b; }); })
+    let third = ratio.update(|v| { *v *= 2.0; })
+    on mount { n.update(|v| { *v += 1; }); }
+    view {
+        Column(gap: 4.0) {
+            if n.get() == 27 && flag.get() && ratio.get() == 3.0 {
+                Text(text: "update-ok")
+            }
+        }
+    }
+}
+"#.into(), "update-ok");
+}
+
+#[test]
+fn state_update_non_copy_rejected() {
+    assert_state_non_copy_rejected("update_string", "BadUpdate", "String",
+        "String::from(\"a\")", "let result = value.update(|v| ())", "update", "String");
 }

@@ -304,6 +304,11 @@ impl<T: Clone> State<T> {
 }
 
 impl<T: Copy> State<T> {
+    /// Keep the exclusive borrow alive throughout the synchronous callback.
+    pub fn update(&self, mut f: impl FnMut(&mut T)) {
+        f(&mut self.cell.borrow_mut().value);
+    }
+
     /// `state.with(f)` (§3.1–3.2): lend a synchronous shared borrow and
     /// return the closure's owned result.  The `RefCell` borrow remains active
     /// for the call, so nested reads/with calls are allowed while a same-slot
@@ -610,6 +615,23 @@ mod tests {
         });
         assert_eq!(inits, 3);
         assert!(other.take_fresh());
+    }
+
+    #[test]
+    fn state_update_exclusive_access() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root();
+        let state = rt.state_slot(&ctx, 0, || 10i32);
+        let other = rt.state_slot(&ctx, 1, || 0i32);
+        state.update(|v| {
+            *v += 1;
+            other.set(*v);
+        });
+        assert_eq!(other.get(), 11);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.update(|_| { let _ = state.get(); });
+        })).is_err());
+        assert_eq!(state.get(), 11);
     }
 
     #[test]
