@@ -42,6 +42,7 @@ typedef struct {
     /* Number of active shared `with` borrows on this slot.  Reads and nested
      * `with` calls are allowed; writes while this is nonzero are rejected. */
     size_t with_depth;
+    bool updating;
 } nx_ui_state_rec;
 
 typedef struct {
@@ -216,6 +217,7 @@ uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size) {
     }
     rec->fresh = true;
     rec->with_depth = 0;
+    rec->updating = false;
     return (uint64_t)nxui_states.len;
 }
 
@@ -241,8 +243,15 @@ bool nx_ui_state_is_fresh(uint64_t state) {
     return was;
 }
 
+static void nxui_check_access(const nx_ui_state_rec *rec) {
+    if (rec->updating) {
+        nx_panic_cstr("reentrant ui state access during update", "<nxr-ui>", 0);
+    }
+}
+
 void nx_ui_state_read(uint64_t state, void *out, size_t size) {
     nx_ui_state_rec *rec = nxui_state(state);
+    nxui_check_access(rec);
     if (rec->size != size) {
         nx_panic_cstr("ui state read with mismatched size", "<nxr-ui>", 0);
     }
@@ -253,6 +262,7 @@ void nx_ui_state_read(uint64_t state, void *out, size_t size) {
 
 void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
     nx_ui_state_rec *rec = nxui_state(state);
+    nxui_check_access(rec);
     if (rec->size != size) {
         nx_panic_cstr("ui state write with mismatched size", "<nxr-ui>", 0);
     }
@@ -273,6 +283,7 @@ int64_t nx_ui_state_with(uint64_t state, size_t size,
     if (rec == NULL) {
         return 1;
     }
+    nxui_check_access(rec);
     if (rec->size != size) {
         return 2;
     }
@@ -416,4 +427,21 @@ static void nxui_dump_rec(uint64_t node, size_t depth) {
 void nx_ui_dump(uint64_t node) {
     nxui_dump_rec(node, 0);
     fflush(stdout);
+}
+
+int64_t nx_ui_state_update(uint64_t state, size_t size,
+                           nx_ui_update_adapter adapter, void *env) {
+    nx_ui_state_rec *rec = nxui_state_try(state);
+    if (!rec) return 1;
+    nxui_check_access(rec);
+    if (rec->with_depth) {
+        nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
+    }
+    if (rec->size != size) return 2;
+    if (!adapter) return 3;
+    rec->updating = true;
+    adapter(env, rec->bytes);
+    /* The callback can grow the record arena, but slot bytes stay stable. */
+    nxui_state(state)->updating = false;
+    return 0;
 }
