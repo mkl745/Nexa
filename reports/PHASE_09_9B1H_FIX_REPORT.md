@@ -2,11 +2,11 @@
 
 ## 1. Executive summary
 
-Part A adds a recursive C-codegen State payload gate and preserves builtin nominal identity and generic arguments in MIR. It closes the demonstrated `RefCell<I32>` hole and rejects existing sharing handles conservatively. Part B is pending in this commit. The original 9B.1h report is preserved unchanged as historical evidence; this separate report avoids rewriting its blocked-at-the-time findings.
+Part A adds a recursive C-codegen State payload gate and preserves builtin nominal identity and generic arguments in MIR. It closes the demonstrated `RefCell<I32>` hole and rejects existing sharing handles conservatively. Part B records the OQ-UI-18 rejection decision in STATE_MODEL and the known limitations. The original 9B.1h report is preserved unchanged as historical evidence; this separate report avoids rewriting its blocked-at-the-time findings.
 
 ## 2. Status
 
-**INCOMPLETE** in this first code-and-tests commit: the OQ-UI-18 documentation decision is still pending.
+**PASSED_WITH_DOCUMENTED_LIMITATIONS** — the identified source-available primitives and sharing handles are rejected, and OQ-UI-18 is resolved. Enforcement is a known-builtin/structural policy, not a universal proof about unknown opaque or foreign behavior; absent and unimportable primitives are not source-tested.
 
 ## 3. Toolchain and baseline
 
@@ -37,7 +37,9 @@ The specified wheels were downloaded/provisioned and extracted; `rustc 1.97.0 (2
 
 ## 6. Resolution
 
-Pending in this first commit.
+`STATE_MODEL.md` §2.2 now normatively prohibits interior-mutable State payloads and conservatively rejects `Shared`, `LocalShared`, and `Weak`. §19 resolves OQ-UI-18: unmediated interior mutation can bypass State writes, future dependency tracking, and scheduling; universally intercepting mutation would require a substantial design. `get_clone` is correctly described as a read, not a write. Revisit on tracked/change-detection support or a concrete demand such as `State<Mutex<T>>`. The current E0920 enforcement boundary, absent builtins, inaccessible LocalCell, and opaque/foreign limitations are explicit in the model and `KNOWN_LIMITATIONS.md`.
+
+Commits: `53e1fd0` added the predicate, MIR metadata, regressions and this report; `72702b3` added the retained State-handle backstop and its test; the final documentation commit updates STATE_MODEL, KNOWN_LIMITATIONS and this report (its own hash is available from `git log`). The requested separate code and test commits were combined so the first code commit itself includes tests and the required report section. The additional backstop closes the unused-handle-signature case. No other OQ was resolved.
 
 ## 7. Out of scope and handoff
 

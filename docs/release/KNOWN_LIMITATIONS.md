@@ -21,7 +21,7 @@ Current boundaries:
   String/Vec/structs remains E0801 and is a separate, out-of-scope MIR lowering
   issue.
 - **The payload boundary is not universal.** Non-Copy Option/Result/user enums
-  and Mutex remain E0920-gated. Box/Shared/LockGuard/closures and other types
+  and Mutex remain E0920-gated. Box/LockGuard/closures and other types
   without sound generated clone glue are rejected rather than called through a
   missing symbol. The Core enum and partial-move defects remain separate
   projects; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
@@ -52,9 +52,14 @@ Copy-only pending 9B.1g. `get_clone` has the separate boundary documented above.
 Current boundaries:
 
 - **Not a universal ownership proof.** Other ownership-bearing types, custom
-  Drop, Box/Shared, and interior mutability are not certified by the String/Vec/
-  struct tests. Mutex payloads are rejected by a separate recursive State-payload
-  E0920 check (the enum gate is unchanged); OQ-UI-18 remains open.
+  Drop and Box are not certified by the String/Vec/struct tests. OQ-UI-18 is
+  resolved: interior-mutable State payloads are prohibited. A separate recursive
+  E0920 State-payload check rejects known Mutex/RefCell/LocalCell builtins and,
+  conservatively, Shared/LocalShared/Weak handles and their structural
+  occurrences; the enum gate is unchanged. LocalCell is registered but not
+  source-importable today. Cell, RwLock, UnsafeCell and named atomic builtins
+  are not currently registered and must be classified if added. This is not a
+  proof against mutation hidden in arbitrary foreign or opaque APIs.
 - **Arena lifetime and teardown.** UI state storage remains process-lifetime
   byte storage without slot teardown. Displaced values are dropped by `set`, but
   the current slot value has no final teardown drop. Sanitizer tests disable
