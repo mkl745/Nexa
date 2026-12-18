@@ -36,12 +36,19 @@ payloads, opaque payloads, and unsupported non-Copy types fail closed.
   `unused_enum_is_not_retained_by_mir` records this boundary explicitly. No
   parser, sema, HIR-lowering, or MIR change was made to manufacture such a
   declaration record.
-- **Builtin and opaque ADTs:** the declaration gate applies to `AdtRole::User`
-  enums. Builtin `Option`/`Result`/`IoError`/`TryFromError` and opaque ADTs do
-  not have a user source declaration span in MIR and keep their existing
-  paths. In particular, this change does not alter the existing `State<T>`
-  Copy guards or their E0920 diagnostics; non-Copy builtin enum payloads are
-  not claimed to be fixed by this workaround.
+- **Builtin and opaque ADTs — confirmed gap for Option/Result:** the
+  declaration gate applies to `AdtRole::User` enums. Builtin
+  `Option`/`Result`/`IoError`/`TryFromError` and opaque ADTs do not have a user
+  source declaration span in MIR and keep their existing paths. The follow-up
+  ASan probe in `reports/PHASE_09_9B1D_OPTION_RESULT_PROBE.md` confirms that
+  `Option<String>` and `Result<String, I32>` double-free in borrowed
+  observation/consumption, owned return, and struct storage, and leak in owned
+  wildcard matches. This exclusion is therefore a **known soundness gap**, not
+  a safe exemption; other builtin/opaque cases remain unprobed. The existing
+  `State<T>` Copy guards and E0920 diagnostics are unchanged. Attempts to run
+  `State<Option<String>>::replace` and `State<Result<String, I32>>::replace`
+  stop at that guard before C emission, so no state-path ASan result is
+  claimed. Do not add these types to the passing 9B.1d runtime test list.
 - **Not a general enum-safety proof:** the check is a temporary rejection
   boundary for the retained user-enum cases above. It does not repair match
   binding, ownership transfer, drop lowering, or any frontend stage.
