@@ -354,6 +354,266 @@ impl<E> Handler<E> {
     }
 }
 
+/// Packed handler handle — the Rust mirror of the C `nx_ui_href`
+/// (ADR-0020, STATE_MODEL §14.1).
+///
+/// The packed `u64` is what generated code stores: the generation counter in
+/// the upper 32 bits, the 1-based slot index in the lower 32, and `0` is the
+/// null handle. Handles are opaque; decoding is only for tests and diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HandlerRef {
+    /// 1-based slot index (`0` = the null handle).
+    pub idx: u32,
+    /// Slot generation, advanced at every final release.
+    pub generation: u32,
+}
+
+impl HandlerRef {
+    /// Pack into the `uint64_t` generated code carries.
+    #[must_use]
+    pub fn pack(self) -> Handle {
+        (u64::from(self.generation) << 32) | u64::from(self.idx)
+    }
+
+    /// Decode a packed handle.
+    #[must_use]
+    pub fn unpack(handle: Handle) -> Self {
+        Self {
+            idx: (handle & 0xFFFF_FFFF) as u32,
+            generation: (handle >> 32) as u32,
+        }
+    }
+}
+
+/// Erased call adapter stored per slot — the Rust mirror of the C
+/// `nx_ui_erased_call` (the closure-specific typed signature erased to a
+/// uniform `&[u8]` event ABI).
+type ErasedCall = Rc<dyn Fn(&[u8])>;
+
+/// One slot of [`HandlerTable`] — the Rust mirror of the C `nx_ui_hslot`.
+struct HandlerSlot {
+    /// The closure owns its captured environment, exactly as the C entry owns
+    /// its heap copy of the environment bytes.
+    call: Option<ErasedCall>,
+    /// Advances at every final release; never wraps (a slot at `u32::MAX` is
+    /// retired instead of reused).
+    generation: u32,
+    /// Non-atomic reference count: the whole table is UI-executor-confined.
+    refs: usize,
+    /// A live slot holds at least one owner; a dead slot is reusable.
+    live: bool,
+}
+
+#[derive(Default)]
+struct HandlerTableInner {
+    slots: Vec<HandlerSlot>,
+    /// Dead slot indices (0-based), reused LIFO by the next creation.
+    free: Vec<usize>,
+}
+
+/// Host mirror of the C erased-handler table (ADR-0020 Option C,
+/// STATE_MODEL §14.1).
+///
+/// This is the Rust-side equivalent of the `nx_ui_handler_*` C entry points,
+/// for host tests and tooling; it is **not** the C representation and must not
+/// be cited as C ABI evidence (ADR-0020, "Host mirror"). The semantics are the
+/// ones the C ABI is required to implement:
+///
+/// * [`new_erased`](Self::new_erased) creates a live slot owning the closure
+///   (the environment) with one reference and returns a packed `(idx, gen)`
+///   handle.
+/// * [`retain`](Self::retain) is `Handler::clone`: one more reference, no
+///   allocation, same handle.
+/// * [`call`](Self::call) checks the generation, takes a temporary retain
+///   across the invocation, then releases it — which is what makes a reentrant
+///   [`replace`](Self::replace)/[`release`](Self::release) from inside the
+///   adapter safe.
+/// * [`replace`](Self::replace) transfers the already-owned reference for the
+///   new handle into the committed slot and releases exactly the old committed
+///   reference; outstanding clones of the old handle stay valid. Replacing a
+///   handle with itself is a no-op.
+/// * [`release`](Self::release) (the mirror of `nx_ui_handler_drop`) drops one
+///   reference; the final release drops the closure — and with it the captured
+///   environment — exactly once and advances the slot generation.
+///
+/// A stale handle (null, out of range, dead, or carrying an outdated
+/// generation) panics instead of touching freed state, mirroring the C
+/// panic + abort.
+#[derive(Default)]
+pub struct HandlerTable {
+    inner: RefCell<HandlerTableInner>,
+}
+
+impl std::fmt::Debug for HandlerTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inner = self.inner.borrow();
+        f.debug_struct("HandlerTable")
+            .field("slots", &inner.slots.len())
+            .field("live", &inner.slots.iter().filter(|s| s.live).count())
+            .field("free", &inner.free.len())
+            .finish()
+    }
+}
+
+impl HandlerTable {
+    /// Creates an empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `nx_ui_handler_new_erased`: create a live handler with one reference.
+    /// The closure owns its captures (the environment), so non-`Copy` captures
+    /// work and are dropped exactly once at final release.
+    pub fn new_erased<F: Fn(&[u8]) + 'static>(&self, call: F) -> Handle {
+        let mut inner = self.inner.borrow_mut();
+        let (idx, generation) = match inner.free.pop() {
+            Some(idx) => (idx, inner.slots[idx].generation),
+            None => {
+                inner.slots.push(HandlerSlot {
+                    call: None,
+                    generation: 1,
+                    refs: 0,
+                    live: false,
+                });
+                (inner.slots.len() - 1, 1)
+            }
+        };
+        let slot = &mut inner.slots[idx];
+        slot.call = Some(Rc::new(call));
+        slot.refs = 1;
+        slot.live = true;
+        HandlerRef {
+            idx: idx as u32 + 1,
+            generation,
+        }
+        .pack()
+    }
+
+    /// `nx_ui_handler_retain` (`Handler::clone`): one more reference, no
+    /// allocation, same handle.
+    pub fn retain(&self, handle: Handle) -> Handle {
+        let mut inner = self.inner.borrow_mut();
+        let idx = resolve(&inner, handle, "retain");
+        inner.slots[idx].refs += 1;
+        handle
+    }
+
+    /// `nx_ui_handler_call`: invoke the adapter with the runtime-owned
+    /// environment and the event bytes, holding a temporary reference across
+    /// the call. Panics on a stale handle without invoking the adapter.
+    pub fn call(&self, handle: Handle, event: &[u8]) {
+        let call = {
+            let mut inner = self.inner.borrow_mut();
+            let idx = resolve(&inner, handle, "call");
+            let call = Rc::clone(
+                inner.slots[idx]
+                    .call
+                    .as_ref()
+                    .expect("a live handler slot has an adapter"),
+            );
+            // Temporary retain: a reentrant replace/release inside the
+            // adapter cannot reclaim the environment under this call.
+            inner.slots[idx].refs += 1;
+            call
+        };
+        call(event);
+        // Reacquire by index; the temporary reference guarantees the slot was
+        // not reclaimed, so this releases the temporary reference only.
+        self.release_at(HandlerRef::unpack(handle).idx as usize - 1);
+    }
+
+    /// `nx_ui_handler_replace`: adopt `new_handle`'s already-owned reference as
+    /// the committed one and release exactly the old committed reference.
+    pub fn replace(&self, old_handle: Handle, new_handle: Handle) {
+        if old_handle == new_handle {
+            // Replacing a committed handler with itself transfers nothing and
+            // releases nothing; releasing would drop the reference the
+            // committed slot still holds.
+            return;
+        }
+        let mut inner = self.inner.borrow_mut();
+        // Validate both sides before mutating anything.
+        let _ = resolve(&inner, new_handle, "replace (new)");
+        let idx = resolve(&inner, old_handle, "replace (old)");
+        release_slot(&mut inner, idx);
+    }
+
+    /// `nx_ui_handler_drop`: release one reference; the final release drops the
+    /// captured environment and advances the generation.
+    pub fn release(&self, handle: Handle) {
+        let idx = resolve(&self.inner.borrow(), handle, "drop");
+        self.release_at(idx);
+    }
+
+    fn release_at(&self, idx: usize) {
+        release_slot(&mut self.inner.borrow_mut(), idx);
+    }
+
+    /// Current reference count of a live handle (`None` when stale).
+    #[must_use]
+    pub fn refs(&self, handle: Handle) -> Option<usize> {
+        let inner = self.inner.borrow();
+        try_resolve(&inner, handle).map(|idx| inner.slots[idx].refs)
+    }
+
+    /// Whether a handle still resolves to a live slot.
+    #[must_use]
+    pub fn is_live(&self, handle: Handle) -> bool {
+        try_resolve(&self.inner.borrow(), handle).is_some()
+    }
+
+    /// Number of slots ever allocated (live plus reclaimed).
+    #[must_use]
+    pub fn slot_count(&self) -> usize {
+        self.inner.borrow().slots.len()
+    }
+
+    /// Number of currently live handlers.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        self.inner.borrow().slots.iter().filter(|s| s.live).count()
+    }
+}
+
+fn try_resolve(inner: &HandlerTableInner, handle: Handle) -> Option<usize> {
+    let href = HandlerRef::unpack(handle);
+    if href.idx == 0 {
+        return None;
+    }
+    let idx = href.idx as usize - 1;
+    let slot = inner.slots.get(idx)?;
+    (slot.live && slot.generation == href.generation).then_some(idx)
+}
+
+fn resolve(inner: &HandlerTableInner, handle: Handle, op: &str) -> usize {
+    try_resolve(inner, handle)
+        .unwrap_or_else(|| panic!("handler {op} after replace/drop (stale handle)"))
+}
+
+fn release_slot(inner: &mut HandlerTableInner, idx: usize) {
+    let slot = &mut inner.slots[idx];
+    assert!(slot.refs > 0, "ui handler reference count underflow");
+    slot.refs -= 1;
+    if slot.refs > 0 {
+        return;
+    }
+    // Final release: drop the closure (and with it the captured environment)
+    // exactly once, mark the slot dead, and advance the generation before the
+    // slot can be reused.
+    let call = slot.call.take();
+    slot.refs = 0;
+    slot.live = false;
+    let reusable = slot.generation < u32::MAX;
+    if reusable {
+        slot.generation += 1;
+    }
+    drop(call);
+    if reusable {
+        inner.free.push(idx);
+    }
+}
+
 /// One stored lifecycle-hook closure, keyed by instance path + kind.
 struct HookEntry {
     ctx: Vec<(u64, Key)>,
@@ -661,6 +921,338 @@ mod tests {
         assert_eq!(*got.borrow(), Some(5));
         let second = rt.handler_new(|_: i32| {});
         assert_eq!(second.id(), 2);
+    }
+
+    // -- erased handler table (ADR-0020 Option C / STATE_MODEL §14.1) -----
+
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        match payload.downcast::<String>() {
+            Ok(msg) => *msg,
+            Err(payload) => match payload.downcast::<&'static str>() {
+                Ok(msg) => (*msg).to_string(),
+                Err(_) => "<non-string panic>".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn handler_ref_packs_idx_and_generation_like_the_c_handle() {
+        assert_eq!(
+            HandlerRef {
+                idx: 0,
+                generation: 0
+            }
+            .pack(),
+            0
+        );
+        assert_eq!(
+            HandlerRef {
+                idx: 2,
+                generation: 1
+            }
+            .pack(),
+            (1u64 << 32) | 2
+        );
+        for (idx, generation) in [(1u32, 1u32), (7, 3), (1234, 65535)] {
+            let href = HandlerRef { idx, generation };
+            assert_eq!(HandlerRef::unpack(href.pack()), href);
+        }
+        // The null handle never resolves.
+        let table = HandlerTable::new();
+        assert!(!table.is_live(0));
+        assert!(table.refs(0).is_none());
+    }
+
+    #[test]
+    fn handler_table_lifecycle_refcounts() {
+        let table = HandlerTable::new();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&calls);
+        let handle = table.new_erased(move |event: &[u8]| {
+            sink.borrow_mut().push(event.to_vec());
+        });
+        assert_eq!(table.refs(handle), Some(1));
+        assert_eq!(table.live_count(), 1);
+
+        // retain == Handler::clone: refs 2, same handle, no new slot.
+        let clone = table.retain(handle);
+        assert_eq!(clone, handle);
+        assert_eq!(table.refs(handle), Some(2));
+        assert_eq!(table.slot_count(), 1);
+
+        table.call(handle, &[1, 2, 3, 4]);
+        assert_eq!(calls.borrow().as_slice(), &[vec![1u8, 2, 3, 4]]);
+        // The temporary retain taken for dispatch is balanced again.
+        assert_eq!(table.refs(handle), Some(2));
+
+        // First release: still alive, the clone still works.
+        table.release(handle);
+        assert_eq!(table.refs(clone), Some(1));
+        assert!(table.is_live(clone));
+        table.call(clone, &[9]);
+        assert_eq!(calls.borrow().len(), 2);
+
+        // Second release: final, the slot is reclaimed.
+        table.release(clone);
+        assert!(!table.is_live(clone));
+        assert_eq!(table.live_count(), 0);
+        assert_eq!(table.slot_count(), 1, "the dead slot is kept for reuse");
+    }
+
+    #[test]
+    fn handler_table_drops_the_environment_exactly_once() {
+        // A non-Copy capture owned by the closure is dropped once at final
+        // release; a clone keeps it alive past the first release
+        // (requirement 3: previous handlers survive until replacement).
+        struct Tracked(Rc<RefCell<i32>>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                *self.0.borrow_mut() += 1;
+            }
+        }
+        let drops = Rc::new(RefCell::new(0));
+        let table = HandlerTable::new();
+        let capture = Tracked(Rc::clone(&drops));
+        let handle = table.new_erased(move |_: &[u8]| {
+            let _ = &capture;
+        });
+        let clone = table.retain(handle);
+        table.release(handle);
+        assert_eq!(*drops.borrow(), 0, "the clone still owns the capture");
+        table.release(clone);
+        assert_eq!(*drops.borrow(), 1, "dropped exactly once at final release");
+    }
+
+    #[test]
+    fn handler_table_stale_call_panics() {
+        let table = HandlerTable::new();
+        let handle = table.new_erased(|_: &[u8]| {});
+        table.release(handle);
+
+        let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.call(handle, &[0]);
+        }))
+        .expect_err("a call on a released handle must panic");
+        let msg = panic_message(stale);
+        assert!(
+            msg.contains("handler call after replace/drop (stale handle)"),
+            "{msg}"
+        );
+
+        let null = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.call(0, &[0]);
+        }));
+        assert!(null.is_err(), "the null handle must not be callable");
+    }
+
+    #[test]
+    fn handler_table_stale_retain_release_and_replace_panic() {
+        let table = HandlerTable::new();
+        let dead = table.new_erased(|_: &[u8]| {});
+        table.release(dead);
+
+        let retain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.retain(dead);
+        }));
+        assert!(retain.is_err(), "retain of a stale handle must panic");
+
+        let release = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.release(dead);
+        }));
+        assert!(release.is_err(), "a double release must panic");
+
+        let old = table.new_erased(|_: &[u8]| {});
+        let new = table.new_erased(|_: &[u8]| {});
+        table.replace(old, new);
+        assert!(!table.is_live(old), "replace released the old reference");
+        let stale_old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.replace(old, new);
+        }));
+        assert!(stale_old.is_err(), "replace with a stale old handle panics");
+
+        let live = table.new_erased(|_: &[u8]| {});
+        table.release(live);
+        let stale_new = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.replace(new, live);
+        }));
+        assert!(stale_new.is_err(), "replace with a stale new handle panics");
+        assert!(
+            table.is_live(new),
+            "a failed replace must not release the old reference"
+        );
+        table.release(new);
+    }
+
+    #[test]
+    fn handler_table_replace_transfers_and_keeps_clones_alive() {
+        let table = HandlerTable::new();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink_a = Rc::clone(&seen);
+        let a = table.new_erased(move |event: &[u8]| {
+            sink_a.borrow_mut().push(format!("a:{}", event[0]));
+        });
+        let sink_b = Rc::clone(&seen);
+        let b = table.new_erased(move |event: &[u8]| {
+            sink_b.borrow_mut().push(format!("b:{}", event[0]));
+        });
+
+        // An outstanding clone of A survives the replacement.
+        let a_clone = table.retain(a);
+        table.replace(a, b);
+        assert!(
+            table.is_live(a_clone),
+            "outstanding clones survive replacement (requirement 3)"
+        );
+        assert_eq!(
+            table.refs(a),
+            Some(1),
+            "the old committed reference was released; only the clone remains"
+        );
+
+        table.call(a_clone, &[1]);
+        table.call(b, &[2]);
+        assert_eq!(seen.borrow().as_slice(), &["a:1".to_string(), "b:2".into()]);
+        table.release(a_clone);
+        assert_eq!(table.live_count(), 1);
+        table.release(b);
+        assert_eq!(table.live_count(), 0);
+
+        // replace(h, h) is a no-op, not a release.
+        let same = table.new_erased(|_: &[u8]| {});
+        table.replace(same, same);
+        assert_eq!(table.refs(same), Some(1));
+        table.call(same, &[]);
+        table.release(same);
+        assert!(!table.is_live(same));
+    }
+
+    #[test]
+    fn handler_table_reentrant_replace_is_safe() {
+        // The adapter replaces its own committed handler mid-call. The
+        // temporary retain keeps the environment alive until the call
+        // returns; the old environment is then dropped exactly once.
+        struct Tracked(Rc<RefCell<i32>>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                *self.0.borrow_mut() += 1;
+            }
+        }
+
+        let table = Rc::new(HandlerTable::new());
+        let drops = Rc::new(RefCell::new(0i32));
+        let old_slot = Rc::new(std::cell::Cell::new(0u64));
+        let new_slot = Rc::new(std::cell::Cell::new(0u64));
+        let calls = Rc::new(std::cell::Cell::new(0i32));
+
+        let new = {
+            let calls = Rc::clone(&calls);
+            let capture = Tracked(Rc::clone(&drops));
+            table.new_erased(move |_: &[u8]| {
+                calls.set(calls.get() + 100);
+                let _ = &capture;
+            })
+        };
+        new_slot.set(new);
+
+        let old = {
+            let table_for_closure = Rc::clone(&table);
+            let old_slot = Rc::clone(&old_slot);
+            let new_slot = Rc::clone(&new_slot);
+            let calls = Rc::clone(&calls);
+            let capture = Tracked(Rc::clone(&drops));
+            table.new_erased(move |_: &[u8]| {
+                calls.set(calls.get() + 1);
+                let _ = &capture;
+                // Reentrant replacement during dispatch.
+                table_for_closure.replace(old_slot.get(), new_slot.get());
+            })
+        };
+        old_slot.set(old);
+
+        table.call(old, &[]); // must return normally, no panic
+        assert_eq!(calls.get(), 1, "the old adapter ran once");
+        assert!(!table.is_live(old), "old is stale after the replacement");
+        assert!(table.is_live(new), "the replacement is live");
+        assert_eq!(
+            *drops.borrow(),
+            1,
+            "the old environment was dropped exactly once, at call return"
+        );
+
+        table.call(new, &[]);
+        assert_eq!(calls.get(), 101);
+        table.release(new);
+        assert_eq!(*drops.borrow(), 2);
+        assert_eq!(table.live_count(), 0);
+    }
+
+    #[test]
+    fn handler_table_reuses_slots_with_a_fresh_generation() {
+        let table = HandlerTable::new();
+        let mut previous = 0u64;
+        let mut previous_generation = 0u32;
+        for i in 0..1000 {
+            let handle = table.new_erased(|_: &[u8]| {});
+            let href = HandlerRef::unpack(handle);
+            assert_ne!(handle, 0);
+            assert_ne!(href.generation, 0);
+            if i > 0 {
+                assert_ne!(handle, previous, "generation reuse must not collide");
+                assert_eq!(
+                    href.idx,
+                    HandlerRef::unpack(previous).idx,
+                    "the reclaimed slot is reused"
+                );
+                assert_eq!(
+                    href.generation,
+                    previous_generation + 1,
+                    "the generation advances by one"
+                );
+            }
+            previous = handle;
+            previous_generation = href.generation;
+            table.call(handle, &[i as u8]);
+            table.release(handle);
+        }
+        assert_eq!(table.slot_count(), 1, "one slot served all 1000 handlers");
+        assert_eq!(table.live_count(), 0);
+        assert!(
+            !table.is_live(previous),
+            "the oldest handle never becomes valid again"
+        );
+    }
+
+    #[test]
+    fn handler_table_adapter_receives_env_and_exact_event_bytes() {
+        let table = HandlerTable::new();
+        let got = Rc::new(RefCell::new(None::<(String, Vec<u8>)>));
+        let sink = Rc::clone(&got);
+        // Non-Copy capture (String) owned by the handler's environment.
+        let label = String::from("captured");
+        let handle = table.new_erased(move |event: &[u8]| {
+            *sink.borrow_mut() = Some((label.clone(), event.to_vec()));
+        });
+        let event: Vec<u8> = (0..16).collect();
+        table.call(handle, &event);
+        let (seen_label, seen_event) = got.borrow().clone().expect("adapter ran");
+        assert_eq!(seen_label, "captured");
+        assert_eq!(seen_event, event, "the adapter sees the exact event bytes");
+        table.release(handle);
+    }
+
+    #[test]
+    fn handler_table_is_parallel_to_the_legacy_handler_api() {
+        // The legacy `Handler<E>` mirror keeps its own ids and is unaffected by
+        // the handle table (9B.2-impl-a keeps both surfaces).
+        let mut rt = UiRuntime::new();
+        let table = HandlerTable::new();
+        let legacy = rt.handler_new(|_: i32| {});
+        let erased = table.new_erased(|_: &[u8]| {});
+        assert_eq!(legacy.id(), 1);
+        assert_eq!(HandlerRef::unpack(erased).idx, 1);
+        assert_eq!(HandlerRef::unpack(erased).generation, 1);
+        let _ = table.slot_count();
+        table.release(erased);
     }
 
     #[test]
