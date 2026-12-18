@@ -613,6 +613,22 @@ mod tests {
     }
 
     #[test]
+    fn state_with_supports_shared_reentrancy_and_rejects_write() {
+        let mut rt = UiRuntime::new();
+        let ctx = Context::root().child(0, Key::none());
+        let state = rt.state_slot(&ctx, 0, || 10i32);
+        assert_eq!(state.with(|v| *v + 1), 11);
+        assert_eq!(state.with(|v| state.get() + *v), 20);
+        assert_eq!(state.with(|v| state.with(|w| *w + *v)), 20);
+
+        let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.with(|_| state.set(20));
+        }));
+        assert!(write.is_err(), "same-slot write during with must panic");
+        assert_eq!(state.get(), 10, "the forbidden write did not occur");
+    }
+
+    #[test]
     fn handler_stores_and_invokes_closure() {
         let mut rt = UiRuntime::new();
         let got = Rc::new(RefCell::new(None));

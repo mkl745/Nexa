@@ -1416,3 +1416,368 @@ fn state_vec_i32_set_non_copy_payload_rejected_at_codegen() {
         "Vec<I32>",
     );
 }
+
+/// 9B.1b — Copy payloads, different result types, and the unit result.
+fn state_with_basic_source() -> String {
+    concat!(
+        "use ui::State;\n",
+        "\n",
+        "pub component WithBasic() {\n",
+        "    state n: I32 = 10\n",
+        "    state flag: Bool = false\n",
+        "    state ratio: F32 = 1.5\n",
+        "    let plus: I32 = n.with(|v| *v + 1)\n",
+        "    let different: Bool = n.with(|v| *v > 5)\n",
+        "    let flag_result: Bool = flag.with(|v| !*v)\n",
+        "    let ratio_result: F32 = ratio.with(|v| *v * 2.0)\n",
+        "    let unit_result: () = n.with(|v| ())\n",
+        "\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            if plus == 11 && different && flag_result && ratio_result > 2.9 && ratio_result < 3.1 {\n",
+        "                Text(text: \"with-basic-ok\")\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
+}
+
+#[test]
+fn state_with_copy_types_and_return_values_end_to_end() {
+    run_state_copy_case(
+        "state_with_basic",
+        "WithBasic",
+        state_with_basic_source(),
+        "with-basic-ok",
+    );
+}
+
+/// Captures, explicit borrow annotations, and immutable same-slot reentrancy.
+fn state_with_capture_source() -> String {
+    concat!(
+        "use ui::State;\n",
+        "\n",
+        "pub component WithCapture() {\n",
+        "    state n: I32 = 10\n",
+        "    let captured: I32 = 5\n",
+        "    let captured_result: I32 = n.with(|v| *v + captured)\n",
+        "    let explicit: I32 = n.with(|v: borrow I32| *v + 2)\n",
+        "    let read_result: I32 = n.with(|v| n.get() + *v)\n",
+        "    let nested_result: I32 = n.with(|v| n.with(|w| *w + *v))\n",
+        "\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            if captured_result == 15 && explicit == 12 && read_result == 20 && nested_result == 20 {\n",
+        "                Text(text: \"with-capture-ok\")\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
+}
+
+#[test]
+fn state_with_captures_and_immutable_reentrancy_end_to_end() {
+    run_state_copy_case(
+        "state_with_capture",
+        "WithCapture",
+        state_with_capture_source(),
+        "with-capture-ok",
+    );
+}
+
+#[test]
+fn state_with_emits_typed_adapters_for_copy_types() {
+    let dir = tmp_dir("state_with_emit");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, state_with_basic_source()).unwrap();
+    let obj = dir.join("with.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("State::with must emit in the server profile");
+    let c = out.emitted_c.expect("emitted C source");
+    assert!(
+        c.matches("static void _ui_with_adapter_").count() >= 5,
+        "expected one typed adapter per with call:\n{c}"
+    );
+    assert!(c.contains("nx_ui_state_with("), "missing runtime call:\n{c}");
+    assert!(c.contains("(const int32_t *)slot"), "missing I32 adapter cast");
+    assert!(c.contains("(const bool *)slot"), "missing Bool adapter cast");
+    assert!(c.contains("(const float *)slot"), "missing F32 adapter cast");
+    assert!(c.contains("*(nx_unit *)out"), "missing unit result adapter");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_string_with_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_string_with_noncopy",
+        "BadStringWith",
+        "String",
+        "String::from(\"a\")",
+        "let result = value.with(|v| v.len_bytes())",
+        "with",
+        "String",
+    );
+}
+
+#[test]
+fn state_vec_i32_with_non_copy_payload_rejected_at_codegen() {
+    assert_state_non_copy_rejected(
+        "state_vec_with_noncopy",
+        "BadVecWith",
+        "Vec<I32>",
+        "Vec::new()",
+        "let result = value.with(|v| v.len())",
+        "with",
+        "Vec<I32>",
+    );
+}
+
+#[test]
+fn state_with_borrowed_result_rejected_at_codegen() {
+    let dir = tmp_dir("state_with_borrowed_result");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use ui::State;\n\
+         \n\
+         pub component BadBorrowedWith() {\n\
+         \x20   state value: I32 = 1\n\
+         \x20   let bad = value.with(|v| v)\n\
+         \n\
+         \x20   view { Text(text: \"x\") }\n\
+         }\n",
+    )
+    .unwrap();
+    let obj = dir.join("bad.o");
+    let err = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect_err("a with result borrowing the slot must be rejected");
+    assert!(
+        err.as_slice().iter().any(|d| d.code == E_CODEGEN
+            && d.message.contains("result must not borrow from the slot")),
+        "expected the with escape guard, got {:?}",
+        err
+    );
+    assert!(!obj.exists(), "rejected with result produced an artifact");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn state_with_owned_result_source() -> String {
+    concat!(
+        "use ui::State;\n",
+        "\n",
+        "pub component WithOwnedResult() {\n",
+        "    state n: I32 = 4\n",
+        "    let owned: String = n.with(|v| String::from(\"ok\"))\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            if owned.len_bytes() == 2 { Text(text: \"with-owned-ok\") }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
+}
+
+#[test]
+fn state_with_owned_result_end_to_end() {
+    run_state_copy_case(
+        "state_with_owned_result",
+        "WithOwnedResult",
+        state_with_owned_result_source(),
+        "with-owned-ok",
+    );
+}
+
+#[test]
+fn state_with_same_slot_write_panics_end_to_end() {
+    let dir = tmp_dir("state_with_reentrant_write");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        concat!(
+            "use ui::State;\n",
+            "\n",
+            "pub component WithReentrantWrite() {\n",
+            "    state n: I32 = 1\n",
+            "    let result: () = n.with(|v| n.set(*v))\n",
+            "    view { Text(text: \"unreachable\") }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let obj = dir.join("with-reentrant.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("the with lowering itself must compile");
+    let mut c = out.emitted_c.expect("emitted C source");
+    c.push_str(
+        r#"/* --- 9B.1b reentrant-write harness --- */
+int main(void) {
+    uint64_t root = nx_ui_context_root();
+    (void)nx_u_WithReentrantWrite(root);
+    return 0;
+}
+"#,
+    );
+    let c_path = dir.join("with_reentrant.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("with_reentrant");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "reentrant-write harness must compile clean:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(!run.status.success(), "same-slot write unexpectedly succeeded");
+    assert!(
+        String::from_utf8_lossy(&run.stderr)
+            .contains("reentrant ui state write during with"),
+        "unexpected reentrancy diagnostic: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn state_with_captures_borrow_property_end_to_end() {
+    let dir = tmp_dir("state_with_property");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        concat!(
+            "use ui::State;\n",
+            "\n",
+            "pub component WithProperty(borrow flag: Bool) {\n",
+            "    state current: Bool = false\n",
+            "    let result: Bool = current.with(|v| !*v && *flag)\n",
+            "    view {\n",
+            "        Column(gap: 4.0) {\n",
+            "            if result { Text(text: \"with-property-ok\") }\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let obj = dir.join("with-property.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("State::with must capture a borrow property");
+    let mut c = out.emitted_c.expect("emitted C source");
+    c.push_str(
+        r#"/* --- 9B.1b borrowed-property capture harness --- */
+int main(void) {
+    uint64_t root = nx_ui_context_root();
+    bool flag = true;
+    uint64_t res = nx_u_WithProperty(root, &flag);
+    printf("count=%zu\n", nx_ui_node_count(res));
+    nx_ui_dump(res);
+    return 0;
+}
+"#,
+    );
+    let c_path = dir.join("with_property.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("with_property");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "borrow-property harness must compile clean:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(
+        run.status.success(),
+        "borrow-property harness failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with("count=2\n") && stdout.contains("Text(text: \"with-property-ok\""),
+        "unexpected property-capture tree:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
