@@ -83,6 +83,23 @@ byte storage. The compiler emits these operations against it
 | `set` | `nx_ui_state_write(state, &value, size)` | move-in; `()` result |
 | `replace` | read-then-write: `nx_ui_state_read(state, &old, size)` then `nx_ui_state_write(state, &new, size)` | returns the previous value (`old`), stores `new` |
 | `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | synchronous typed closure adapter; returns the closure's `R` |
+| `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | exclusive in-place access; unit result |
+
+```c
+typedef void (*nx_ui_update_adapter)(void *env, void *slot);
+int64_t nx_ui_state_update(uint64_t state, size_t size,
+                           nx_ui_update_adapter adapter, void *env);
+```
+
+The mutable adapter casts `slot` to `T *` and runs inline once. Neither
+pointer may escape. `env` follows the same convention as `with`. Zero means
+success; invalid handle, size or callback returns nonzero and generated code
+panics. Reentrancy violations panic directly, not via status.
+
+Under STATE_MODEL §3.2, while `update` is active, same-slot `get`, `get_clone`
+(when available), `with`, `set`, `replace` and `update` MUST panic. Other slots
+remain accessible. Panic aborts without rollback. Rust `State<T: Copy>::update`
+holds a mutable `RefCell` borrow throughout the `FnMut(&mut T)` call.
 
 `nx_ui_with_adapter` is `void (*)(void *env, void *slot, void *out)`. The
 adapter receives the borrowed payload at `slot` and writes the owned result at
@@ -96,18 +113,17 @@ store and the expression result is an independent value copy
 (docs/ui/STATE_MODEL.md §3.1–3.2). Both helpers reject a size mismatch with a
 runtime panic.
 
-**Scope: `T: Copy` only.** `get`, `replace`, and `with` are implemented for
-`Copy` payloads, where the byte representation and synchronous shared borrow
+**Scope: `T: Copy` only.** `get`, `set`, `replace`, `update`, and `with` are implemented for
+`Copy` payloads, where the byte representation and synchronous borrows
 are sound. Frozen sema registers these methods without a `T: Copy` bound
 (STATE_MODEL §3.1 leaves the full-version bound unconstrained), so codegen
 enforces the scope: a non-`Copy` payload is rejected with `E0920` rather than
 emitted as a bytewise operation that would alias ownership. Non-`Copy`
 payloads need typed ownership, drop and clone glue in the ABI and are **not**
-implemented. `update`, `get_clone`, and their non-`Copy` variants remain out of
-scope; `with` does not use general `nx_ui_thunk` dispatch.
+implemented. `get_clone` remains out of scope; neither `with` nor `update` does not use general `nx_ui_thunk` dispatch.
 
 During `with`, nested reads and nested `with` calls on the same slot are
-allowed. A `set` or `replace` reaching the same slot while its adapter is
+allowed. A `set`, `replace`, or `update` reaching the same slot while its adapter is
 active panics as forbidden reentrancy; writes to other slots remain permitted.
 The Rust mirror is `State<T: Copy>::with`, which holds a shared `RefCell`
 borrow for the synchronous closure and has the same same-slot write behavior.
