@@ -151,6 +151,86 @@ int main(void) {{
     c
 }
 
+/// Compile a component whose mount hook captures an owned String, then invoke
+/// and clear the hook only after the render function has returned. This tests
+/// the C ABI's heap-copy ownership and the generated closure drop glue under
+/// ASan/UBSan.
+fn run_captured_string_hook(tag: &str, component: &str, source: &str) -> String {
+    let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "nexa_hook_env_{tag}_{}_{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let compilation = compile(source, directory.join("component.o"));
+    let (mut c, _) = emit_c11(
+        &compilation.verified,
+        &compilation.sources,
+        &compilation.options,
+    )
+    .expect("capturing hook component must emit");
+    c.push_str(&format!(
+        r#"
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    (void)nx_u_{component}(root);
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
+    nx_ui_hook_clear(root, NX_UI_HOOK_MOUNT);
+    return 0;
+}}
+"#
+    ));
+    let c_path = directory.join("component.c");
+    fs::write(&c_path, &c).unwrap();
+    let binary = directory.join("component");
+    let toolchain = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let compiled = Command::new(&toolchain.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            "-g",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&binary)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn sanitized C compiler");
+    assert!(
+        compiled.status.success(),
+        "capturing hook C build failed:\n{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let run = Command::new(&binary)
+        .env(
+            "ASAN_OPTIONS",
+            "detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1",
+        )
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .output()
+        .expect("failed to run sanitized hook component");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success(),
+        "sanitized hook {tag} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("hook-string-capture-ok"), "stdout={stdout}");
+    let _ = fs::remove_dir_all(directory);
+    c
+}
+
 #[test]
 fn string_replace_and_with_are_sanitized() {
     run_component(
@@ -392,6 +472,123 @@ pub component CopyRegression() {
     assert!(c.contains("nx_ui_state_write("));
     assert!(!c.contains("    nx_ui_state_write_drop("));
     assert!(!c.contains("    nx_ui_state_slot_with_drop("));
+}
+
+#[test]
+fn all_lifecycle_hook_kinds_use_zero_argument_erased_adapters() {
+    let c = run_component(
+        "hook_kinds",
+        "HookKinds",
+        r#"pub component HookKinds() {
+    on mount { }
+    on update { }
+    on unmount { }
+    view {
+        Column(gap: 4.0) {
+            Text(text: "hook-kinds-ok")
+        }
+    }
+}
+"#,
+        "hook-kinds-ok",
+    );
+    let registrations: Vec<&str> = c
+        .lines()
+        .filter(|line| line.trim_start().starts_with("nx_ui_hook_set_erased("))
+        .collect();
+    assert_eq!(registrations.len(), 3, "all three lifecycle hooks register");
+
+    for (line, expected_kind) in registrations.iter().zip(["0", "1", "2"]) {
+        let arguments = line
+            .trim()
+            .strip_prefix("nx_ui_hook_set_erased(")
+            .and_then(|args| args.strip_suffix(");"))
+            .expect("generated hook registration call");
+        let args: Vec<&str> = arguments.split(',').map(str::trim).collect();
+        assert_eq!(args.len(), 6, "{line}");
+        assert_eq!(args[1], expected_kind, "mount/update/unmount kind: {line}");
+        assert_eq!(args[3..], ["NULL", "NULL", "0u"], "capture-less env: {line}");
+        let adapter = args[2];
+        let closure_id = adapter
+            .strip_prefix("_nx_hook_adapter_")
+            .expect("hook adapter name");
+        assert!(c.contains(&format!("static void {adapter}(void *env)")));
+        assert!(
+            c.contains(&format!("(void)nx_fn_closure_{closure_id}();")),
+            "capture-less adapter calls zero-arg closure {closure_id}"
+        );
+    }
+}
+
+#[test]
+fn captured_string_hook_uses_erased_adapter_and_runtime_owned_env() {
+    let component = "HookStringCapture";
+    let c = run_captured_string_hook(
+        "string_capture",
+        component,
+        r#"pub component HookStringCapture() {
+    let label: String = String::from("hook-string-capture-ok")
+    on mount { let ignored = std::console::write(label.as_str()); }
+    view { Text(text: "hook-register-ok") }
+}
+"#,
+    );
+
+    let registration = c
+        .lines()
+        .find(|line| line.trim_start().starts_with("nx_ui_hook_set_erased("))
+        .expect("generated component must register through the erased hook ABI");
+    assert!(registration.contains("_nx_hook_adapter_"), "{registration}");
+    assert!(registration.contains("nx_drop_"), "String capture needs drop glue");
+    assert!(registration.contains("(const void *)&(") && registration.contains("sizeof(nx_cl_"));
+    assert!(
+        !c.lines()
+            .any(|line| line.trim_start().starts_with("nx_ui_hook(")),
+        "codegen must not emit the legacy thunk call"
+    );
+
+    let adapter = registration
+        .split(',')
+        .nth(2)
+        .expect("adapter argument")
+        .trim();
+    let drop_fn = registration
+        .split(',')
+        .nth(3)
+        .expect("env drop argument")
+        .trim();
+    let closure_id = adapter
+        .strip_prefix("_nx_hook_adapter_")
+        .expect("generated hook adapter name")
+        .trim_end_matches(';');
+    let closure_fn = format!("nx_fn_closure_{closure_id}");
+    let closure_ty = format!("nx_cl_{closure_id}");
+    assert!(
+        c.contains(&format!("static void {adapter}(void *env)")),
+        "zero-argument adapter signature missing"
+    );
+    assert!(
+        c.contains(&format!("{closure_fn}(({closure_ty} *)env)")),
+        "adapter must call the typed zero-argument closure through its env"
+    );
+    assert!(
+        c.contains(&format!("static void {drop_fn}(void *v)")),
+        "the registered 9B.1e drop adapter must be defined"
+    );
+
+    let component_start = c
+        .find(&format!("NX_EXPORT uint64_t nx_u_{component}("))
+        .expect("component function definition");
+    let closure_definition = c[component_start..]
+        .find(&format!("static nx_unit {closure_fn}("))
+        .map(|offset| component_start + offset)
+        .expect("closure function definition after component body");
+    let component_body = &c[component_start..closure_definition];
+    let closure_drop = drop_fn.strip_suffix("_void").unwrap();
+    assert!(
+        !component_body.contains(&format!("{closure_drop}(")),
+        "the render body must not drop the runtime-owned hook env"
+    );
 }
 
 #[test]
