@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use nexa_codegen::{ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode};
+use nexa_codegen::{
+    ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode,
+    module_unavailable_message,
+};
 use nexa_diag::{Diagnostic, Diagnostics, Stage};
 use nexa_mir::{
     AdtId, AdtKind, AdtRole, AggregateKind, AssertMessage, BlockId, Callee, CastKind, ClosureId,
@@ -17,6 +20,8 @@ use nexa_source::{SourceMap, Span};
 
 const NXR_CORE_H: &str = include_str!("../../../runtime/nxr-core/nxr_core.h");
 const NXR_CORE_C: &str = include_str!("../../../runtime/nxr-core/nxr_core.c");
+const NXR_UI_H: &str = include_str!("../../../runtime/nexa-ui/nxr_ui.h");
+const NXR_UI_C: &str = include_str!("../../../runtime/nexa-ui/nxr_ui.c");
 
 /// Emits C11 source for `mir` together with the list of exported symbol names.
 ///
@@ -89,6 +94,26 @@ impl<'a> CEmitter<'a> {
     }
 
     fn check_supported(&mut self) {
+        // X-27 (docs/ui/UI_LANGUAGE.md §1.5 / §11.2): emission in a profile
+        // that does not provide `ui` reports E0801 at the first function that
+        // references the module. This is the codegen-level backstop for
+        // callers that do not go through the package build pipeline (which
+        // gates on HIR before MIR). When it fires, no other emission check
+        // runs so the diagnostic names the profile and the module only.
+        if !self.options.runtime_profile.provides_ui()
+            && let Some(f) = self
+                .program
+                .functions
+                .iter()
+                .find(|f| self.fn_references_ui(f))
+        {
+            self.err(
+                E_UNSUPPORTED_PROFILE,
+                f.span,
+                module_unavailable_message("ui", self.options.runtime_profile),
+            );
+            return;
+        }
         for f in &self.program.functions {
             if f.is_async {
                 self.err(
@@ -138,6 +163,293 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    /// Whether a MIR function references a `ui`-module type or builtin.
+    ///
+    /// A reference is any local/parameter/return type that resolves to one of
+    /// the opaque `ui` ADTs (`Node`, `State`, `Handler`, `Key`, `Context`), or
+    /// an unsupported-profile placeholder whose symbol is a `ui::…` path
+    /// (produced by MIR lowering for UI builtins that have no runtime op yet).
+    fn fn_references_ui(&self, f: &MirFn) -> bool {
+        let mut seen = BTreeSet::new();
+        f.locals
+            .iter()
+            .any(|l| self.ty_references_ui(l.ty, &mut seen))
+            || f.blocks.iter().any(|bb| {
+                bb.terminator.as_ref().is_some_and(|t| {
+                    matches!(
+                        &t.kind,
+                        TerminatorKind::Call {
+                            func: Callee::Runtime(RuntimeOp::UnsupportedProfile { symbol, .. }),
+                            ..
+                        } if symbol.starts_with("ui::")
+                    )
+                })
+            })
+    }
+
+    fn ty_references_ui(&self, tid: MirTyId, seen: &mut BTreeSet<MirTyId>) -> bool {
+        if !seen.insert(tid) {
+            return false;
+        }
+        match self.types().get(tid).clone() {
+            MirTy::Ref(inner) | MirTy::MutRef(inner) | MirTy::Array(inner, _) => {
+                self.ty_references_ui(inner, seen)
+            }
+            MirTy::Slice(inner) | MirTy::UnsizedSlice(inner) | MirTy::Future(inner) => {
+                self.ty_references_ui(inner, seen)
+            }
+            MirTy::Vec(inner) => self.ty_references_ui(inner, seen),
+            MirTy::Tuple(items) => items.iter().any(|&i| self.ty_references_ui(i, seen)),
+            MirTy::Adt(aid) => {
+                if self.is_ui_handle_adt(aid) {
+                    return true;
+                }
+                let adt = self.types().adt(aid);
+                adt.fields.iter().any(|f| self.ty_references_ui(f.ty, seen))
+                    || adt
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|&t| self.ty_references_ui(t, seen)))
+            }
+            _ => false,
+        }
+    }
+
+    /// The opaque UI handle adts (`Node`, `State`, `Handler`, `Key`,
+    /// `Context`) cross the `nxr_ui` C ABI as plain `uint64_t`, so generated
+    /// code never names the generated struct for them.
+    fn is_ui_handle_adt(&self, aid: AdtId) -> bool {
+        let adt = self.types().adt(aid);
+        // `display_name` carries generics (`Handler<ClickEvent>`).
+        let base = adt
+            .display_name
+            .split('<')
+            .next()
+            .unwrap_or(&adt.display_name);
+        adt.role == AdtRole::Opaque
+            && matches!(base, "Node" | "State" | "Handler" | "Key" | "Context")
+    }
+
+    /// [`Self::is_ui_handle_adt`] for a type id.
+    fn is_ui_handle_ty(&self, tid: MirTyId) -> bool {
+        matches!(self.types().get(tid), MirTy::Adt(aid) if self.is_ui_handle_adt(*aid))
+    }
+
+    /// Prop names of a builtin element in declaration order
+    /// (docs/ui/UI_LANGUAGE.md §4.7 — position 0 is the context operand and
+    /// is not part of this list).
+    fn ui_element_prop_names(name: &str) -> Option<&'static [&'static str]> {
+        match name {
+            "Column" | "Row" => Some(&["gap", "padding", "align", "children"]),
+            "Stack" => Some(&["padding", "children"]),
+            "Scroll" => Some(&["axis", "children"]),
+            "Fragment" => Some(&["children"]),
+            "Spacer" => Some(&["size"]),
+            "Text" => Some(&["text", "role"]),
+            "Button" => Some(&["label", "on_click", "enabled", "a11y_label"]),
+            "TextField" => Some(&["value", "placeholder", "on_input", "on_submit", "on_focus"]),
+            "Image" => Some(&["source", "a11y_label"]),
+            _ => None,
+        }
+    }
+
+    /// Strips `Ref`/`MutRef` layers, reporting whether a deref is needed to
+    /// get at the value.
+    fn strip_ref_ty(&self, tid: MirTyId) -> (MirTyId, bool) {
+        let mut cur = tid;
+        let mut deref = false;
+        while let MirTy::Ref(i) | MirTy::MutRef(i) = *self.types().get(cur) {
+            cur = i;
+            deref = true;
+        }
+        (cur, deref)
+    }
+
+    /// Builds the `nx_ui_val_kind` + union-initialiser pair for one prop
+    /// value. `expr` evaluates to the value (or, when `ty` is a reference, to
+    /// a pointer to it).
+    fn ui_val_init(&mut self, expr: &str, ty: MirTyId, span: Span) -> Option<(String, String)> {
+        let (base, deref) = self.strip_ref_ty(ty);
+        let ve = if deref {
+            format!("*({expr})")
+        } else {
+            expr.to_string()
+        };
+        let some = |kind: &str, init: String| Some((kind.to_string(), init));
+        match *self.types().get(base) {
+            MirTy::Str => some(
+                "NX_UIV_STR",
+                format!(
+                    ".s = {}",
+                    if deref {
+                        format!("*({expr})")
+                    } else {
+                        expr.to_string()
+                    }
+                ),
+            ),
+            MirTy::String => some(
+                "NX_UIV_STR",
+                format!(
+                    ".s = nx_string_as_str({})",
+                    if deref {
+                        expr.to_string()
+                    } else {
+                        format!("&({expr})")
+                    }
+                ),
+            ),
+            MirTy::F32 => some("NX_UIV_F32", format!(".f32 = (float)({ve})")),
+            MirTy::F64 => some("NX_UIV_F64", format!(".f64 = ({ve})")),
+            MirTy::Bool => some("NX_UIV_BOOL", format!(".b = ({ve})")),
+            MirTy::I8 | MirTy::I16 | MirTy::I32 | MirTy::I64 | MirTy::I128 | MirTy::Isize => {
+                some("NX_UIV_I64", format!(".i64 = (int64_t)({ve})"))
+            }
+            MirTy::U8
+            | MirTy::U16
+            | MirTy::U32
+            | MirTy::U64
+            | MirTy::U128
+            | MirTy::Usize
+            | MirTy::Char => some("NX_UIV_U64", format!(".u64 = (uint64_t)({ve})")),
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                if adt.role == AdtRole::Option {
+                    // `Option` props are packed by `ui_prop_expr`, which emits
+                    // the runtime tag test; a bare Option value here means the
+                    // caller should have routed through it.
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "option value must be packed via ui_prop_expr".to_string(),
+                    );
+                    return None;
+                }
+                if adt.kind == AdtKind::Enum && adt.variants.iter().all(|v| v.fields.is_empty()) {
+                    // Fieldless enums (Align/Axis/TextRole) cross as their tag.
+                    return some("NX_UIV_U64", format!(".u64 = (uint64_t)({ve}).tag"));
+                }
+                if self.is_ui_handle_adt(aid) {
+                    let base = adt
+                        .display_name
+                        .split('<')
+                        .next()
+                        .unwrap_or(&adt.display_name)
+                        .to_string();
+                    return match base.as_str() {
+                        "State" => some("NX_UIV_STATE", format!(".handle = ({ve})")),
+                        "Handler" => some("NX_UIV_HANDLER", format!(".handle = ({ve})")),
+                        _ => {
+                            self.err(
+                                E_CODEGEN,
+                                span,
+                                format!(
+                                    "ui property type `{}` is not a supported prop value",
+                                    adt.display_name
+                                ),
+                            );
+                            None
+                        }
+                    };
+                }
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    format!(
+                        "unsupported ui property type `{}`",
+                        self.types().format(base)
+                    ),
+                );
+                None
+            }
+            MirTy::Vec(elem) if self.is_ui_handle_ty(elem) => some(
+                "NX_UIV_NODES",
+                format!(".nodes = {{ ({ve}).ptr, ({ve}).len, ({ve}).cap }}"),
+            ),
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    format!(
+                        "unsupported ui property type `{}`",
+                        self.types().format(base)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// Full `(nx_ui_prop){ "name", … }` expression for one prop, including
+    /// the runtime tag test for `Option` props (§4.7: omitted props are
+    /// `None`, written props are `Some(v)`).
+    fn ui_prop_expr(&mut self, pname: &str, expr: &str, ty: MirTyId, span: Span) -> Option<String> {
+        let (base, deref) = self.strip_ref_ty(ty);
+        let ve = if deref {
+            format!("*({expr})")
+        } else {
+            expr.to_string()
+        };
+        if let MirTy::Adt(aid) = *self.types().get(base) {
+            if self.types().adt(aid).role == AdtRole::Option {
+                let Some(payload_ty) = self
+                    .types()
+                    .adt(aid)
+                    .variants
+                    .get(1)
+                    .and_then(|v| v.fields.first().copied())
+                else {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "option prop has no payload type".to_string(),
+                    );
+                    return None;
+                };
+                let payload_expr = format!("({ve}).data.v1.f0");
+                let (kind, init) = self.ui_val_init(&payload_expr, payload_ty, span)?;
+                return Some(format!(
+                    "(({ve}).tag != 0u ? (nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }} : (nx_ui_prop){{ \"{pname}\", NX_UIV_NONE, {{ {{0}} }} }})"
+                ));
+            }
+        }
+        let (kind, init) = self.ui_val_init(expr, ty, span)?;
+        Some(format!(
+            "(nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }}"
+        ))
+    }
+
+    /// `nx_ui_thunk` initialiser for a stored (never invoked by this session,
+    /// OQ-UI-16) closure value.
+    fn ui_thunk_expr(&mut self, expr: &str, ty: MirTyId, span: Span) -> Option<String> {
+        let cid = match *self.types().get(ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "expected a closure value for a ui handler/hook".to_string(),
+                );
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let (env, env_size) = if cl.env_fields.is_empty() {
+            ("NULL".to_string(), "0u".to_string())
+        } else {
+            (
+                format!("(void *)&({expr})"),
+                format!("sizeof(struct nx_cl_{})", cid.0),
+            )
+        };
+        Some(format!(
+            "(nx_ui_thunk){{ .fn = (uint64_t)(uintptr_t)({fname}), .env = {env}, .env_size = {env_size} }}"
+        ))
+    }
+
     fn span_loc(&self, span: Span) -> (String, u32) {
         if let Some(file) = self.sources.get(span.file) {
             let lc = file.line_column(span.start.0);
@@ -176,6 +488,14 @@ impl<'a> CEmitter<'a> {
         self.out.push_str(NXR_CORE_H);
         self.out.push('\n');
         self.out.push_str(NXR_CORE_C);
+        // UI runtime (docs/ui/UI_LANGUAGE.md §9.3) — same single-TU shape as
+        // nxr-core; unused builtins are covered by -Wno-unused-function.
+        self.out
+            .push_str("\n/* --- UI runtime (runtime/nexa-ui, embedded) --- */\n");
+        self.out.push_str("#define NXR_UI_EMBEDDED 1\n");
+        self.out.push_str(NXR_UI_H);
+        self.out.push('\n');
+        self.out.push_str(NXR_UI_C);
         self.out
             .push_str("\n/* === Forward declarations for aggregate types === */\n");
         self.emit_all_type_decls();
@@ -312,6 +632,8 @@ impl<'a> CEmitter<'a> {
             MirTy::UnsizedSlice(_) => format!("nx_sl_{}", id.0),
             MirTy::FnPtr { .. } => format!("nx_fn_{}", id.0),
             MirTy::Closure(cid) => format!("nx_cl_{}", cid.0),
+            // UI handle adts cross the nxr_ui boundary as plain handles.
+            MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => "uint64_t".into(),
             MirTy::Adt(aid) => self.types().adt(aid).c_name.clone(),
             MirTy::Future(_) => format!("nx_fut_{}", id.0),
         };
@@ -402,6 +724,8 @@ impl<'a> CEmitter<'a> {
 
     fn define_ty(&mut self, id: MirTyId) {
         match self.types().get(id).clone() {
+            // UI handle adts are `uint64_t` in generated code; no struct.
+            MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => {}
             MirTy::Adt(aid) => self.define_adt(aid),
             MirTy::Closure(cid) => self.define_closure(cid),
             MirTy::Array(elem, len) => {
@@ -1236,6 +1560,166 @@ impl<'a> CEmitter<'a> {
             RuntimeOp::IntTryFrom { src, dst: dst_int } => {
                 let helper = self.ensure_try_from_helper(*src, *dst_int, dest_ty);
                 let _ = writeln!(self.out, "    {dst} = {helper}({});", args[0].0);
+            }
+            // ---- UI runtime (docs/ui/UI_LANGUAGE.md §9.3) ---------------
+            RuntimeOp::UiElement { name } => {
+                let Some(prop_names) = Self::ui_element_prop_names(name) else {
+                    self.err(E_CODEGEN, span, format!("unsupported ui element `{name}`"));
+                    return;
+                };
+                if args.len() - 1 != prop_names.len() {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        format!(
+                            "ui element `{name}` expects {} props, got {}",
+                            prop_names.len(),
+                            args.len() - 1
+                        ),
+                    );
+                    return;
+                }
+                let ctx = &args[0].0;
+                let h = self.next_tmp();
+                let n = prop_names.len();
+                if n == 0 {
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst} = nx_ui_element({ctx}, \"{name}\", 0, NULL);"
+                    );
+                } else {
+                    let _ = writeln!(self.out, "    {{ nx_ui_prop _up{h}[{n}];");
+                    for (i, (pname, (expr, ty))) in
+                        prop_names.iter().zip(args[1..].iter()).enumerate()
+                    {
+                        let Some(init) = self.ui_prop_expr(pname, expr, *ty, span) else {
+                            return;
+                        };
+                        let _ = writeln!(self.out, "        _up{h}[{i}] = {init};");
+                    }
+                    let _ = writeln!(
+                        self.out,
+                        "        {dst} = nx_ui_element({ctx}, \"{name}\", {n}, _up{h}); }}"
+                    );
+                }
+            }
+            RuntimeOp::UiContextChild => {
+                let (c, s, k) = (&args[0].0, &args[1].0, &args[2].0);
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_ui_context_child({c}, (uint64_t)({s}), (uint64_t)({k}));"
+                );
+            }
+            RuntimeOp::UiContextKeyed => {
+                let (c, k) = (&args[0].0, &args[1].0);
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_ui_context_keyed({c}, (uint64_t)({k}));"
+                );
+            }
+            RuntimeOp::UiKeyNone => {
+                let _ = writeln!(self.out, "    {dst} = nx_ui_key_none();");
+            }
+            RuntimeOp::UiKeyIndex => {
+                let v = &args[0].0;
+                let _ = writeln!(self.out, "    {dst} = nx_ui_key_index((uint64_t)({v}));");
+            }
+            RuntimeOp::UiKeyFromI64 => {
+                let v = &args[0].0;
+                let _ = writeln!(self.out, "    {dst} = nx_ui_key_from_i64((int64_t)({v}));");
+            }
+            RuntimeOp::UiKeyFromStr => {
+                let v = &args[0].0;
+                let s = match *self.types().get(self.strip_ref_ty(args[0].1).0) {
+                    MirTy::String => {
+                        if self.strip_ref_ty(args[0].1).1 {
+                            format!("nx_string_as_str({v})")
+                        } else {
+                            format!("nx_string_as_str(&({v}))")
+                        }
+                    }
+                    _ => {
+                        if self.strip_ref_ty(args[0].1).1 {
+                            format!("*({v})")
+                        } else {
+                            v.to_string()
+                        }
+                    }
+                };
+                let _ = writeln!(self.out, "    {dst} = nx_ui_key_from_str({s});");
+            }
+            RuntimeOp::UiStateSlot => {
+                // args: [ctx, ordinal, init closure]; `T` is the closure's
+                // return type. Freshness is consumed once, so the thunk runs
+                // exactly once per (instance, ordinal) (§9.3.1).
+                let (c, ord) = (&args[0].0, &args[1].0);
+                let clo = &args[2].0;
+                let cid = match *self.types().get(args[2].1) {
+                    MirTy::Closure(cid) => cid,
+                    _ => {
+                        self.err(
+                            E_CODEGEN,
+                            span,
+                            "state slot init must be a closure".to_string(),
+                        );
+                        return;
+                    }
+                };
+                let cl = self.types().closure(cid).clone();
+                let retc = self.c_ty(cl.ret_ty);
+                let fname = self.program.functions[cl.call_fn.0 as usize]
+                    .mangled_name
+                    .clone();
+                let call = if cl.env_fields.is_empty() {
+                    format!("{fname}()")
+                } else {
+                    format!("{fname}(&({clo}))")
+                };
+                let h = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "    {{ uint64_t _ss{h} = nx_ui_state_slot({c}, (uint64_t)({ord}), sizeof({retc}));"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_write(_ss{h}, &_sv{h}, sizeof({retc})); }}"
+                );
+                let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
+            }
+            RuntimeOp::UiStateGet => {
+                let st = &args[0].0;
+                let tc = self.c_ty(dest_ty);
+                let h = self.next_tmp();
+                let _ = writeln!(self.out, "    {{ {tc} _sv{h} = ({tc}){{0}};");
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_state_read({st}, &_sv{h}, sizeof({tc}));"
+                );
+                let _ = writeln!(self.out, "      {dst} = _sv{h}; }}");
+            }
+            RuntimeOp::UiStateSet => {
+                let st = &args[0].0;
+                let v = &args[1].0;
+                let vc = self.c_ty(self.strip_ref_ty(args[1].1).0);
+                let _ = writeln!(
+                    self.out,
+                    "    nx_ui_state_write({st}, &({v}), sizeof({vc}));"
+                );
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
+            RuntimeOp::UiHandlerNew => {
+                let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {
+                    return;
+                };
+                let _ = writeln!(self.out, "    {dst} = nx_ui_handler_new({thunk});");
+            }
+            RuntimeOp::UiHook { kind } => {
+                let c = &args[0].0;
+                let Some(thunk) = self.ui_thunk_expr(&args[1].0, args[1].1, span) else {
+                    return;
+                };
+                let _ = writeln!(self.out, "    nx_ui_hook({c}, {kind}, {thunk});");
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UnsupportedProfile { .. } => {
                 self.out.push_str("    NX_UNREACHABLE();\n");

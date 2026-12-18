@@ -836,6 +836,38 @@ pub enum RuntimeOp {
     /// Unsupported profile runtime feature (e.g. `nxr-async`, `nxr-sys`).
     /// Retained in MIR for inspection; rejected in `core` codegen with `E0801`.
     UnsupportedProfile { feature: String, symbol: String },
+
+    // -- UI runtime ops (docs/ui/UI_LANGUAGE.md §9.3; C ABI in
+    //    runtime/nexa-ui/nxr_ui.h) ----------------------------------------
+    /// Element call head `K(__cσ, props…)` for builtin elements (§9.3.2):
+    /// args = `[ctx, prop…]` in declaration order, including `children`.
+    UiElement { name: String },
+    /// `__ctx.child(slot, key)` → `nx_ui_context_child`.
+    UiContextChild,
+    /// `__ctx.keyed(key)` → `nx_ui_context_keyed`.
+    UiContextKeyed,
+    /// `ui::Key::none()` → `nx_ui_key_none`.
+    UiKeyNone,
+    /// `ui::Key::index(i)` → `nx_ui_key_index`.
+    UiKeyIndex,
+    /// `ui::Key::from(int)` → `nx_ui_key_from_i64`.
+    UiKeyFromI64,
+    /// `ui::Key::from(str|String)` → `nx_ui_key_from_str`.
+    UiKeyFromStr,
+    /// `ui::__state_slot::<T>(ctx, ordinal, thunk)` → `nx_ui_state_slot`
+    /// plus a fresh-guarded initializer call; args = `[ctx, ordinal, closure]`,
+    /// `T` is the closure's return type.
+    UiStateSlot,
+    /// `state.get()` → `nx_ui_state_read`; args = `[state]`, dest = `T`.
+    UiStateGet,
+    /// `state.set(v)` → `nx_ui_state_write`; args = `[state, value]`.
+    UiStateSet,
+    /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new`;
+    /// args = `[closure]`, dest = `Handler<E>`.
+    UiHandlerNew,
+    /// `ui::__hook_mount/update/unmount(ctx, closure)` → `nx_ui_hook`;
+    /// args = `[ctx, closure]`, `kind` is `NX_UI_HOOK_*`.
+    UiHook { kind: u8 },
 }
 
 /// Target of a [`TerminatorKind::Call`].

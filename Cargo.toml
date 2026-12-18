@@ -26,6 +26,7 @@ members = [
     "runtime/nexa-http",
     "runtime/nexa-db",
     "runtime/nexa-platform",
+    "runtime/nexa-ui",
     "backend/nexa-server",
     "tools/nexa-bench",
 ]
@@ -66,5 +67,6 @@ nexa-tls = { path = "runtime/nexa-tls" }
 nexa-http = { path = "runtime/nexa-http" }
 nexa-db = { path = "runtime/nexa-db" }
 nexa-platform = { path = "runtime/nexa-platform" }
+nexa-ui = { path = "runtime/nexa-ui" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }

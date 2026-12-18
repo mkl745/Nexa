@@ -34,6 +34,77 @@ pub const E_LINK: &str = "E0921";
 /// Diagnostic code: feature requires a runtime profile not active in this build (`ADR-0006`).
 pub const E_UNSUPPORTED_PROFILE: &str = "E0801";
 
+/// Manifest runtime profile (`[runtime] profile`), carried through the
+/// compile pipeline into codegen so availability checks (X-27) and artifact
+/// metadata reflect the package's declared profile.
+///
+/// The mapping to available library modules follows `docs/ui/UI_LANGUAGE.md`
+/// §1.5: the `ui` module follows the ordinary library-availability rule, so
+/// `core` (which promises no allocator) cannot provide it. Which profiles
+/// provide `ui` beyond that floor is a `STANDARD_LIBRARY_SPEC` §2 matter owned
+/// by 9B/9G; the set below is the minimal implementation needed for X-27.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuntimeProfile {
+    /// `nxr-core` minimal runtime (manifest default).
+    #[default]
+    Core,
+    /// Async runtime profile.
+    Async,
+    /// Server runtime profile.
+    Server,
+    /// Mobile runtime profile.
+    Mobile,
+    /// Development/test runtime profile.
+    Dev,
+}
+
+impl RuntimeProfile {
+    /// Lowercase name used in manifests and metadata.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Async => "async",
+            Self::Server => "server",
+            Self::Mobile => "mobile",
+            Self::Dev => "dev",
+        }
+    }
+
+    /// Parses a manifest runtime profile name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "core" => Some(Self::Core),
+            "async" => Some(Self::Async),
+            "server" => Some(Self::Server),
+            "mobile" => Some(Self::Mobile),
+            "dev" => Some(Self::Dev),
+            _ => None,
+        }
+    }
+
+    /// Whether this profile provides the `ui` library module (X-27).
+    ///
+    /// `core` cannot: it promises no allocator and `ui::Node` trees allocate
+    /// (`docs/ui/UI_LANGUAGE.md` §1.5). Every other profile does for the
+    /// purposes of this Phase 09 check.
+    #[must_use]
+    pub const fn provides_ui(self) -> bool {
+        !matches!(self, Self::Core)
+    }
+}
+
+/// Emission-time message for a module that the active runtime profile does
+/// not provide (`E0801`, X-27 wording from `docs/ui/UI_LANGUAGE.md` §11.2).
+#[must_use]
+pub fn module_unavailable_message(module: &str, profile: RuntimeProfile) -> String {
+    format!(
+        "module `{module}` is not available in profile `{}` (allocator-capable profile required)",
+        profile.as_str()
+    )
+}
+
 /// Build profile controlling default optimization, debug info, and stripping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BuildProfile {
@@ -167,6 +238,11 @@ pub struct CodegenOptions {
     pub source_date_epoch: Option<u64>,
     /// MIR optimization statistics to embed in artifact metadata.
     pub opt_stats: OptStats,
+    /// Runtime profile declared by the package manifest (`[runtime] profile`).
+    /// Controls library-availability checks at emission (X-27) and is recorded
+    /// in artifact metadata. Defaults to [`RuntimeProfile::Core`], matching the
+    /// manifest default.
+    pub runtime_profile: RuntimeProfile,
 }
 
 impl CodegenOptions {
@@ -196,6 +272,7 @@ impl CodegenOptions {
             reproducible: true,
             source_date_epoch: None,
             opt_stats: OptStats::default(),
+            runtime_profile: RuntimeProfile::default(),
         }
     }
 }
@@ -233,7 +310,8 @@ pub struct ArtifactMetadata {
     pub exported_symbols: Vec<String>,
     /// Number of monomorphized MIR functions compiled.
     pub mir_functions: usize,
-    /// Runtime profile active during compilation (`nxr-core`).
+    /// Runtime profile active during compilation (manifest `[runtime] profile`,
+    /// e.g. `core` / `server`).
     pub runtime_profile: String,
     /// MIR optimization statistics.
     pub opt_stats: OptStats,

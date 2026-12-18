@@ -267,6 +267,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-ui"
+version = "0.1.0"
+
+[[package]]
 name = "tinyvec"
 version = "1.13.3"
 

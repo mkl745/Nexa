@@ -135,7 +135,7 @@ impl CodegenBackend for C11Backend {
             sha256: digest.clone(),
             exported_symbols,
             mir_functions: mir.program().functions.len(),
-            runtime_profile: "nxr-core".into(),
+            runtime_profile: options.runtime_profile.as_str().into(),
             opt_stats: options.opt_stats.clone(),
         };
 

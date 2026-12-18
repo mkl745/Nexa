@@ -338,8 +338,16 @@ impl<'a> MonoCtx<'a> {
                 .all(|v| v.fields.iter().all(|&t| self.program.types.is_copy(t)));
         let is_unit_enum =
             info.kind == HirDefKind::Enum && variants.iter().all(|v| v.fields.is_empty());
+        // Opaque UI handle adts (docs/ui/UI_LANGUAGE.md §9.3.6/§9.3.7:
+        // Context and State are `Copy`; nodes, keys and handlers are value
+        // handles into the runtime arenas) copy as plain `uint64_t`s.
+        let is_ui_handle = info.opaque
+            && matches!(
+                info.name.as_str(),
+                "Node" | "State" | "Handler" | "Key" | "Context"
+            );
         let is_copy = drop_fn.is_none()
-            && !info.opaque
+            && (!info.opaque || is_ui_handle)
             && (matches!(
                 role,
                 AdtRole::Option | AdtRole::Result | AdtRole::IoError | AdtRole::TryFromError
@@ -3607,6 +3615,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let _ = expected;
         match kind {
             HirCallKind::Function { symbol, substs } => {
+                // Builtin UI elements (`ui::Text`, `ui::Fragment`, …) are
+                // semantic component symbols with no HIR function body; their
+                // canonical path is published in `builtin_fns` (see HIR
+                // lowering). Route them through the builtin path instead of
+                // monomorphizing a function that does not exist (X-27: until
+                // the UI runtime ops land they lower to the unsupported-profile
+                // placeholder, which emission gates on).
+                if let Some(path) = self.mono.hir.builtin_fns.get(symbol).cloned() {
+                    return self.lower_builtin_fn(&path, args, expr.ty, span);
+                }
                 let mut map = BTreeMap::new();
                 for &(p, t) in substs {
                     map.insert(p, self.mono_ty(t, span));
@@ -3926,6 +3944,21 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         (self.read_place(Place::local(dest), ret_ty, span), ret_ty)
     }
 
+    /// Lowers one expression into a fresh temporary so UI runtime ops always
+    /// receive addressable places (state writes take `&value`, closures are
+    /// bound before thunk construction).
+    fn lower_ui_operand(&mut self, e: &HirExpr) -> Operand {
+        let (op, ty) = self.lower_expr(e, None);
+        let tmp = self.alloc_temp(ty, e.span);
+        self.emit_assign_local(tmp, Rvalue::Use(op), e.span);
+        self.read_place(Place::local(tmp), ty, e.span)
+    }
+
+    /// [`Self::lower_ui_operand`] over a whole argument list, in order.
+    fn lower_ui_args(&mut self, args: &[HirExpr]) -> Vec<Operand> {
+        args.iter().map(|a| self.lower_ui_operand(a)).collect()
+    }
+
     fn lower_builtin_fn(
         &mut self,
         path: &str,
@@ -3935,6 +3968,36 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     ) -> (Operand, MirTyId) {
         let ret_ty = self.mono_ty(expr_ty, span);
         match path {
+            // `ui::__state_slot::<T>(__ctx, ord, || init)` → `State<T>` (§9.3.1).
+            "ui::__state_slot" => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiStateSlot, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // `ui::__hook_{mount,update,unmount}(__ctx, closure)` (§9.3.1).
+            "ui::__hook_mount" | "ui::__hook_update" | "ui::__hook_unmount" => {
+                let kind = match path {
+                    "ui::__hook_mount" => 0u8,
+                    "ui::__hook_update" => 1u8,
+                    _ => 2u8,
+                };
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiHook { kind }, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // Builtin element call head `K(__cσ, props…)` (§4.7/§9.3.2).
+            p if p.starts_with("ui::") && is_builtin_element(&p["ui::".len()..]) => {
+                let ops = self.lower_ui_args(args);
+                let name = p["ui::".len()..].to_string();
+                (
+                    self.emit_rt_call(RuntimeOp::UiElement { name }, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
             "std::console::print" => {
                 let Some(arg) = args.first() else {
                     return self.unit_op();
@@ -4057,6 +4120,57 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     ) -> (Operand, MirTyId) {
         let ret_ty = self.mono_ty(expr_ty, span);
         match (owner, name) {
+            // `ui::Handler::new(closure)` (rule H) → `Handler<E>` (§9.3.1).
+            ("Handler", "new") => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiHandlerNew, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // `ui::Key::none()/index(i)/from(K)` → the key constructors (§9.3.4).
+            ("Key", "none") => (
+                self.emit_rt_call(RuntimeOp::UiKeyNone, Vec::new(), ret_ty, span),
+                ret_ty,
+            ),
+            ("Key", "index") => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiKeyIndex, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            ("Key", "from") => {
+                let arg_ty = self.mono_ty(args[0].ty, args[0].span);
+                let base = {
+                    let mut t = arg_ty;
+                    while let MirTy::Ref(i) | MirTy::MutRef(i) = *self.mono.program.types.get(t) {
+                        t = i;
+                    }
+                    t
+                };
+                let key_op = match self.mono.program.types.get(base) {
+                    MirTy::I8
+                    | MirTy::I16
+                    | MirTy::I32
+                    | MirTy::I64
+                    | MirTy::I128
+                    | MirTy::Isize
+                    | MirTy::U8
+                    | MirTy::U16
+                    | MirTy::U32
+                    | MirTy::U64
+                    | MirTy::U128
+                    | MirTy::Usize => RuntimeOp::UiKeyFromI64,
+                    MirTy::Str | MirTy::String => RuntimeOp::UiKeyFromStr,
+                    _ => RuntimeOp::UnsupportedProfile {
+                        feature: "nxr-sys".into(),
+                        symbol: format!("{owner}::{name}"),
+                    },
+                };
+                let ops = self.lower_ui_args(args);
+                (self.emit_rt_call(key_op, ops, ret_ty, span), ret_ty)
+            }
             ("String", "new") => {
                 let out = self.emit_rt_call(RuntimeOp::StringNew, Vec::new(), ret_ty, span);
                 (out, ret_ty)
@@ -4154,6 +4268,37 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     ) -> (Operand, MirTyId) {
         let ret_ty = self.mono_ty(expr_ty, span);
         match (owner, name) {
+            // `Context::child(slot, key)` / `Context::keyed(key)` → frames (§9.3.3).
+            ("Context", "child") => {
+                let mut ops = vec![self.lower_ui_operand(receiver)];
+                ops.extend(self.lower_ui_args(args));
+                (
+                    self.emit_rt_call(RuntimeOp::UiContextChild, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            ("Context", "keyed") => {
+                let mut ops = vec![self.lower_ui_operand(receiver)];
+                ops.extend(self.lower_ui_args(args));
+                (
+                    self.emit_rt_call(RuntimeOp::UiContextKeyed, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // `State::get()` → read; `State::set(v)` → write (§9.3.5).
+            ("State", "get") => {
+                let ops = vec![self.lower_ui_operand(receiver)];
+                (
+                    self.emit_rt_call(RuntimeOp::UiStateGet, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            ("State", "set") => {
+                let mut ops = vec![self.lower_ui_operand(receiver)];
+                ops.extend(self.lower_ui_args(args));
+                let out = self.emit_rt_call(RuntimeOp::UiStateSet, ops, ret_ty, span);
+                (out, ret_ty)
+            }
             ("String", "len_bytes") => {
                 let st = self.mono.program.types.intern(MirTy::String);
                 let rt = self.mono.intern_ref(st, false);
@@ -4775,4 +4920,25 @@ fn is_c_keyword(s: &str) -> bool {
             | "stdout"
             | "stderr"
     )
+}
+
+/// Builtin element kinds (docs/ui/UI_LANGUAGE.md §4.7): `ui::*` call heads
+/// lowered directly to [`RuntimeOp::UiElement`] (never user components,
+/// §9.1/§9.4).
+const UI_BUILTIN_ELEMENTS: &[&str] = &[
+    "Column",
+    "Row",
+    "Stack",
+    "Scroll",
+    "Fragment",
+    "Spacer",
+    "Text",
+    "Button",
+    "TextField",
+    "Image",
+];
+
+/// Whether `name` (without the `ui::` prefix) is a builtin element call head.
+fn is_builtin_element(name: &str) -> bool {
+    UI_BUILTIN_ELEMENTS.contains(&name)
 }

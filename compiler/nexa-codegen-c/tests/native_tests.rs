@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nexa_ast::Surface;
 use nexa_codegen::{
     ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
-    E_UNSUPPORTED_PROFILE, OverflowMode, Sanitizer, TargetSpec, discover_toolchain, sha256,
+    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec, discover_toolchain,
+    sha256,
 };
 use nexa_codegen_c::C11Backend;
 use nexa_hir::{lower_to_hir, verify_hir};
@@ -44,6 +45,50 @@ fn build_file(
     sanitizers: Vec<Sanitizer>,
     strip: bool,
     link_args: Vec<String>,
+) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
+    build_file_with(
+        path, out_path, kind, opt, overflow, sanitizers, strip, link_args, None,
+    )
+}
+
+/// [`build_file`] with an explicit runtime profile (the plain helper always
+/// analyses against the default `core` profile).
+#[allow(clippy::too_many_arguments)]
+fn build_file_profiled(
+    path: &Path,
+    out_path: &Path,
+    kind: ArtifactKind,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+    strip: bool,
+    link_args: Vec<String>,
+    runtime_profile: RuntimeProfile,
+) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
+    build_file_with(
+        path,
+        out_path,
+        kind,
+        opt,
+        overflow,
+        sanitizers,
+        strip,
+        link_args,
+        Some(runtime_profile),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_file_with(
+    path: &Path,
+    out_path: &Path,
+    kind: ArtifactKind,
+    opt: OptLevel,
+    overflow: OverflowMode,
+    sanitizers: Vec<Sanitizer>,
+    strip: bool,
+    link_args: Vec<String>,
+    runtime_profile: Option<RuntimeProfile>,
 ) -> Result<CodegenOutput, nexa_diag::Diagnostics> {
     let src = fs::read_to_string(path).unwrap();
     let mut sources = SourceMap::new();
@@ -91,7 +136,33 @@ fn build_file(
     opts.strip = strip;
     opts.link_args = link_args;
     opts.opt_stats = stats;
+    if let Some(profile) = runtime_profile {
+        opts.runtime_profile = profile;
+    }
     C11Backend.emit_and_link(&verified, &sources, &opts)
+}
+
+/// docs/ui/UI_LANGUAGE.md §10.1 V-01 — children property, state, handler,
+/// conditional. The canonical end-to-end UI fixture.
+fn v01_toggle_source() -> String {
+    concat!(
+        "use std::collections::Vec;\n",
+        "use ui::{State, ClickEvent};\n",
+        "\n",
+        "pub component Toggle(label: borrow str, take children: Vec<ui::Node>) {\n",
+        "    state open: Bool = false\n",
+        "\n",
+        "    view {\n",
+        "        Column(gap: 4.0) {\n",
+        "            Button(label: label, on_click: move |_| open.set(!open.get()))\n",
+        "            if open.get() {\n",
+        "                { children }\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    )
+    .to_string()
 }
 
 fn build_and_run_src(
@@ -598,5 +669,239 @@ fn async_example_rejected_with_e0801() {
         err
     );
     assert!(!obj.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// X-27 codegen backstop: emission of a program that references `ui` types
+/// fails with E0801 when the codegen runtime profile does not provide `ui`
+/// (the default `core`), naming the module and the profile. Non-UI programs
+/// under the same default are covered by every other test in this file.
+#[test]
+fn ui_component_in_core_profile_rejected_with_e0801() {
+    let dir = tmp_dir("uigate");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "pub component Greet(label: borrow str) {\n\
+         \x20   view { Text(text: label) }\n\
+         }\n\
+         \n\
+         fn main() -> () {}\n",
+    )
+    .unwrap();
+    let obj = dir.join("out.o");
+    let err = build_file(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .expect_err("UI in core profile must fail with E0801");
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_PROFILE),
+        "expected {E_UNSUPPORTED_PROFILE}, got {:?}",
+        err
+    );
+    assert!(
+        err.as_slice().iter().any(|d| d
+            .message
+            .contains("module `ui` is not available in profile `core`")),
+        "expected the X-27 module/profile message, got {:?}",
+        err
+    );
+    assert!(!obj.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Sub-task 3 (X-27 positive case, deferred from sub-task 1 — report
+/// §4/§11): with UI emission implemented, a `server`-profile component
+/// containing UI builtins compiles to an object with `nxr_ui` embedded.
+#[test]
+fn ui_component_in_server_profile_builds_object() {
+    let dir = tmp_dir("uiserver");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, v01_toggle_source()).unwrap();
+    let obj = dir.join("out.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("server-profile UI component must build");
+    assert!(obj.exists(), "object artifact must be produced");
+    let c = out.emitted_c.expect("emitted C source");
+    // Embedded runtime + generated calls for each builtin family (V-01).
+    assert!(c.contains("NXR_UI_EMBEDDED"), "nxr_ui must be embedded");
+    assert!(c.contains("nx_ui_state_slot(_"), "state slot call");
+    assert!(c.contains("nx_ui_handler_new("), "handler new call");
+    assert!(c.contains("nx_ui_element(_"), "element call");
+    assert!(c.contains("nx_ui_context_child(_"), "context child call");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The X-27 backstop must catch UI handle types with generics
+/// (`Handler<T>` — `display_name` carries the arguments), not just the
+/// monomorphic `Node`/`Context` signatures.
+#[test]
+fn handler_typed_component_in_core_profile_rejected_with_e0801() {
+    let dir = tmp_dir("uihandler");
+    let nx = dir.join("main.nx");
+    fs::write(
+        &nx,
+        "use ui::Handler;\n\
+         pub component Modal(take on_close: Handler<()>) {\n\
+         \x20   view { Text(text: \"hi\") }\n\
+         }\n\
+         \n\
+         fn main() -> () {}\n",
+    )
+    .unwrap();
+    let obj = dir.join("out.o");
+    let err = build_file(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+    )
+    .expect_err("Handler-typed UI in core profile must fail with E0801");
+    assert!(
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_PROFILE),
+        "expected {E_UNSUPPORTED_PROFILE}, got {:?}",
+        err
+    );
+    assert!(
+        err.as_slice().iter().any(|d| d
+            .message
+            .contains("module `ui` is not available in profile `core`")),
+        "expected the X-27 module/profile message, got {:?}",
+        err
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Sub-task 4 — V-01 end-to-end (docs/ui/UI_LANGUAGE.md §10.1): parse →
+/// sema → HIR → MIR → C → object → harness main → cc → run, with the
+/// inspectable in-memory tree as the observable output. The harness passes
+/// one `Text` child; the toggle starts closed, so the child must NOT be
+/// embedded (`count` stays 2) — the §9.3.1 conditional is observable.
+#[test]
+fn v01_toggle_end_to_end_dumps_tree() {
+    let dir = tmp_dir("v01e2e");
+    let nx = dir.join("main.nx");
+    fs::write(&nx, v01_toggle_source()).unwrap();
+    let obj = dir.join("toggle.o");
+    let out = build_file_profiled(
+        &nx,
+        &obj,
+        ArtifactKind::Object,
+        OptLevel::O0,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .expect("V-01 must compile to an object");
+    assert!(obj.exists());
+    let mut c = out.emitted_c.expect("emitted C source");
+
+    // `Vec<ui::Node>` parameter type from Toggle's forward declaration.
+    let sig = c
+        .lines()
+        .find(|l| l.contains("nx_u_Toggle(") && l.contains(';'))
+        .expect("Toggle forward declaration")
+        .to_string();
+    let vec_ty = sig
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|tok| tok.starts_with("nx_vec_"))
+        .expect("Vec parameter type in the Toggle signature")
+        .to_string();
+
+    // Harness: root context, a `Text` child passed as `children`, call the
+    // component, print the tree (embedded nxr_ui is in this same TU).
+    let harness = format!(
+        r#"/* --- V-01 end-to-end harness (test only) --- */
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    nx_str label = {{ (const uint8_t *)"toggle", 6u }};
+    nx_ui_prop cp[2];
+    cp[0] = (nx_ui_prop){{ "text", NX_UIV_STR, {{ .s = {{ (const uint8_t *)"child", 5u }} }} }};
+    cp[1] = (nx_ui_prop){{ "role", NX_UIV_NONE, {{ {{0}} }} }};
+    uint64_t child = nx_ui_element(root, "Text", 2, cp);
+    {vec_ty} kids = {{0}};
+    kids.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids.cap = 1;
+    kids.ptr[0] = child;
+    kids.len = 1;
+    uint64_t res = nx_u_Toggle(root, label, kids);
+    printf("count=%zu\n", nx_ui_node_count(res));
+    nx_ui_dump(res);
+    return 0;
+}}
+"#
+    );
+    c.push_str(&harness);
+    let c_path = dir.join("v01_e2e.c");
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join("v01_e2e");
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fno-fast-math",
+            "-fvisibility=hidden",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("failed to spawn cc");
+    assert!(
+        comp.status.success(),
+        "harness must compile clean under -Werror:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&bin).output().expect("exec failed");
+    assert!(
+        run.status.success(),
+        "harness run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout,
+        "count=2\n\
+         Column(gap: 4, padding: <none>, align: <none>)\n\
+         \x20 Button(label: \"toggle\", on_click: <handler#1>, enabled: <none>, a11y_label: <none>)\n",
+        "V-01 tree dump must match exactly (child not embedded while closed)"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
