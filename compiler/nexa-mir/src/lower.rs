@@ -4308,6 +4308,48 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let out = self.emit_rt_call(RuntimeOp::UiStateReplace, ops, ret_ty, span);
                 (out, ret_ty)
             }
+            // `State::with(f)` → a synchronous typed closure adapter.  The
+            // closure value is materialized by `lower_ui_operand`, just like
+            // handler/hook closures; its `ClosureDef` retains the concrete
+            // parameter and result types needed by C codegen.
+            ("State", "with") => {
+                let mut ops = vec![self.lower_ui_operand(receiver)];
+                ops.extend(self.lower_ui_args(args));
+                let closure_ty = match ops.get(1) {
+                    Some(Operand::Copy(place)) | Some(Operand::Move(place)) => {
+                        self.compute_place_ty(place)
+                    }
+                    Some(Operand::Constant(c)) => c.ty,
+                    None => self.mono.error_ty,
+                };
+                // Frozen sema guarantees the `|borrow T| -> R` shape.  Carry
+                // the payload type explicitly in the runtime op so codegen
+                // does not confuse it with the result type `R`.
+                let slot_ty = match self.mono.program.types.get(closure_ty).clone() {
+                    MirTy::Closure(cid) => {
+                        let cl = self.mono.program.types.closure(cid).clone();
+                        match cl.param_tys.as_slice() {
+                            [param] => match self.mono.program.types.get(*param).clone() {
+                                MirTy::Ref(inner) => inner,
+                                _ => self.mono.error_ty,
+                            },
+                            _ => self.mono.error_ty,
+                        }
+                    }
+                    _ => self.mono.error_ty,
+                };
+                let out = self.emit_rt_call(
+                    RuntimeOp::UiStateWith {
+                        slot: slot_ty,
+                        closure: closure_ty,
+                        dest_type: ret_ty,
+                    },
+                    ops,
+                    ret_ty,
+                    span,
+                );
+                (out, ret_ty)
+            }
             ("String", "len_bytes") => {
                 let st = self.mono.program.types.intern(MirTy::String);
                 let rt = self.mono.intern_ref(st, false);

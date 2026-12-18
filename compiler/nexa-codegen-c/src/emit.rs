@@ -1775,6 +1775,15 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "      {dst} = _sr{h}; }}");
             }
+            RuntimeOp::UiStateWith { .. } => {
+                // Temporary exhaustive-match stub; the typed adapter is
+                // implemented in the following codegen step.
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "State::with typed closure adapter is not implemented yet".to_string(),
+                );
+            }
             RuntimeOp::UiHandlerNew => {
                 let Some(thunk) = self.ui_thunk_expr(&args[0].0, args[0].1, span) else {
                     return;

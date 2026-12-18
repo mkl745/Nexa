@@ -141,3 +141,20 @@ the corresponding commits are completed.
 - **Frozen stages:** no parser, sema, or HIR lowering change is required or
   planned. If implementation exposes a need for one, work will stop and the
   exact gap will be reported instead of patching it silently.
+
+## 7. Step 3 — MIR RuntimeOp
+
+- Added `RuntimeOp::UiStateWith { slot, closure, dest_type }` in
+  `compiler/nexa-mir/src/ir.rs`; the fields carry payload `T`, closure value
+  type, and result `R`, respectively.
+- Added the `("State", "with")` arm in
+  `compiler/nexa-mir/src/lower.rs::lower_builtin_method`, beside `get`, `set`,
+  and `replace`. It materializes `[state, closure]` through the existing UI
+  operand helpers and emits the call with destination `R`.
+- Expected contract: closure parameter `&T`, closure return `R`, destination
+  `R`, and payload `T`. `verify.rs` has only a generic `Callee::Runtime(_)`
+  arm (no per-runtime-op checks), so these invariants are not independently
+  enforced by MIR verification; codegen checks them at emission.
+- A temporary E0920 codegen stub keeps the exhaustive match buildable for this
+  MIR-only commit. The full 605-test workspace suite remains green.
+- Commit: this commit (hash recorded in §13 after the final report update).
