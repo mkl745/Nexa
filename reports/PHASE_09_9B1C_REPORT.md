@@ -46,7 +46,8 @@ Neither RUNTIME_API nor STATE_MODEL changed.
 None.
 
 ## 13. Commits Created
-Report-only commits listed below.
+- 3ada7e5 — docs: record State::update design and unresolved nested reads (this report only).
+- HEAD — docs: finalize blocked 9B.1c report (this report only).
 
 ## 14. What Was NOT Done
 Steps 3–7 deferred by the mandatory stop. Frozen stages untouched.
