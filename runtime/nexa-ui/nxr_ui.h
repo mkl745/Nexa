@@ -15,9 +15,12 @@
  *
  * Handle convention: every opaque `ui` value (`Node`, `Context`, `State<T>`,
  * `Handler<E>`, `Key`) is a `struct { uint64_t h; }` in generated code and
- * crosses this ABI as a plain `uint64_t`. Handles are arena indices (1-based;
- * 0 is the null handle) scoped per arena — pass a handle back only to the
- * family that produced it.
+ * crosses this ABI as a plain `uint64_t`. Most handles are arena indices
+ * (1-based; 0 is the null handle) scoped per arena — pass a handle back only
+ * to the family that produced it.  Handles returned by
+ * `nx_ui_handler_new_erased` additionally carry a generation counter in their
+ * upper 32 bits (ADR-0020 / STATE_MODEL §14.1); they are opaque integers and
+ * must go back to the handler entry points, not into index arithmetic.
  */
 #ifndef NXR_UI_H
 #define NXR_UI_H
@@ -66,12 +69,14 @@ typedef struct {
     } v;
 } nx_ui_prop;
 
-/* Escaping-closure payload handed to `Handler::new` / `ui::__hook_*`.
+/* LEGACY escaping-closure payload handed to `Handler::new` / `ui::__hook_*`.
  * `fn` is the generated closure entry point cast to `uint64_t`; `env` points
  * at the generated closure environment struct (NULL when the closure captures
- * nothing). Invocation through this representation is deliberately NOT
- * implemented here: OQ-UI-16 (how Backend 0 represents an erased escaping
- * closure for calling) stays open, and no runtime path calls these yet. */
+ * nothing).  OQ-UI-16 is resolved by ADR-0020: this thunk is not a callable
+ * ownership representation (its `env` dangles after render returns and `fn`
+ * is per-closure typed), so it is retained only for pre-ADR-0020 codegen and
+ * no runtime path invokes or drops it.  The callable representation is the
+ * erased handle table below. */
 typedef struct {
     uint64_t fn;
     void *env;
@@ -136,7 +141,94 @@ int64_t nx_ui_state_with(uint64_t state, size_t size,
                          void *env, void *out);
 
 /* -- handlers (§9.3.5 rule H: `ui::Handler::new`) ------------------------ */
+/* LEGACY thunk form (pre-ADR-0020 codegen, design-b §4.1).  Stores the
+ * 24-byte thunk by value and never invokes or drops it; the `env` pointer it
+ * stores is a render-stack local and dangles (design-b §4.1).  Kept
+ * unchanged so existing codegen and its tests keep working; 9B.2-impl-b
+ * replaces its call sites with the erased form below. */
 uint64_t nx_ui_handler_new(nx_ui_thunk thunk);
+
+/* -- erased escaping closures (ADR-0020 Option C, STATE_MODEL §14.1) ----
+ *
+ * `Handler<E>` is an integer handle encoding a packed `(idx, gen)` pair into
+ * a UI-executor-local table.  Each slot is
+ *
+ *     { call, drop_fn, env, env_size, gen, refs, live }
+ *
+ * and owns a heap copy of the closure environment, which is what fixes the
+ * dangling-env bug: generated code still passes `&stack_local` plus
+ * `sizeof(env)`; the runtime copies it and owns the copy.
+ *
+ * Handle arithmetic: 0 is the null handle; a live handle is
+ * `((uint64_t)gen << 32) | idx` with a 1-based `idx`.  Handles are opaque:
+ * generated code stores the `uint64_t` and passes it back, never decoding it.
+ *
+ * Ownership rules (STATE_MODEL §14.1):
+ *  - `nx_ui_handler_new_erased` copies the environment, creates a live slot
+ *    with `refs == 1`, and returns the owner's handle.
+ *  - `nx_ui_handler_retain` adds one reference (`Handler::clone`; no
+ *    allocation) and returns the same handle.
+ *  - `nx_ui_handler_call` checks `live && gen`, takes a temporary reference
+ *    across the adapter invocation, then releases it.  A stale handle (entry
+ *    already released and reclaimed, generation advanced) is a contract
+ *    violation: the adapter is NOT invoked, the process panics and aborts
+ *    (ADR-0005).  The temporary reference is what makes a reentrant
+ *    replace/drop from inside the adapter safe.
+ *  - `nx_ui_handler_replace(old, new)` transfers the caller's already-owned
+ *    reference for `new` into the committed slot and releases exactly the old
+ *    committed reference.  Outstanding retained clones of `old` stay valid;
+ *    `replace(h, h)` is a no-op.
+ *  - `nx_ui_handler_drop` releases one reference.  The final release runs the
+ *    environment drop glue exactly once, frees the environment, marks the
+ *    slot dead, and advances the slot generation before the slot is reusable.
+ *
+ * The table, the (non-atomic) reference counts and dispatch are confined to
+ * the UI executor (ADR-0020; X-29 stays blocked).  Reference counts are
+ * intentionally not atomic. */
+
+/* Adapter: erases a per-closure typed `static R nx_fn_closure_N(nx_cl_N*, E)`
+ * to a uniform call ABI.  `env` is the runtime-owned environment copy,
+ * `event_ptr` the caller-owned event payload, `event_size` its size in bytes
+ * (ABI metadata; it is forwarded, not validated against a stored type). */
+typedef void (*nx_ui_erased_call)(void *env, void *event_ptr,
+                                  size_t event_size);
+/* Environment drop glue: field-wise drop of the owned captures.  MAY be NULL
+ * when the environment owns nothing.  Runs exactly once, at final release,
+ * before the environment bytes are freed. */
+typedef void (*nx_ui_erased_drop)(void *env);
+
+/* Packed handle shape (§14.1).  Not part of the generated-code surface; the
+ * runtime exposes pack/unpack so codegen only ever handles a `uint64_t`. */
+typedef struct {
+    uint32_t idx; /* 1-based slot index; 0 is the null handle */
+    uint32_t gen; /* slot generation; advances at final release */
+} nx_ui_href;
+
+uint64_t nx_ui_href_pack(nx_ui_href href);
+nx_ui_href nx_ui_href_unpack(uint64_t handle);
+
+/* Create: heap-copies `env` (size `env_size`; `env == NULL` with
+ * `env_size == 0` is the capture-less case), records the adapter and drop
+ * glue, and returns a live handle with one reference. */
+uint64_t nx_ui_handler_new_erased(nx_ui_erased_call call,
+                                  nx_ui_erased_drop drop_fn,
+                                  const void *env, size_t env_size);
+/* `Handler::clone`: add one reference, return the same handle. */
+uint64_t nx_ui_handler_retain(uint64_t handle);
+/* Invoke the adapter with the runtime-owned environment and the event.
+ * Panics + aborts on a stale handle, without invoking the adapter. */
+void nx_ui_handler_call(uint64_t handle, void *event_ptr, size_t event_size);
+/* Stale-safe variant used where the runtime owns a droppable event payload:
+ * on a stale handle `event_drop(event_ptr)` runs first, then the panic +
+ * abort (STATE_MODEL §14.1).  `event_drop` may be NULL (payload holds no
+ * owned fields). */
+void nx_ui_handler_call_with_drop(uint64_t handle, void *event_ptr,
+                                  size_t event_size,
+                                  nx_ui_erased_drop event_drop);
+/* Release the old committed reference and adopt `new` as committed. */
+void nx_ui_handler_replace(uint64_t old_handle, uint64_t new_handle);
+/* Release one reference; the final release runs drop glue and frees. */
+void nx_ui_handler_drop(uint64_t handle);
 
 /* -- lifecycle hooks (§9.3.1 `ui::__hook_*`) ----------------------------- */
 void nx_ui_hook(uint64_t ctx, int kind, nx_ui_thunk thunk);

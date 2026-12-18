@@ -52,6 +52,19 @@ typedef struct {
     nx_ui_thunk thunk;
 } nx_ui_handler_rec;
 
+/* One entry of the erased-handler table (ADR-0020 Option C, STATE_MODEL
+ * §14.1).  `env` is a runtime-owned heap copy of the generated closure
+ * environment, which is what makes the representation escaping-safe. */
+typedef struct {
+    nx_ui_erased_call call; /* per-closure adapter; NULL when dead */
+    nx_ui_erased_drop drop; /* env drop glue, or NULL (no owned fields) */
+    void *env;              /* heap-owned environment copy, or NULL */
+    size_t env_size;
+    uint32_t gen;  /* advances at final release; never wraps */
+    size_t refs;   /* non-atomic: UI-executor-confined (§14.1) */
+    bool live;
+} nx_ui_hslot;
+
 typedef struct {
     uint64_t ctx;
     int kind;
@@ -81,6 +94,18 @@ static struct {
     size_t len;
     size_t cap;
 } nxui_handlers;
+
+/* Erased-handler table.  `items` holds `len` slots; dead slots are tracked in
+ * `free_idx` (0-based) and reused, with `gen` already advanced, so a stale
+ * handle can never match.  Growth is amortized capacity doubling. */
+static struct {
+    nx_ui_hslot *items;
+    size_t len;
+    size_t cap;
+    size_t *free_idx;
+    size_t nfree;
+    size_t free_cap;
+} nxui_hslots;
 
 static struct {
     nx_ui_hook_rec *items;
@@ -365,6 +390,206 @@ uint64_t nx_ui_handler_new(nx_ui_thunk thunk) {
                                     sizeof(nx_ui_handler_rec));
     nxui_handlers.items[nxui_handlers.len++].thunk = thunk;
     return (uint64_t)nxui_handlers.len;
+}
+
+/* -- erased handler table (ADR-0020 Option C / STATE_MODEL §14.1) --------- */
+
+uint64_t nx_ui_href_pack(nx_ui_href href) {
+    return ((uint64_t)href.gen << 32) | (uint64_t)href.idx;
+}
+
+nx_ui_href nx_ui_href_unpack(uint64_t handle) {
+    nx_ui_href href;
+    href.idx = (uint32_t)(handle & 0xFFFFFFFFu);
+    href.gen = (uint32_t)(handle >> 32);
+    return href;
+}
+
+static NX_NORETURN void nxui_handler_stale(const char *what) {
+    char msg[128];
+    /* ADR-0020/§14.1: a stale handle is a detected contract violation
+     * (panic + abort, ADR-0005), never undefined behavior. */
+    (void)snprintf(msg, sizeof msg, "handler %s after replace/drop (stale handle)",
+                   what);
+    nx_panic_cstr(msg, "<nxr-ui>", 0);
+}
+
+/* Resolve a handle to its slot.  Returns NULL when the handle is null, out of
+ * range, dead, or carries an outdated generation. */
+static nx_ui_hslot *nxui_hslot_try(uint64_t handle) {
+    nx_ui_href href = nx_ui_href_unpack(handle);
+    if (href.idx == 0 || (size_t)href.idx > nxui_hslots.len) {
+        return NULL;
+    }
+    nx_ui_hslot *slot = &nxui_hslots.items[href.idx - 1];
+    if (!slot->live || slot->gen != href.gen) {
+        return NULL;
+    }
+    return slot;
+}
+
+static nx_ui_hslot *nxui_hslot(uint64_t handle, const char *what) {
+    nx_ui_hslot *slot = nxui_hslot_try(handle);
+    if (slot == NULL) {
+        nxui_handler_stale(what);
+    }
+    return slot;
+}
+
+static void nxui_hslot_push_free(size_t idx) {
+    if (nxui_hslots.nfree == nxui_hslots.free_cap) {
+        size_t next = nxui_hslots.free_cap == 0 ? 8 : nxui_hslots.free_cap * 2;
+        nxui_hslots.free_idx = nx_realloc(nxui_hslots.free_idx,
+                                          next * sizeof(size_t));
+        nxui_hslots.free_cap = next;
+    }
+    nxui_hslots.free_idx[nxui_hslots.nfree++] = idx;
+}
+
+/* Release one reference.  The final release runs the environment drop glue
+ * exactly once, frees the environment, marks the slot dead and advances the
+ * generation BEFORE the slot can be reused (STATE_MODEL §14.1). */
+static void nxui_hslot_release(size_t idx) {
+    nx_ui_hslot *slot = &nxui_hslots.items[idx];
+    if (slot->refs == 0) {
+        nx_panic_cstr("ui handler reference count underflow", "<nxr-ui>", 0);
+    }
+    slot->refs -= 1;
+    if (slot->refs > 0) {
+        return;
+    }
+    /* Final release: take ownership of the entry state, then tear it down so
+     * reentrant runtime access during the drop glue cannot observe a
+     * half-released entry. */
+    nx_ui_erased_drop drop = slot->drop;
+    void *env = slot->env;
+    slot->live = false;
+    slot->call = NULL;
+    slot->drop = NULL;
+    slot->env = NULL;
+    slot->env_size = 0;
+    slot->refs = 0;
+    /* Generation must not wrap: a slot at UINT32_MAX is retired for good
+     * rather than reused, so an old handle can never become valid again. */
+    bool reusable = slot->gen < UINT32_MAX;
+    if (reusable) {
+        slot->gen += 1;
+    }
+    if (drop != NULL) {
+        /* The glue may create/release handlers and grow the table; `idx`
+         * stays valid and is not on the free list yet, so it cannot be
+         * reused underneath us. */
+        drop(env);
+    }
+    nx_free(env);
+    if (reusable) {
+        nxui_hslot_push_free(idx);
+    }
+}
+
+uint64_t nx_ui_handler_new_erased(nx_ui_erased_call call,
+                                  nx_ui_erased_drop drop_fn,
+                                  const void *env, size_t env_size) {
+    if (call == NULL) {
+        nx_panic_cstr("ui handler adapter must not be null", "<nxr-ui>", 0);
+    }
+    if (env_size > 0 && env == NULL) {
+        nx_panic_cstr("ui handler new with a null environment and a nonzero size",
+                      "<nxr-ui>", 0);
+    }
+    size_t idx;
+    nx_ui_hslot *slot;
+    if (nxui_hslots.nfree > 0) {
+        idx = nxui_hslots.free_idx[--nxui_hslots.nfree];
+        slot = &nxui_hslots.items[idx];
+    } else {
+        nxui_hslots.items = nxui_grow(nxui_hslots.items, &nxui_hslots.cap,
+                                      nxui_hslots.len, sizeof(nx_ui_hslot));
+        idx = nxui_hslots.len++;
+        slot = &nxui_hslots.items[idx];
+        slot->gen = 1; /* a fresh slot starts its generation sequence */
+    }
+    /* The runtime owns the environment: copy it out of generated code's
+     * render-stack local (design-b §4.1 dangling-env fix). */
+    void *copy = NULL;
+    if (env_size > 0) {
+        copy = nx_alloc(env_size);
+        memcpy(copy, env, env_size);
+    }
+    slot->call = call;
+    slot->drop = drop_fn;
+    slot->env = copy;
+    slot->env_size = env_size;
+    slot->refs = 1;
+    slot->live = true;
+    nx_ui_href href;
+    href.idx = (uint32_t)(idx + 1);
+    href.gen = slot->gen;
+    return nx_ui_href_pack(href);
+}
+
+uint64_t nx_ui_handler_retain(uint64_t handle) {
+    nx_ui_hslot *slot = nxui_hslot(handle, "retain");
+    slot->refs += 1;
+    return handle;
+}
+
+static void nxui_handler_call_impl(uint64_t handle, void *event_ptr,
+                                   size_t event_size,
+                                   nx_ui_erased_drop event_drop) {
+    nx_ui_hslot *slot = nxui_hslot_try(handle);
+    if (slot == NULL) {
+        /* §14.1: the runtime owns the event payload and must drop it with
+         * its type-specific glue before panicking. */
+        if (event_drop != NULL) {
+            event_drop(event_ptr);
+        }
+        nxui_handler_stale("call");
+    }
+    nx_ui_erased_call call = slot->call;
+    void *env = slot->env;
+    nx_ui_href href = nx_ui_href_unpack(handle);
+    /* Temporary retain across the adapter invocation: a reentrant
+     * replace/drop from inside the adapter cannot reclaim the environment
+     * under the running call (design-b §5.2/§5.3). */
+    slot->refs += 1;
+    call(env, event_ptr, event_size);
+    /* Reacquire by index: the adapter may have grown the table.  The
+     * temporary reference guarantees this slot was not reused. */
+    nxui_hslot_release((size_t)href.idx - 1);
+}
+
+void nx_ui_handler_call(uint64_t handle, void *event_ptr, size_t event_size) {
+    nxui_handler_call_impl(handle, event_ptr, event_size, NULL);
+}
+
+void nx_ui_handler_call_with_drop(uint64_t handle, void *event_ptr,
+                                  size_t event_size,
+                                  nx_ui_erased_drop event_drop) {
+    nxui_handler_call_impl(handle, event_ptr, event_size, event_drop);
+}
+
+void nx_ui_handler_replace(uint64_t old_handle, uint64_t new_handle) {
+    if (old_handle == new_handle) {
+        /* Replacing a committed handler with itself transfers nothing and
+         * releases nothing; releasing would drop the reference the committed
+         * slot still holds. */
+        return;
+    }
+    /* Validate both sides before mutating anything, so a bad `new` handle
+     * does not leave the old reference released. */
+    (void)nxui_hslot(new_handle, "replace (new)");
+    (void)nxui_hslot(old_handle, "replace (old)");
+    nx_ui_href old_href = nx_ui_href_unpack(old_handle);
+    /* The new handle's already-owned reference becomes the committed one
+     * (transfer, not retain); the old committed reference is released. */
+    nxui_hslot_release((size_t)old_href.idx - 1);
+}
+
+void nx_ui_handler_drop(uint64_t handle) {
+    (void)nxui_hslot(handle, "drop");
+    nx_ui_href href = nx_ui_href_unpack(handle);
+    nxui_hslot_release((size_t)href.idx - 1);
 }
 
 void nx_ui_hook(uint64_t ctx, int kind, nx_ui_thunk thunk) {
