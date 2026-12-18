@@ -76,11 +76,16 @@ Current boundaries:
   paths retain their existing limitations.
 - **Rust mirror unchanged.** `runtime/nexa-ui/src/lib.rs` has separate bounds
   and does not gain these non-Copy State operations from this C-backend change.
-- **Hooks are not dispatched.** The component tests compile and run component
-  bodies and emit `nx_ui_hook` registration, but `nx_ui_hook` stores thunks
-  without invoking them. The get_clone hook test invokes its generated thunk
-  directly only as a test harness; this does not resolve OQ-UI-16 or
-  escaping-handler dispatch.
+- **Real UI event dispatch is not wired yet.** `Handler::new` now creates an
+  erased generation-checked handle, generated adapters can be invoked through
+  `Handler::call` or the C ABI, and scope exit releases handles. The committed
+  tree's runtime routing from an input event to its stored handler, plus
+  `ui::run`, remains 9B.4 work; 9B.3 still owns dependency tracking and
+  re-render replacement. Lifecycle `nx_ui_hook` registrations remain on the
+  legacy thunk path and are still stored without invocation. The get_clone hook
+  test directly invokes its generated thunk only as a test harness. OQ-UI-16 is
+  resolved by ADR-0020; this limitation is the remaining runtime wiring, not an
+  open erased-closure design question.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
