@@ -26,7 +26,11 @@ INCOMPLETE
 
 ## 5. Step 1 — UiStateGetClone MIR op
 
-Pending.
+- Variant fields: `RuntimeOp::UiStateGetClone { slot: MirTyId, dest_type: MirTyId }`, placed next to `UiStateGet` in `compiler/nexa-mir/src/ir.rs`.
+- Lowering arm location: `compiler/nexa-mir/src/lower.rs`, `lower_builtin_method`, immediately after the `State::get` arm. `State::get_clone` now emits the new op instead of falling through to `UnsupportedProfile`.
+- Type invariants: `slot` is the monomorphized State payload `T`; `dest_type` is the cloned result type; lowering sets both from the method return type, so `dest_type == slot`. The call has one operand, the State handle, and its destination is `dest_type`. The slot's existence and runtime size remain runtime ABI checks.
+- Verifier: `compiler/nexa-mir/src/verify.rs` has no per-`RuntimeOp` arms; its `Callee::Runtime(_)` arm explicitly delegates runtime-op type validation to construction/codegen. No verifier change was needed.
+- Commit: `feat(mir): add UiStateGetClone RuntimeOp and lowering arm` (this Step-1 commit; its hash is recorded in Git history). A temporary codegen compatibility arm preserves the old E0801 result until Step 2 so this intermediate commit remains buildable and the 686/0 baseline stays green; it is replaced in Step 2.
 
 ## 6. Step 2 — Codegen
 

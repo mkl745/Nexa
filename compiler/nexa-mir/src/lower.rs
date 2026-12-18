@@ -4293,6 +4293,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     ret_ty,
                 )
             }
+            // `State::get_clone()` returns the payload type `T`, so the
+            // monomorphized return type is both the slot payload and the
+            // destination type. Keep both in the op so codegen can check the
+            // invariant instead of inferring it from an unrelated argument.
+            ("State", "get_clone") => {
+                let ops = vec![self.lower_ui_operand(receiver)];
+                let out = self.emit_rt_call(
+                    RuntimeOp::UiStateGetClone {
+                        slot: ret_ty,
+                        dest_type: ret_ty,
+                    },
+                    ops,
+                    ret_ty,
+                    span,
+                );
+                (out, ret_ty)
+            }
             ("State", "set") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
                 ops.extend(self.lower_ui_args(args));

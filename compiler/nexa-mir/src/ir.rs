@@ -860,6 +860,13 @@ pub enum RuntimeOp {
     UiStateSlot,
     /// `state.get()` → `nx_ui_state_read`; args = `[state]`, dest = `T`.
     UiStateGet,
+    /// `state.get_clone()` → read the slot and produce an owned clone.
+    /// args = `[state]`; `slot` is the payload `T`, and `dest_type` is the
+    /// cloned result type. The lowering invariant is `dest_type == slot`.
+    UiStateGetClone {
+        slot: MirTyId,
+        dest_type: MirTyId,
+    },
     /// `state.set(v)` → `nx_ui_state_write`; args = `[state, value]`.
     UiStateSet,
     /// `state.replace(v)` → read-then-write: `nx_ui_state_read` into the

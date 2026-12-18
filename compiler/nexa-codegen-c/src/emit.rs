@@ -2384,6 +2384,17 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "      {dst} = _sv{h}; }}");
             }
+            RuntimeOp::UiStateGetClone { .. } => {
+                // Temporary Step-1 compatibility arm: the MIR op and lowering
+                // land before the codegen implementation in Step 2. Preserve
+                // the old diagnostic until that arm replaces this stub.
+                self.err(
+                    E_UNSUPPORTED_PROFILE,
+                    span,
+                    "`State::get_clone` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                );
+                self.out.push_str("    NX_UNREACHABLE();\n");
+            }
             RuntimeOp::UiStateSet => {
                 // The destination is `()`, so recover the payload type from
                 // the value argument. Keep the recursive Core-enum E0920 gate
