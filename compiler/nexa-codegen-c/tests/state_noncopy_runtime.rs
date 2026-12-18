@@ -247,6 +247,97 @@ pub component StructNonCopy() {
 }
 
 #[test]
+fn string_set_moves_owner_and_drops_displaced_value() {
+    let c = run_component(
+        "string_set",
+        "StringSet",
+        r#"use ui::State;
+pub component StringSet() {
+    state title: String = String::from("first")
+    let replacement: String = String::from("second")
+    let set_result: () = title.set(replacement)
+    let current_length: Usize = title.with(|v| v.len_bytes())
+    view {
+        Column(gap: 4.0) {
+            if current_length == 6 {
+                Text(text: "string-set-ok")
+            }
+        }
+    }
+}
+"#,
+        "string-set-ok",
+    );
+    assert!(c.contains("    nx_ui_state_write_drop("));
+    assert!(c.contains("nx_ui_state_slot_with_drop("));
+}
+
+#[test]
+fn vec_set_moves_owner_and_drops_displaced_value() {
+    run_component(
+        "vec_set",
+        "VecSet",
+        r#"use std::collections::Vec;
+use ui::State;
+fn values_a() -> Vec<I32> {
+    let mut values: Vec<I32> = Vec::new()
+    values.push(1)
+    values
+}
+fn values_b() -> Vec<I32> {
+    let mut values: Vec<I32> = Vec::new()
+    values.push(2)
+    values.push(3)
+    values
+}
+pub component VecSet() {
+    state values: Vec<I32> = values_a()
+    let replacement: Vec<I32> = values_b()
+    let set_result: () = values.set(replacement)
+    let current_length: Usize = values.with(|v| v.len())
+    view {
+        Column(gap: 4.0) {
+            if current_length == 2 {
+                Text(text: "vec-set-ok")
+            }
+        }
+    }
+}
+"#,
+        "vec-set-ok",
+    );
+}
+
+#[test]
+fn struct_set_moves_owner_and_drops_displaced_fields() {
+    run_component(
+        "struct_set",
+        "StructSet",
+        r#"use ui::State;
+struct Payload {
+    name: String,
+    count: I32,
+}
+pub component StructSet() {
+    state payload: Payload = Payload { name: String::from("a"), count: 1 }
+    let replacement: Payload = Payload { name: String::from("new"), count: 2 }
+    let set_result: () = payload.set(replacement)
+    let current_name_length: Usize = payload.with(|v| v.name.len_bytes())
+    let current_count: I32 = payload.with(|v| v.count)
+    view {
+        Column(gap: 4.0) {
+            if current_name_length == 3 && current_count == 2 {
+                Text(text: "struct-set-ok")
+            }
+        }
+    }
+}
+"#,
+        "struct-set-ok",
+    );
+}
+
+#[test]
 fn with_captures_and_owned_result_are_sanitized() {
     run_component(
         "captures",
@@ -275,7 +366,7 @@ pub component CaptureNonCopy() {
 
 #[test]
 fn copy_state_operations_regress_under_sanitizers() {
-    run_component(
+    let c = run_component(
         "copy",
         "CopyRegression",
         r#"use ui::State;
@@ -298,6 +389,9 @@ pub component CopyRegression() {
 "#,
         "copy-regression-ok",
     );
+    assert!(c.contains("nx_ui_state_write("));
+    assert!(!c.contains("    nx_ui_state_write_drop("));
+    assert!(!c.contains("    nx_ui_state_slot_with_drop("));
 }
 
 #[test]
@@ -312,8 +406,8 @@ pub component HookRegistration() {
     let old_length: Usize = old.len_bytes()
     let direct_length: Usize = title.with(|v| v.len_bytes())
     on mount {
-        let hook_old: String = title.replace(String::from("ccc"))
-        let hook_length: Usize = title.with(|v| v.len_bytes() + hook_old.len_bytes())
+        let hook_result: () = title.set(String::from("ccc"))
+        let hook_length: Usize = title.with(|v| v.len_bytes())
     }
     view {
         Column(gap: 4.0) {
@@ -330,6 +424,7 @@ pub component HookRegistration() {
         c.contains("nx_ui_hook("),
         "component must emit its on-mount hook registration"
     );
+    assert!(c.contains("    nx_ui_state_write_drop("));
     // nx_ui_hook currently stores this thunk but never invokes it. This test
     // claims component-body execution and registration only, not hook dispatch.
 }

@@ -39,10 +39,13 @@ typedef struct {
     uint8_t *bytes;
     size_t size;
     bool fresh;
+    bool initialized;
+    nx_ui_drop_fn drop_fn;
     /* Number of active shared `with` borrows on this slot.  Reads and nested
      * `with` calls are allowed; writes while this is nonzero are rejected. */
     size_t with_depth;
     bool updating;
+    bool dropping;
 } nx_ui_state_rec;
 
 typedef struct {
@@ -194,12 +197,17 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
 
 /* -- state ---------------------------------------------------------------- */
 
-uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size) {
+static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
+                                         size_t size, nx_ui_drop_fn drop_fn) {
     for (size_t i = 0; i < nxui_states.len; i++) {
         nx_ui_state_rec *rec = &nxui_states.items[i];
         if (rec->ctx == ctx && rec->ordinal == ordinal) {
             if (rec->size != size) {
                 nx_panic_cstr("ui state slot re-created with a different size",
+                              "<nxr-ui>", 0);
+            }
+            if (rec->drop_fn != drop_fn) {
+                nx_panic_cstr("ui state slot re-created with a different drop callback",
                               "<nxr-ui>", 0);
             }
             return (uint64_t)(i + 1);
@@ -216,9 +224,25 @@ uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size) {
         memset(rec->bytes, 0, size);
     }
     rec->fresh = true;
+    rec->initialized = false;
+    rec->drop_fn = drop_fn;
     rec->with_depth = 0;
     rec->updating = false;
+    rec->dropping = false;
     return (uint64_t)nxui_states.len;
+}
+
+uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size) {
+    return nxui_state_slot_register(ctx, ordinal, size, NULL);
+}
+
+uint64_t nx_ui_state_slot_with_drop(uint64_t ctx, uint64_t ordinal,
+                                    size_t size, nx_ui_drop_fn drop_fn) {
+    if (drop_fn == NULL) {
+        nx_panic_cstr("ui state drop callback must not be null",
+                      "<nxr-ui>", 0);
+    }
+    return nxui_state_slot_register(ctx, ordinal, size, drop_fn);
 }
 
 static nx_ui_state_rec *nxui_state_try(uint64_t state) {
@@ -244,6 +268,9 @@ bool nx_ui_state_is_fresh(uint64_t state) {
 }
 
 static void nxui_check_access(const nx_ui_state_rec *rec) {
+    if (rec->dropping) {
+        nx_panic_cstr("reentrant ui state access during drop", "<nxr-ui>", 0);
+    }
     if (rec->updating) {
         nx_panic_cstr("reentrant ui state access during update", "<nxr-ui>", 0);
     }
@@ -274,6 +301,35 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
     if (size > 0) {
         memcpy(rec->bytes, value, size);
     }
+    rec->initialized = true;
+}
+
+void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
+    nx_ui_state_rec *rec = nxui_state(state);
+    nxui_check_access(rec);
+    if (rec->size != size) {
+        nx_panic_cstr("ui state drop-write with mismatched size", "<nxr-ui>", 0);
+    }
+    if (rec->with_depth > 0) {
+        nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
+    }
+    if (rec->drop_fn == NULL) {
+        nx_panic_cstr("ui state drop-write without registered drop callback",
+                      "<nxr-ui>", 0);
+    }
+    if (rec->initialized) {
+        nx_ui_drop_fn drop_fn = rec->drop_fn;
+        rec->initialized = false;
+        rec->dropping = true;
+        drop_fn(rec->bytes);
+        /* User drop code may allocate another slot, moving the state arena. */
+        rec = nxui_state(state);
+        rec->dropping = false;
+    }
+    if (size > 0) {
+        memcpy(rec->bytes, value, size);
+    }
+    rec->initialized = true;
 }
 
 int64_t nx_ui_state_with(uint64_t state, size_t size,
