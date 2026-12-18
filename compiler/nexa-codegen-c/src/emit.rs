@@ -2384,6 +2384,80 @@ impl<'a> CEmitter<'a> {
                 );
                 let _ = writeln!(self.out, "      {dst} = _sv{h}; }}");
             }
+            RuntimeOp::UiStateGetClone { slot, dest_type } => {
+                // `get_clone` returns a new owner, not a borrow or a move out
+                // of the slot. The lowerer records both the payload and result
+                // types; check them before using the payload to select glue.
+                let slot = *slot;
+                let dest_type = *dest_type;
+                if slot != dest_type || dest_ty != dest_type {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "State::get_clone MIR slot, result, and destination types differ",
+                    );
+                    return;
+                }
+                if args.len() != 1 {
+                    self.err(E_CODEGEN, span, "State::get_clone expects one State operand");
+                    return;
+                }
+                // Keep the existing recursive State payload boundaries. In
+                // particular, Option/Result/user enums never reach the
+                // clone_fn call, even though sema has no Clone bound.
+                if !self.check_state_enum_payload("get_clone", slot, span) {
+                    return;
+                }
+                // Mutex policy is enforced by UiStateSlot, as it is for the
+                // other State operations. Stop here without issuing a second
+                // diagnostic for the same rejected payload; the slot invariant
+                // guarantees that this gate has already run for source MIR.
+                if self.state_payload_contains_mutex(slot, &mut BTreeSet::new()) {
+                    return;
+                }
+                let needs_glue = self.clone_needs_glue(slot, &mut BTreeSet::new());
+                if needs_glue && !self.clone_supported(slot, &mut BTreeSet::new()) {
+                    let payload = self.types().format(slot);
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        format!(
+                            "State<T>::get_clone does not support payload T = {payload}; no sound nx_clone_<MirTyId> glue is available"
+                        ),
+                    );
+                    return;
+                }
+
+                let st = &args[0].0;
+                let tc = self.c_ty(slot);
+                let h = self.next_tmp();
+                // nx_ui_state_read is the existing size-checked memcpy ABI;
+                // there is no read_ptr ABI. `_sc` is a C-only bitwise staging
+                // temporary, not a MIR-owned local, so it is never dropped.
+                // This is essential for non-Copy values: its bytes alias the
+                // slot until the clone fn has made an independent destination.
+                let _ = writeln!(self.out, "    {{ {tc} _sc{h} = ({tc}){{0}};");
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_state_read({st}, &_sc{h}, sizeof({tc}));"
+                );
+                if self.types().is_copy(slot) || !needs_glue {
+                    // Copy values (and non-Copy but resource-free values) need
+                    // no allocation or clone helper. The assignment transfers
+                    // the staged value into the MIR destination.
+                    let _ = writeln!(self.out, "      {dst} = _sc{h}; }}");
+                } else {
+                    // The clone fn writes an independent value directly into
+                    // the already-zeroed MIR destination. Neither `_sc` nor a
+                    // second C result temporary is registered for cleanup;
+                    // only `dst` owns the returned deep clone.
+                    let clone = self.clone_fn_name(slot);
+                    let _ = writeln!(
+                        self.out,
+                        "      {clone}(&_sc{h}, &({dst})); }}"
+                    );
+                }
+            }
             RuntimeOp::UiStateSet => {
                 // The destination is `()`, so recover the payload type from
                 // the value argument. Keep the recursive Core-enum E0920 gate

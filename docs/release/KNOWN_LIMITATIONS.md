@@ -1,5 +1,44 @@
 # Known Limitations
 
+## State `get_clone` (Phase 09 9B.1f-impl-b)
+
+The generated-C backend now wires `State<T>::get_clone` through
+`RuntimeOp::UiStateGetClone`. Copy payloads use the existing size-checked read
+and value assignment. Supported owned non-Copy payloads read into a shallow C
+staging temporary and call `nx_clone_<MirTyId>` to initialize an independent
+result; the staging temporary is never dropped, and normal Core cleanup drops
+the returned owner. Tested cases include `I32`, `Bool`, `F32`, `String`,
+`Vec<I32>`, and owned structs containing `String`, including repeated clones
+and slot replacement under ASan/UBSan.
+
+Current boundaries:
+
+- **OPEN-CLONE-1 is resolved as documented limitation A3, not custom dispatch.**
+  Struct payloads are cloned field-wise. A user-written `impl Clone` is not
+  called and its customized result is ignored because the MIR codegen input
+  does not carry a derive/impl-Clone discriminator. The regression test
+  deliberately demonstrates the field-wise result. Ordinary `.clone()` on
+  String/Vec/structs remains E0801 and is a separate, out-of-scope MIR lowering
+  issue.
+- **The payload boundary is not universal.** Non-Copy Option/Result/user enums
+  and Mutex remain E0920-gated. Box/Shared/LockGuard/closures and other types
+  without sound generated clone glue are rejected rather than called through a
+  missing symbol. The Core enum and partial-move defects remain separate
+  projects; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
+  `PHASE_09_9B1E_IMPL_A_REPORT.md` §4.6.
+- **No slot teardown or leak-free lifetime claim.** Cloning does not destroy or
+  move the slot value. `set` still drops displaced initialized values, but final
+  slot teardown remains 9B.4; sanitizer component tests disable leak checking
+  for process-lifetime UI arenas.
+- **Reentrancy and frontend bounds are unchanged.** The read rejects same-slot
+  access during active update/drop. `get` and non-Copy `update` retain their
+  Copy guards; sema still does not add a `Clone` bound to `get_clone`, and no
+  parser/sema/HIR-lowering change was made. The Rust runtime mirror is
+  unchanged.
+
+See `reports/PHASE_09_9B1F_IMPL_B_REPORT.md` for the implementation and test
+matrix.
+
 ## State non-Copy set/replace/with (Phase 09 9B.1e-impl-b)
 
 The generated-C backend supports non-Copy `set`, `replace`, and `with` for the
@@ -7,8 +46,8 @@ tested non-enum shapes `String`, `Vec<I32>`, and owned structs containing
 fields such as `String` and `I32`. For drop-bearing `set`, the runtime destroys
 the previous initialized slot value before copying the incoming moved owner.
 `replace` transfers the old payload to its result; `with` lends a synchronous
-shared borrow. `get` remains permanently Copy-only, `update` remains Copy-only
-pending 9B.1g, and `get_clone` has no MIR/C codegen operation.
+shared borrow. `get` remains permanently Copy-only and `update` remains
+Copy-only pending 9B.1g. `get_clone` has the separate boundary documented above.
 
 Current boundaries:
 
@@ -27,15 +66,16 @@ Current boundaries:
   Whole owned locals and temporaries remain accepted.
 - **Enums remain gated.** A recursive State-operation gate rejects nominally
   non-Copy Option/Result/user enums and owned nested occurrences with E0920
-  before set/replace/with emission. Copy enums remain eligible. The separate
+  before set/replace/with/get_clone emission. Copy enums remain eligible. The separate
   Core enum ownership bug is not fixed, and ordinary non-state non-Copy enum
   paths retain their existing limitations.
 - **Rust mirror unchanged.** `runtime/nexa-ui/src/lib.rs` has separate bounds
   and does not gain these non-Copy State operations from this C-backend change.
-- **Hooks are not dispatched.** The component test compiles and runs component
-  bodies and emits `nx_ui_hook` registration, but `nx_ui_hook` stores thunks
-  without invoking them. OQ-UI-16 and escaping-handler dispatch remain
-  unresolved.
+- **Hooks are not dispatched.** The component tests compile and run component
+  bodies and emit `nx_ui_hook` registration, but `nx_ui_hook` stores thunks
+  without invoking them. The get_clone hook test invokes its generated thunk
+  directly only as a test harness; this does not resolve OQ-UI-16 or
+  escaping-handler dispatch.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
@@ -86,9 +126,10 @@ payloads, opaque payloads, and unsupported non-Copy types fail closed.
   in owned wildcard matches. This exclusion is therefore a **known soundness
   gap**, not a safe exemption; other builtin/opaque cases remain unprobed.
   The additive 9B.1d State gate now rejects non-Copy builtin and structurally
-  nested enums specifically before `replace`/`with` C emission; get/set/update
-  retain their older Copy guards. This closes the State replace/with gap but
-  does not repair ordinary non-state paths. Rejected enum State cases have no
+  nested enums specifically before `replace`/`with`/`get_clone` C emission;
+  `get` and `update` retain their Copy guards, while `set` and `get_clone` use
+  their documented payload policies. This closes the State replace/with/
+  get_clone gap but does not repair ordinary non-state paths. Rejected enum State cases have no
   runtime ASan claim and must not be added to the passing runtime matrix.
 - **Not a general enum-safety proof:** the check is a temporary rejection
   boundary for the retained user-enum cases above. It does not repair match

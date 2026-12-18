@@ -73,7 +73,7 @@ Verified on 2026-12-17: the command above compiles clean with
 ### UI state ABI (`runtime/nexa-ui/nxr_ui.h`)
 
 The `nxr-ui` C runtime stores each `ui::State<T>` slot as opaque, size-checked
-byte storage. The generated-C contract after Phase 09 9B.1d is:
+byte storage. The generated-C contract through Phase 09 9B.1f-impl-b is:
 
 | Operation | C ABI | Current generated-C payload scope |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ byte storage. The generated-C contract after Phase 09 9B.1d is:
 | `replace` | size-checked read into `old`, then raw `nx_ui_state_write(state, &new, size)` | Copy and supported non-Copy **non-enum** payloads; returns the old owned `T`; never uses drop-write |
 | `with` | `nx_ui_state_with(state, sizeof(T), adapter, env, &out)` | Copy and supported non-Copy **non-enum** payloads; synchronous shared borrow |
 | `update` | `nx_ui_state_update(state, sizeof(T), adapter, env)` | `T: Copy` only; non-Copy mutable lifecycle work remains unimplemented |
-| `get_clone` | no MIR RuntimeOp/C ABI path | unavailable; no bytewise fallback or Copy/non-Copy implementation is claimed |
+| `get_clone` | `UiStateGetClone` → size-checked `nx_ui_state_read` into staging storage; Copy/resource-free values are assigned to the result, supported owned non-Copy values use `nx_clone_<MirTyId>(&tmp, &result)` | Copy payloads and supported non-Copy non-enum payloads; returns an independent owned `T`; unsupported payloads retain E0920 gates |
 
 #### Non-Copy `set` drop ABI and contract
 
@@ -117,6 +117,42 @@ containing owned fields. The backend rejects projected partial moves into both
 This is not slot teardown: the current state arena retains slots for process
 lifetime, so no final slot drop or leak-free lifetime is claimed. Mutex payloads are rejected by a separate recursive State-payload E0920 check at slot emission; the existing Option/Result/enum gate is unchanged. OQ-UI-18 is open.
 
+#### `get_clone` clone ABI and ownership
+
+`State::get_clone` lowers to `RuntimeOp::UiStateGetClone { slot, dest_type }`;
+the lowering invariant is `slot == dest_type == T`, with one State-handle
+operand. No new runtime entry point or `nx_ui_state_read_ptr` ABI was added.
+The operation uses the existing size-checked `nx_ui_state_read(state, &tmp,
+sizeof(T))` memcpy and then selects one of two paths:
+
+- **Copy or resource-free `T`:** assign the staged value to the result. No
+  per-payload clone function is needed.
+- **Supported owned non-Copy `T`:** call the generated
+  `static void nx_clone_<MirTyId>(void *src, void *dst)` with the staged bytes
+  as `src` and the zero-initialized MIR result as `dst`. The clone function
+  fully initializes an independent owner; its `dst` is write-only and never
+  drops prior contents.
+
+For the non-Copy path, `tmp` is only a C staging local containing a shallow
+alias of the slot bytes. It is not a MIR-owned local and is deliberately never
+passed to `nx_drop_*`; dropping it would alias and double-free the slot. The
+clone writes directly into the result, so there is no second shallow result
+temporary. Normal MIR cleanup owns and drops the returned clone. The slot is
+not moved or destroyed by the read.
+
+The currently tested owned shapes are `String`, `Vec<I32>`, and owned structs
+containing owned fields; the impl-a glue also supports supported nested Vec,
+array, tuple, and struct children. `Option`/Result/user enums and Mutex retain
+their E0920 State gates, and a type for which no sound clone glue exists is
+rejected rather than emitting a call to a missing symbol. `get_clone` uses the
+same read access check as `get`: same-slot access during active `update` or
+`drop` panics, while the existing shared-`with` read rules are unchanged.
+
+**OPEN-CLONE-1 resolution (A3):** struct cloning is field-wise. A user-written
+`impl Clone` is not called and its customized behavior is not honored; see
+[Known Limitations](../release/KNOWN_LIMITATIONS.md). Ordinary `.clone()` on
+String/Vec/structs remains a separate unsupported MIR-lowering path (E0801).
+
 #### Enabled non-Copy `replace`/`with` contract
 
 The tested non-Copy shapes are `String`, `Vec<I32>`, and owned structs such as a
@@ -135,8 +171,8 @@ payloads require their existing lifecycle analysis; OQ-UI-18 is unchanged. See
 
 #### Mandatory structural non-Copy enum gate
 
-Before emitting `set`, `replace`, or `with`, codegen recursively walks owned payload
-structure (including structs, tuples, arrays, Vec/Box/Shared/Mutex wrappers,
+Before emitting `set`, `replace`, `with`, or `get_clone`, codegen recursively
+walks owned payload structure (including structs, tuples, arrays, Vec/Box/Shared/Mutex wrappers,
 ranges, futures, and closure environments). If it finds an enum for which MIR's
 nominal `is_copy` is false, emission stops with **E0920** at the State operation.
 This rejects, among others:
@@ -153,8 +189,9 @@ Core enum ownership defect and the older retained-user-enum declaration
 workaround remain in force; this gate is additive and is not a Core fix.
 
 `get` and `update` retain their Copy guards; `get` remains permanently
-Copy-only. `get_clone` has no backend operation to enable or guard. Non-Copy
-`update` remains outside this milestone.
+Copy-only. `get_clone` now has the typed MIR/C path described above and keeps
+the structural payload gates. Non-Copy `update` remains outside this milestone
+pending the separate Core reassignment design in 9B.1g.
 
 #### Adapters, reentrancy, and verification boundary
 
@@ -185,12 +222,16 @@ panic policy; panic aborts without rollback.
 
 `compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs` exercises the supported
 String/Vec/struct cases, captures, an owned `with` result, Copy regressions, and
-component-body/hook-registration behavior under ASan/UBSan. Leak checking is
-disabled in those runs because UI arenas intentionally retain process-lifetime
-allocations; the tests are **not** evidence of leak-free slot storage. Lifecycle
-hook thunks are currently stored but never invoked, so the component test does
-not claim hook dispatch. The Rust `nexa-ui` mirror is separate and unchanged;
-its bounds and API are not expanded by this generated-C contract.
+component-body/hook-registration behavior under ASan/UBSan.
+`compiler/nexa-codegen-c/tests/get_clone_wiring.rs` adds Copy and non-Copy
+get_clone execution, independent-lifetime C checks, payload rejections, and
+update/drop reentrancy coverage. Its hook test directly invokes the generated
+thunk only to execute the hook body; lifecycle hook thunks are still stored but
+never dispatched by the runtime, so OQ-UI-16 remains open. Leak checking is
+disabled in these runs because UI arenas intentionally retain process-lifetime
+allocations; the tests are **not** evidence of leak-free slot storage. The Rust
+`nexa-ui` mirror is separate and unchanged; its bounds and API are not expanded
+by this generated-C contract.
 
 See `docs/ui/STATE_MODEL.md` for the abstract State model,
 `docs/release/KNOWN_LIMITATIONS.md` for current deviations, and

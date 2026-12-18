@@ -1,11 +1,10 @@
 //! Phase 09 9B.1f-impl-a — per-type clone function generation tests.
 //!
 //! These tests cover the `static void nx_clone_<id>(void *src, void *dst)`
-//! glue that `reports/PHASE_09_9B1F_IMPL_A_REPORT.md` §4–§5 specifies. Clone
-//! glue is a capability only: no state operation calls it yet (`get_clone`
-//! wiring is 9B.1f-impl-b), so the emission tests also assert the functions
-//! are not referenced, and the regression tests assert `get_clone` is still
-//! rejected by the existing unsupported-profile diagnostic.
+//! glue that `reports/PHASE_09_9B1F_IMPL_A_REPORT.md` §4–§5 specifies. The
+//! replace-only emission fixtures still verify that merely having clone glue
+//! does not add a call site; 9B.1f-impl-b wires `State::get_clone` to the same
+//! helpers and updates the two former unsupported-profile regressions below.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -386,8 +385,9 @@ pub component EnumLocal() {
     );
 }
 
-/// The clone fn is emitted but not called by any state operation: its only
-/// occurrences are the forward declaration and the definition.
+/// In a replace-only fixture the clone fn is emitted but not called: its only
+/// occurrences are the forward declaration and the definition. `get_clone`
+/// call-site coverage lives in the impl-b wiring tests.
 #[test]
 fn clone_fn_is_emitted_but_not_wired_into_any_call_site() {
     let source = state_source(
@@ -732,34 +732,22 @@ fn copy_i32_state_ops_keep_raw_abi_and_get_read_unchanged() {
 }
 
 #[test]
-fn get_clone_on_copy_payload_still_unsupported() {
+fn get_clone_on_copy_payload_uses_read_without_clone_glue() {
     let source = state_source(
         "GetCloneCopy",
         "    state n: I32 = 1\n\
              let x: I32 = n.get_clone()",
         "Text(text: \"x\")",
     );
-    let diagnostics = emit_source("get_clone_copy", &source)
-        .err()
-        .expect("State::get_clone must remain unwired");
+    let (c, _) = emit_source("get_clone_copy", &source)
+        .expect("State::get_clone on a Copy payload must emit");
     assert!(
-        diagnostics
-            .as_slice()
-            .iter()
-            .any(|d| d.code == nexa_codegen::E_UNSUPPORTED_PROFILE),
-        "get_clone must keep the unsupported-profile diagnostic, got {:?}",
-        diagnostics
-            .as_slice()
-            .iter()
-            .map(|d| d.code.clone())
-            .collect::<Vec<_>>()
+        c.contains("nx_ui_state_read("),
+        "Copy get_clone must use the existing read ABI:\n{c}"
     );
     assert!(
-        diagnostics
-            .as_slice()
-            .iter()
-            .any(|d| d.message.contains("State::get_clone")),
-        "diagnostic must name State::get_clone"
+        !c.contains("static void nx_clone_"),
+        "Copy get_clone must not emit or call clone glue:\n{c}"
     );
 }
 
@@ -858,25 +846,23 @@ pub component TwoStructs() {
 }
 
 // ---------------------------------------------------------------------------
-// E. Regression: get_clone on a non-Copy payload stays unwired
+// E. Regression: get_clone on a non-Copy payload uses the clone glue
 // ---------------------------------------------------------------------------
 
 #[test]
-fn get_clone_on_non_copy_payload_still_unsupported() {
+fn get_clone_on_non_copy_payload_uses_clone_glue() {
     let source = state_source(
         "GetCloneString",
         "    state s: String = String::from(\"a\")\n\
              let x: String = s.get_clone()",
         "Text(text: \"x\")",
     );
-    let diagnostics = emit_source("get_clone_string", &source)
-        .err()
-        .expect("State::get_clone on String must remain unwired");
+    let (c, verified) = emit_source("get_clone_string", &source)
+        .expect("State::get_clone on String must emit");
+    let id = id_for(&verified, MirTy::String);
     assert!(
-        diagnostics
-            .as_slice()
-            .iter()
-            .any(|d| d.code == nexa_codegen::E_UNSUPPORTED_PROFILE),
-        "non-Copy get_clone must keep E0801 (not wired; not E0920)"
+        c.contains("nx_ui_state_read(")
+            && c.contains(&format!("nx_clone_{id}(&_sc")),
+        "non-Copy get_clone must read the slot and call its deep-clone fn:\n{c}"
     );
 }
