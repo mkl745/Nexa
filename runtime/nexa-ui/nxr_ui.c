@@ -10,7 +10,9 @@
  *    point at static literals or caller-owned buffers in generated code and
  *    must outlive the tree (true for this session's tests; owned prop
  *    copies are 9C/9D work).
- *  - Handler/hook thunks are stored, never invoked (OQ-UI-16 stays open).
+ *  - Legacy handler/hook thunks are stored without invocation. Erased
+ *    lifecycle hooks can be invoked through their explicit ABI; the actual
+ *    component lifecycle loop remains future 9B.4 work.
  */
 #ifndef NXR_UI_EMBEDDED
 #include "nxr_ui.h"
@@ -71,6 +73,24 @@ typedef struct {
     nx_ui_thunk thunk;
 } nx_ui_hook_rec;
 
+/* One owned lifecycle-hook closure. `refs` includes the registry's current
+ * slot reference plus any temporary invocation references; this lets a
+ * reentrant set/clear detach the slot without freeing the env under the
+ * adapter. */
+typedef struct {
+    nx_ui_hook_adapter adapter;
+    nx_ui_erased_drop drop;
+    void *env;
+    size_t env_size;
+    size_t refs;
+} nx_ui_hook_closure;
+
+typedef struct {
+    uint64_t ctx;
+    int kind;
+    nx_ui_hook_closure *closure;
+} nx_ui_erased_hook_rec;
+
 static struct {
     nx_ui_node_rec *items;
     size_t len;
@@ -107,11 +127,20 @@ static struct {
     size_t free_cap;
 } nxui_hslots;
 
+/* Legacy thunk table; kept separate so the old ABI remains unchanged. */
 static struct {
     nx_ui_hook_rec *items;
     size_t len;
     size_t cap;
 } nxui_hooks;
+
+/* Current erased hook slots, keyed by (ctx, kind). Empty slots remain in the
+ * arena after clear and may later receive another closure. */
+static struct {
+    nx_ui_erased_hook_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_erased_hooks;
 
 static void *nxui_grow(void *items, size_t *cap, size_t len, size_t elem) {
     if (len < *cap) {
@@ -593,8 +622,8 @@ void nx_ui_handler_drop(uint64_t handle) {
 }
 
 void nx_ui_hook(uint64_t ctx, int kind, nx_ui_thunk thunk) {
-    /* §9.3.1: a render's closure replaces the instance's stored hook of
-     * that kind; hooks are never invoked in this build. */
+    /* Legacy §9.3.1 thunk registration: preserve its by-value replacement
+     * behavior, without claiming ownership or lifecycle dispatch. */
     for (size_t i = 0; i < nxui_hooks.len; i++) {
         nx_ui_hook_rec *rec = &nxui_hooks.items[i];
         if (rec->ctx == ctx && rec->kind == kind) {
@@ -608,6 +637,114 @@ void nx_ui_hook(uint64_t ctx, int kind, nx_ui_thunk thunk) {
     rec->ctx = ctx;
     rec->kind = kind;
     rec->thunk = thunk;
+}
+
+static nx_ui_erased_hook_rec *nxui_erased_hook_find(uint64_t ctx, int kind) {
+    for (size_t i = 0; i < nxui_erased_hooks.len; i++) {
+        nx_ui_erased_hook_rec *rec = &nxui_erased_hooks.items[i];
+        if (rec->ctx == ctx && rec->kind == kind) {
+            return rec;
+        }
+    }
+    return NULL;
+}
+
+/* Release one slot/invocation reference. A detached closure is destroyed
+ * only after its final active adapter returns. */
+static void nxui_hook_closure_release(nx_ui_hook_closure *closure) {
+    if (closure == NULL) {
+        return;
+    }
+    if (closure->refs == 0) {
+        nx_panic_cstr("ui hook reference count underflow", "<nxr-ui>", 0);
+    }
+    closure->refs -= 1;
+    if (closure->refs > 0) {
+        return;
+    }
+
+    nx_ui_erased_drop drop = closure->drop;
+    void *env = closure->env;
+    closure->adapter = NULL;
+    closure->drop = NULL;
+    closure->env = NULL;
+    closure->env_size = 0;
+    if (drop != NULL) {
+        /* Drop code may register hooks and grow the table; this detached
+         * closure is no longer reachable from a slot. */
+        drop(env);
+    }
+    nx_free(env);
+    nx_free(closure);
+}
+
+void nx_ui_hook_set_erased(uint64_t ctx, int kind,
+                           nx_ui_hook_adapter adapter,
+                           nx_ui_erased_drop drop_fn,
+                           const void *env, size_t env_size) {
+    if (adapter == NULL) {
+        nx_panic_cstr("ui hook adapter must not be null", "<nxr-ui>", 0);
+    }
+    if (env_size > 0 && env == NULL) {
+        nx_panic_cstr("ui hook set with a null environment and a nonzero size",
+                      "<nxr-ui>", 0);
+    }
+
+    /* Copy before replacing the previous slot, so even an input env that
+     * aliases the old storage is fully read before its drop callback runs. */
+    nx_ui_hook_closure *next = nx_alloc(sizeof(*next));
+    next->adapter = adapter;
+    next->drop = drop_fn;
+    next->env = NULL;
+    next->env_size = env_size;
+    next->refs = 1; /* the slot owns the initial reference */
+    if (env_size > 0) {
+        next->env = nx_alloc(env_size);
+        memcpy(next->env, env, env_size);
+    }
+
+    nx_ui_erased_hook_rec *rec = nxui_erased_hook_find(ctx, kind);
+    if (rec == NULL) {
+        nxui_erased_hooks.items = nxui_grow(
+            nxui_erased_hooks.items, &nxui_erased_hooks.cap,
+            nxui_erased_hooks.len, sizeof(nx_ui_erased_hook_rec));
+        rec = &nxui_erased_hooks.items[nxui_erased_hooks.len++];
+        rec->ctx = ctx;
+        rec->kind = kind;
+        rec->closure = next;
+        return;
+    }
+
+    /* Publish the replacement before releasing the old closure. Any reentrant
+     * registration performed by its drop glue is a later write and wins. */
+    nx_ui_hook_closure *old = rec->closure;
+    rec->closure = next;
+    nxui_hook_closure_release(old);
+}
+
+void nx_ui_hook_invoke(uint64_t ctx, int kind) {
+    nx_ui_erased_hook_rec *rec = nxui_erased_hook_find(ctx, kind);
+    if (rec == NULL || rec->closure == NULL) {
+        return;
+    }
+    nx_ui_hook_closure *closure = rec->closure;
+    nx_ui_hook_adapter adapter = closure->adapter;
+    void *env = closure->env;
+    /* Temporary retain: adapter may replace/clear this same slot, and the
+     * closure/env must remain alive until it returns. */
+    closure->refs += 1;
+    adapter(env);
+    nxui_hook_closure_release(closure);
+}
+
+void nx_ui_hook_clear(uint64_t ctx, int kind) {
+    nx_ui_erased_hook_rec *rec = nxui_erased_hook_find(ctx, kind);
+    if (rec == NULL || rec->closure == NULL) {
+        return;
+    }
+    nx_ui_hook_closure *old = rec->closure;
+    rec->closure = NULL;
+    nxui_hook_closure_release(old);
 }
 
 /* -- inspection ----------------------------------------------------------- */

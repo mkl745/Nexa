@@ -17,9 +17,9 @@
 //! Construction and inspection of an in-memory node tree, context paths,
 //! keys, state slots, handler storage and lifecycle-hook registration. This
 //! build does **not** implement reactive updates (9B), layout (9C),
-//! rendering (9D), or event dispatch; handler closures are stored and can be
-//! invoked through this Rust API, but no runtime dispatch path exists and
-//! OQ-UI-16 (Backend 0's erased escaping-closure representation) stays open.
+//! rendering (9D), or generated-C lifecycle/event dispatch. Handler and hook
+//! tables can be invoked explicitly through this Rust host API; OQ-UI-16's
+//! erased escaping-closure representation is resolved by ADR-0020.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -621,6 +621,112 @@ struct HookEntry {
     f: Rc<dyn Fn()>,
 }
 
+/// Host mirror of the C erased-environment lifecycle-hook table.
+///
+/// Hooks are keyed by stable context identity plus [`HookKind`], so they do
+/// not need generation-checked handles. `set_erased` moves the closure (and
+/// its captures) into the table; replacing or clearing releases the previous
+/// closure. `invoke` clones an `Rc` before calling it, which is the Rust mirror
+/// of the C runtime's temporary retain and makes reentrant replacement safe.
+/// This table exposes explicit invocation for host tests/tooling; it does not
+/// wire a lifecycle loop into generated C.
+#[derive(Clone, Default)]
+pub struct HookTable {
+    hooks: Rc<RefCell<Vec<HookEntry>>>,
+}
+
+impl std::fmt::Debug for HookTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookTable")
+            .field("slots", &self.hooks.borrow().len())
+            .finish()
+    }
+}
+
+impl HookTable {
+    /// Creates an empty hook table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `nx_ui_hook_set_erased`: move an owned zero-argument closure into the
+    /// `(ctx, kind)` slot, replacing and releasing any previously registered
+    /// closure. The Rust mirror uses a typed `Fn()` rather than C env bytes.
+    pub fn set_erased(&self, ctx: &Context, kind: HookKind, f: impl Fn() + 'static) {
+        let path = ctx.path().to_vec();
+        let new_f: Rc<dyn Fn()> = Rc::new(f);
+        let old = {
+            let mut hooks = self.hooks.borrow_mut();
+            if let Some(entry) = hooks
+                .iter_mut()
+                .find(|entry| entry.ctx == path && entry.kind == kind)
+            {
+                Some(std::mem::replace(&mut entry.f, new_f))
+            } else {
+                hooks.push(HookEntry {
+                    ctx: path,
+                    kind,
+                    f: new_f,
+                });
+                None
+            }
+        };
+        // Release outside the RefCell borrow: a capture's destructor may
+        // re-enter this table, and an in-flight invoke may still hold a clone.
+        drop(old);
+    }
+
+    /// `nx_ui_hook_invoke`: synchronously invoke the registered hook. An
+    /// empty slot is a no-op. The temporary `Rc` keeps the closure alive if it
+    /// replaces or clears its own slot while running.
+    pub fn invoke(&self, ctx: &Context, kind: HookKind) {
+        let call = self
+            .hooks
+            .borrow()
+            .iter()
+            .find(|entry| entry.ctx == ctx.path() && entry.kind == kind)
+            .map(|entry| Rc::clone(&entry.f));
+        if let Some(call) = call {
+            call();
+        }
+    }
+
+    /// `nx_ui_hook_clear`: remove a registered hook and release it. Clearing
+    /// an empty slot is a no-op.
+    pub fn clear(&self, ctx: &Context, kind: HookKind) {
+        let old = {
+            let mut hooks = self.hooks.borrow_mut();
+            hooks
+                .iter()
+                .position(|entry| entry.ctx == ctx.path() && entry.kind == kind)
+                .map(|index| hooks.remove(index).f)
+        };
+        drop(old);
+    }
+
+    /// Whether a hook is currently registered for this context and kind.
+    #[must_use]
+    pub fn is_registered(&self, ctx: &Context, kind: HookKind) -> bool {
+        self.hooks
+            .borrow()
+            .iter()
+            .any(|entry| entry.ctx == ctx.path() && entry.kind == kind)
+    }
+
+    /// Number of currently occupied `(context, kind)` slots.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.hooks.borrow().len()
+    }
+
+    /// Whether no hook slots are occupied.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// The UI runtime: arenas/registries backing the builtins, plus the
 /// builtins themselves. One instance per host (tests, preview driver);
 /// generated C talks to the C ABI instead, which holds equivalent
@@ -629,7 +735,7 @@ struct HookEntry {
 pub struct UiRuntime {
     states: Vec<((Vec<(u64, Key)>, u64), Rc<dyn Any>)>,
     next_handler: Handle,
-    hooks: Vec<HookEntry>,
+    hooks: HookTable,
 }
 
 impl std::fmt::Debug for UiRuntime {
@@ -718,22 +824,9 @@ impl UiRuntime {
 
     /// `ui::__hook_mount/update/unmount(__ctx, closure)` (§9.3.1): stores
     /// the hook, replacing any hook of the same kind already stored for
-    /// this instance. Hooks are never invoked in this build.
+    /// this instance.
     pub fn hook(&mut self, ctx: &Context, kind: HookKind, f: impl Fn() + 'static) {
-        let path = ctx.path().to_vec();
-        if let Some(entry) = self
-            .hooks
-            .iter_mut()
-            .find(|e| e.ctx == path && e.kind == kind)
-        {
-            entry.f = Rc::new(f);
-            return;
-        }
-        self.hooks.push(HookEntry {
-            ctx: path,
-            kind,
-            f: Rc::new(f),
-        });
+        self.hooks.set_erased(ctx, kind, f);
     }
 
     /// `ui::__hook_mount` shorthand.
@@ -751,12 +844,21 @@ impl UiRuntime {
         self.hook(ctx, HookKind::Unmount, f);
     }
 
+    /// Manually invoke a stored hook in the host mirror. The generated-C
+    /// lifecycle loop remains a separate 9B.4 integration task.
+    pub fn hook_invoke(&self, ctx: &Context, kind: HookKind) {
+        self.hooks.invoke(ctx, kind);
+    }
+
+    /// Clear a stored hook, as a component unmount would.
+    pub fn hook_clear(&self, ctx: &Context, kind: HookKind) {
+        self.hooks.clear(ctx, kind);
+    }
+
     /// Whether a hook of `kind` is stored for `ctx` (test inspection).
     #[must_use]
     pub fn hook_registered(&self, ctx: &Context, kind: HookKind) -> bool {
-        self.hooks
-            .iter()
-            .any(|e| e.ctx == ctx.path() && e.kind == kind)
+        self.hooks.is_registered(ctx, kind)
     }
 }
 
@@ -1271,6 +1373,95 @@ mod tests {
         // Another instance keeps its own hooks.
         let other = ctx.child(1, Key::none());
         assert!(!rt.hook_registered(&other, HookKind::Mount));
+    }
+
+    #[test]
+    fn hook_table_invokes_replaces_and_clears_noncopy_capture() {
+        struct DropCounter(Rc<std::cell::Cell<usize>>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let table = HookTable::new();
+        let ctx = Context::root().child(0, Key::none());
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let drops = Rc::new(std::cell::Cell::new(0));
+        let first_probe = DropCounter(Rc::clone(&drops));
+        let first_seen = Rc::clone(&seen);
+        table.set_erased(&ctx, HookKind::Mount, move || {
+            let _keep_capture_alive = &first_probe;
+            first_seen.set(1);
+        });
+        table.invoke(&ctx, HookKind::Mount);
+        assert_eq!(seen.get(), 1);
+        assert_eq!(drops.get(), 0);
+
+        let second_probe = DropCounter(Rc::clone(&drops));
+        let second_seen = Rc::clone(&seen);
+        table.set_erased(&ctx, HookKind::Mount, move || {
+            let _keep_capture_alive = &second_probe;
+            second_seen.set(2);
+        });
+        assert_eq!(drops.get(), 1, "replace drops the old captured env");
+        table.invoke(&ctx, HookKind::Mount);
+        assert_eq!(seen.get(), 2);
+        table.clear(&ctx, HookKind::Mount);
+        assert_eq!(drops.get(), 2, "clear drops the current captured env");
+        table.clear(&ctx, HookKind::Mount);
+        table.invoke(&ctx, HookKind::Mount);
+        assert_eq!(
+            drops.get(),
+            2,
+            "clear is idempotent and empty invoke is a no-op"
+        );
+        assert!(!table.is_registered(&ctx, HookKind::Mount));
+    }
+
+    #[test]
+    fn hook_table_reentrant_replace_defers_old_drop_until_invoke_returns() {
+        struct DropCounter(Rc<std::cell::Cell<usize>>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let table = HookTable::new();
+        let ctx = Context::root().child(0, Key::none());
+        let drops = Rc::new(std::cell::Cell::new(0));
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let old_probe = DropCounter(Rc::clone(&drops));
+        let reentrant_table = table.clone();
+        let reentrant_ctx = ctx.clone();
+        let reentrant_drops = Rc::clone(&drops);
+        let old_seen = Rc::clone(&seen);
+        let seen_for_next = Rc::clone(&seen);
+        let check_drop_deferred = Rc::clone(&drops);
+        table.set_erased(&ctx, HookKind::Update, move || {
+            let _keep_capture_alive = &old_probe;
+            old_seen.set(10);
+            let new_probe = DropCounter(Rc::clone(&reentrant_drops));
+            let new_seen = Rc::clone(&seen_for_next);
+            reentrant_table.set_erased(&reentrant_ctx, HookKind::Update, move || {
+                let _keep_capture_alive = &new_probe;
+                new_seen.set(20);
+            });
+            assert_eq!(
+                check_drop_deferred.get(),
+                0,
+                "the temporary invocation retain keeps the old env alive"
+            );
+        });
+
+        table.invoke(&ctx, HookKind::Update);
+        assert_eq!(seen.get(), 10);
+        assert_eq!(drops.get(), 1, "old env drops after the adapter returns");
+        table.invoke(&ctx, HookKind::Update);
+        assert_eq!(seen.get(), 20, "the reentrant replacement is now current");
+        table.clear(&ctx, HookKind::Update);
+        assert_eq!(drops.get(), 2);
     }
 
     #[test]

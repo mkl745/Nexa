@@ -898,7 +898,7 @@ pub enum RuntimeOp {
     /// `handler.call(event)` invokes the erased adapter synchronously;
     /// args = `[&handler, event]`, with `event` identifying its concrete ABI type.
     UiHandlerCall { event: MirTyId },
-    /// `ui::__hook_mount/update/unmount(ctx, closure)` → `nx_ui_hook`;
+    /// `ui::__hook_mount/update/unmount(ctx, closure)` → `nx_ui_hook_set_erased`;
     /// args = `[ctx, closure]`, `kind` is `NX_UI_HOOK_*`.
     UiHook { kind: u8 },
 }

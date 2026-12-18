@@ -74,18 +74,27 @@ Current boundaries:
   before set/replace/with/get_clone emission. Copy enums remain eligible. The separate
   Core enum ownership bug is not fixed, and ordinary non-state non-Copy enum
   paths retain their existing limitations.
-- **Rust mirror unchanged.** `runtime/nexa-ui/src/lib.rs` has separate bounds
-  and does not gain these non-Copy State operations from this C-backend change.
-- **Real UI event dispatch is not wired yet.** `Handler::new` now creates an
-  erased generation-checked handle, generated adapters can be invoked through
-  `Handler::call` or the C ABI, and scope exit releases handles. The committed
-  tree's runtime routing from an input event to its stored handler, plus
+- **Rust mirror State bounds remain separate.** `runtime/nexa-ui/src/lib.rs`
+  still does not gain the generated-C non-Copy State operations from this
+  backend work. It now includes a `HookTable` host mirror for erased hook
+  replace/invoke/clear semantics.
+- **Real UI event/lifecycle dispatch is not wired yet.** `Handler::new` creates
+  an erased generation-checked handle; generated adapters can be invoked
+  through `Handler::call` or the C ABI, and scope exit releases handles. The
+  committed tree's routing from an input event to its stored handler, plus
   `ui::run`, remains 9B.4 work; 9B.3 still owns dependency tracking and
-  re-render replacement. Lifecycle `nx_ui_hook` registrations remain on the
-  legacy thunk path and are still stored without invocation. The get_clone hook
-  test directly invokes its generated thunk only as a test harness. OQ-UI-16 is
-  resolved by ADR-0020; this limitation is the remaining runtime wiring, not an
-  open erased-closure design question.
+  re-render replacement. Lifecycle hook codegen now uses
+  `nx_ui_hook_set_erased`: the runtime owns a heap copy of each captured env,
+  safely replaces it on re-render, exposes `nx_ui_hook_invoke` for lifecycle
+  timing, and drops it on replacement or `nx_ui_hook_clear`. The legacy
+  `nx_ui_hook` thunk entry point remains for compatibility but is no longer
+  emitted by codegen. OQ-UI-16 is resolved by ADR-0020; generated-C lifecycle
+  timing and dispatch remain future runtime wiring, not an open erased-closure
+  design question.
+- **The fifth Core debt, the owned-event temporary leak, remains open.** The
+  9B.2-impl-b ASan finding was not changed here. Connecting real handler event
+  dispatch in 9B.4 will exercise this path; fix it as a separate Core ownership
+  task rather than treating hook-env ownership as resolving it.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.

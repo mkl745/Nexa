@@ -222,16 +222,16 @@ panic policy; panic aborts without rollback.
 
 `compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs` exercises the supported
 String/Vec/struct cases, captures, an owned `with` result, Copy regressions, and
-component-body/hook-registration behavior under ASan/UBSan.
-`compiler/nexa-codegen-c/tests/get_clone_wiring.rs` adds Copy and non-Copy
-get_clone execution, independent-lifetime C checks, payload rejections, and
-update/drop reentrancy coverage. Its hook test directly invokes the generated
-thunk only to execute the hook body; lifecycle hook thunks are still stored but
-never dispatched by the runtime, so OQ-UI-16 remains open. Leak checking is
-disabled in these runs because UI arenas intentionally retain process-lifetime
-allocations; the tests are **not** evidence of leak-free slot storage. The Rust
-`nexa-ui` mirror is separate and unchanged; its bounds and API are not expanded
-by this generated-C contract.
+component-body/hook behavior under ASan/UBSan. Its hook regression invokes a
+String-capturing mount closure after render returns, then clears it, exercising
+the erased-env copy and generated drop glue. `compiler/nexa-codegen-c/tests/get_clone_wiring.rs`
+adds Copy and non-Copy get_clone execution, independent-lifetime C checks,
+payload rejections, and update/drop reentrancy coverage; its hook body is
+invoked directly by its test harness. Leak checking is disabled in these runs
+because UI arenas intentionally retain process-lifetime allocations; the tests
+are **not** evidence of leak-free slot storage. The Rust `nexa-ui` host mirror
+now includes `HookTable` replace/invoke/clear semantics; its State bounds remain
+separate from this generated-C contract.
 
 See `docs/ui/STATE_MODEL.md` for the abstract State model,
 `docs/release/KNOWN_LIMITATIONS.md` for current deviations, and
@@ -247,8 +247,10 @@ environment drop callback when the captured closure environment needs drop.
 Codegen passes the closure's stack-local environment and size to
 `nx_ui_handler_new_erased`; the runtime heap-copies the environment and owns
 that copy. Capture-less or all-Copy environments pass a NULL drop callback.
-The old `nx_ui_handler_new(nx_ui_thunk)` entry point remains for the separate
-legacy lifecycle-hook path; it is no longer emitted for `Handler::new`.
+The old `nx_ui_handler_new(nx_ui_thunk)` entry point remains for ABI
+compatibility and is no longer emitted for `Handler::new`. The legacy
+`nx_ui_hook(ctx, kind, nx_ui_thunk)` entry point likewise remains available,
+but current hook codegen uses the erased-env API below.
 
 A `Handler<E>` owner is non-Copy and releases exactly one handle-table
 reference at scope exit/reassignment through `nx_ui_handler_drop`. The generated
@@ -261,8 +263,50 @@ temporary retain during the synchronous adapter invocation. The table and
 non-atomic refcounts remain UI-executor confined.
 
 This C-level creation/call/drop path does not yet dispatch real UI events from
-the committed tree. Runtime event routing and `ui::run` remain 9B.4 work; hook
-thunks are also still a separate legacy path and are not dispatched.
+the committed tree. Runtime event routing and `ui::run` remain 9B.4 work.
+
+### Erased lifecycle hooks (`ui::__hook_*`, STATE_MODEL §8)
+
+Lifecycle hooks are zero-argument closures: the adapter ABI is
+`typedef void (*nx_ui_hook_adapter)(void *env)`. STATE_MODEL §14.1 specifies
+the three-argument adapter only for `Handler<E>`; it does not prescribe a hook
+adapter signature. Since `on mount`, `on update`, and `on unmount` carry no
+event argument, this runtime uses the natural one-argument env adapter rather
+than the handler event ABI.
+
+```c
+typedef void (*nx_ui_hook_adapter)(void *env);
+void nx_ui_hook_set_erased(uint64_t ctx, int kind,
+                           nx_ui_hook_adapter adapter,
+                           nx_ui_erased_drop drop_fn,
+                           const void *env, size_t env_size);
+void nx_ui_hook_invoke(uint64_t ctx, int kind);
+void nx_ui_hook_clear(uint64_t ctx, int kind);
+```
+
+The stable `(ctx, kind)` pair identifies a hook slot; kinds are
+`NX_UI_HOOK_MOUNT` (0), `NX_UI_HOOK_UPDATE` (1), and
+`NX_UI_HOOK_UNMOUNT` (2), so no generation handle is required. At registration,
+codegen passes `&closure_env_local` and its size, or `NULL`/zero for a
+capture-less closure. The runtime heap-copies the env bytes. When the closure
+environment needs destruction, codegen passes the existing
+`nx_drop_<MirTyId>_void` adapter from 9B.1e; otherwise `drop_fn` is `NULL`.
+The runtime owns the copy and calls `drop_fn(old_env)` exactly once when a
+registration replaces the same key or when that key is cleared.
+
+Invocation is synchronous. The runtime temporarily retains the current
+closure/env across its adapter, so a reentrant replace or clear of the same key
+cannot free the active environment; its drop is deferred until invocation
+returns. Invoking an empty slot and clearing an empty slot are both no-ops.
+`nx_ui_hook_clear` is the runtime entry point for unmount cleanup. The Rust
+`nexa-ui::HookTable` host mirror uses an owned `Fn()` closure and `Rc` temporary
+retain to implement matching replace/invoke/clear behavior.
+
+The legacy `nx_ui_hook(ctx, kind, nx_ui_thunk)` remains as a compatibility
+entry point and continues to store the thunk by value without owning or
+invoking its `env`; codegen no longer emits it. The erased invoke/clear
+functions are available to the future lifecycle loop, but real mount/update/
+unmount timing and generated-C lifecycle dispatch remain 9B.4 work.
 
 ## Rust runtime core
 
