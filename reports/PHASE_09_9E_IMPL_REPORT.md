@@ -18,7 +18,7 @@ Normative inputs: `docs/ui/GRAPHICS_TYPOGRAPHY.md` (GT), `docs/ui/ACCESSIBILITY.
 | 0 | Pre-condition gate + baseline capture | **Done** (§2) |
 | 1 | Shaper delivery wiring + bundled font stack + text pipeline (GT §§3–11) + T-TXT-* tests | **Done** (§3, §4) |
 | 2 | Graphics primitives: colours, themes/tokens, shapes, images/vector assets (GT §§12–13) + T-GFX-* | **Done** (§5) |
-| 3 | Accessibility: labels/roles/focus/keyboard/high-contrast/scalable text per resolved NFR-A11Y-01 (A11Y §§3–8) + T-A11Y-* | Pending (this report §6) |
+| 3 | Accessibility: labels/roles/focus/keyboard/high-contrast/scalable text per resolved NFR-A11Y-01 (A11Y §§3–8) + T-A11Y-* | **Done** (§6) |
 | 4 | Regression re-run, KNOWN_LIMITATIONS + runtime/UI doc updates, final report pass | Pending (§7) |
 
 Out of scope, unchanged: 9D-impl, 9F, 9G/9H, 9B.1g, Core debts, parser/sema/HIR (frozen),
@@ -194,11 +194,51 @@ data) to clear AAA: HC-light `#000000` on `#FFFFFF` (21:1), HC-dark `#FFFFFF` on
 | GFX-INV-4 / A11Y-INV-6 | `t_gfx_inv4_theme_change_alters_no_lu_value` (theme identity changes touch no text input; shaping byte-identical). |
 | GFX-R-08 | `t_gfx_image_placeholder_is_labelled_never_blank` (placeholder + diagnostic with reason and source). |
 
-## 6. Accessibility (step 3 — pending)
+## 6. Accessibility (step 3 — code + tests + doc note)
 
-_Filled in by the a11y commit: Semantics IR build + root-anchor exception note in
-ACCESSIBILITY.md §3.2/§3.5, labels/roles, focus + keyboard, high contrast, font-scale
-ladder, T-A11Y-* tests, not-MVP-4 fields left unset._
+### 6.1 What was built (`runtime/nexa-ui/src/a11y/`)
+
+| Piece | Contents |
+|---|---|
+| Semantics IR v1 (§3.1) | `SemanticsIr { version, layout_version, viewport_dir, root, diagnostics }`, `SemanticNode`, `SemanticState`, `SemanticDiagnostic` — exactly the §3.1 field list and order, canonical `to_json` pinned by goldens. |
+| `build_semantics(committed, layout_ir, dir, focus, metrics_id)` | The §3.1 pure function: pruning to semantic nodes (geometry-only containers removed, `Fragment` flattened), committed-preorder children (§3.4), identity via `NodeId::from_context` — the same id space as layout/scene/dispatch (A11Y-R-02, A11Y-INV-2, asserted against the Layout IR box ids). Reads no clock/locale/platform API and never touches `PropValue::State` (T-A11Y-PURITY review gate — the signature admits nothing else). |
+| Roles (§3.2) | `button`, `text_input`, `text`, `heading` (level 1 by absence of a level field), `image`, `scroll_view`; `container` **only** as the root-anchor wrapper (§6.2). Unknown kinds → diagnostic, no node (A11Y-R-10). |
+| Labels (§5) | §5.1 resolution order implemented verbatim: Button `a11y_label` → `label`, TextField `placeholder`, Image `a11y_label`, Text/heading = content; missing/empty after the order → `None` + a code-free diagnostic (§5.2; no `E####`/`P####`/`W1xxx` allocated, D18). |
+| State (§3.3/§3.5) | Button `disabled = !enabled` (absent = enabled); TextField `disabled` always `false`; `focused` from the focus input only; `checked`/`expanded`/`busy`/`hint`/`value` **always `None`** — option (b) honoured, no invented triggers (OQ-A11Y-01/02). |
+| Focus model (§6) | Focusable set = enabled `Button` + `TextField` (§6.1); `focus_order` = preorder index (§6.2, A11Y-INV-4); pure `next_focus`/`prev_focus` with wrap at both ends, `resolve_focus` (clear-to-none on unmount, §6.3 / OQ-A11Y-03 — never restore); initial focus `None` (§6.3). Tab/Shift+Tab map to these transitions; Enter/Space → activation is the same event as pointer click (`UI_LANGUAGE.md` §7.2) and is a 9D/9G input contract — 9E ships no event code (D-19). |
+| High contrast (§8) | Built-in HC themes + §8.1 pair targets asserted in step 2 (T-A11Y-CONTRAST ≡ `t_gfx_contrast_*`, same table); step 3 adds `t_a11y_high_contrast_is_a_host_input` (availability, same token names, focus-ring ≥4.5:1, host-id selection — no OS read). |
+| Scalable text (§7) | Ladder 1.0×/1.5×/2.0× = `FontScale::{One,OneAndAHalf,Two}`; distinct `metrics_id`s, relayout (text-box heights strictly grow), §8.2 invariant runs inside `TypographyTable::built` at every step, §7.4 no-silent-clipping (overflow reported instead) — all asserted in `t_a11y_scale_ladder_relayouts_without_clipping`. |
+
+### 6.2 The root-anchor exception (user decision, recorded)
+
+When pruning leaves top-level survivors with no surviving ancestor, `SemanticsIr.root` =
+the committed root's `NodeId` carrying the reserved `container` role as a purely
+structural wrapper (label/hint/value `None`, not focusable, survivors attached in
+committed order). Recorded as the **one** explicit exception in `ACCESSIBILITY.md` §3.2
+(paragraph after the role table) and §3.5 (container row amended); implemented in
+`build_semantics`; asserted by `t_a11y_root_anchor_column_wrapper_exception` (Column-root
+MVP 4 fixture: root id = committed root, role `container`, 9 survivors under it in
+committed order) together with its complement — a semantic committed root (Button) gets
+**no** wrapper.
+
+### 6.3 Tests added (step 3): 10 new (nexa-ui lib 130 → **140**, 0 failed)
+
+| Obligation | Test(s) |
+|---|---|
+| T-A11Y-DUMP (A11Y-INV-1/2/3) | `t_a11y_dump_golden_and_determinism` — byte-exact 3.5 KB golden Semantics IR of the fixture (button, heading, disabled button, text field, labelled + unlabelled image, scroll with nested column, empty text, empty-label button, pruned Column/Spacer), built twice for determinism; `t_a11y_inv2_every_semantic_id_exists_in_layout_ir` (INV-2). |
+| T-A11Y-ORDER (A11Y-INV-4) | `t_a11y_order_preorder_and_focus_indices` — committed preorder of survivors pinned id-by-id; focusables `save=0, query=1, more=2, ghost=3`, strictly increasing; disabled Button excluded. |
+| T-A11Y-LABEL (§5) | `t_a11y_label_resolution_and_diagnostics` — all §5.1 orders (a11y_label wins, label-only, placeholder, content, image present/absent) + exactly the three fixture diagnostics in committed order with stable messages. |
+| T-A11Y-FOCUS (§6) | `t_a11y_focus_traversal_wrap_and_loss` — Tab/Shift+Tab enter points, wrap both ends, disabled excluded, unmount → `resolve_focus` = none (OQ-A11Y-03 clear), keyed reorder retains focus by `NodeId`. |
+| T-A11Y-NOGEO (A11Y-INV-5) | `t_a11y_nogeo_focus_changes_no_geometry` — Layout IR bytes identical across runs; semantics differ **only** in `focused` flags (recursive field-by-field compare). |
+| T-A11Y-SCALE (A11Y-INV-6, §7) | `t_a11y_scale_ladder_relayouts_without_clipping` — three distinct metrics ids, §8.2 construction check at each step, text-box heights strictly grow, fixed viewport overflows at 2.0× and reports `overflow` (§7.4), never shrinks text. |
+| T-A11Y-CONTRAST (§8) | Discharged by `t_gfx_contrast_*` (same §8.1 pairs) + `t_a11y_high_contrast_is_a_host_input`. |
+| §3.5 / OQ-A11Y-01/02 | `t_a11y_not_mvp4_fields_stay_unset` — hint/value/checked/expanded/busy `None` everywhere, TextField never disabled, exactly one heading. |
+| Root-anchor exception | `t_a11y_root_anchor_column_wrapper_exception`. |
+| T-A11Y-PURITY | **Review gate** (§11.2): `build_semantics`'s inputs are `(committed, layout_ir, dir, focus, metrics_id)` only; the module contains no `std::time`, locale, platform, or `State` read (the one `PropValue::State` path is explicitly not taken — `value` stays `None`). |
+
+Regression: workspace **891 passed / 0 failed** (849 baseline + 23 + 9 + 10), 73 strict
+harness lines, 28 rustdoc-limited targets unchanged; log `/tmp/s_9e_impl_step3.log`.
+Baseline suites untouched (no 9C/9A/9B file modified in any step).
 
 ## 7. Regression, sanitizers, final verification (pending final pass)
 
@@ -224,6 +264,12 @@ release-mode determinism run, ASan/LSan applicability, doc updates._
 | D-13 | `TokenId` type undefined anywhere (RA defers values to 9E) | String newtype in `nexa-ui::graphics` — self-describing, reusable by OQ-GFX-02's future table without an engine change. |
 | D-14 | MVP 4 images/vector assets | Always placeholder + diagnostic (GFX-R-08); no decoding (OQ-GFX-03); vector assets are build-time raster only — no runtime path parser exists or is required (§12.5). |
 | D-15 | `contrast_ratio` uses `f64` | Test/preview data lint only; TXT-R-07's no-float rule is scoped to the metrics path and is unaffected. |
+| D-16 | §3.1 names `SemanticDiagnostic` without defining its fields | Minimal `{ node: NodeId, message: String }` — identity-keyed (A11Y-R-02), code-free (D18/§5.2); shape pinned by the T-A11Y-DUMP golden. |
+| D-17 | `build_semantics` takes `metrics_id` but §3.1's field list has no home for it | Accepted as the declared provenance input (the rules list's "theme scale"); no v1 field varies with it — semantics are presentation state, not measured geometry. |
+| D-18 | Root-anchor `container` wrapper | User decision 2026-12-19: committed root's NodeId + reserved role when pruning strands top-level survivors; recorded in ACCESSIBILITY.md §3.2/§3.5 as the ONE exception; tested both ways (wrapper and no-wrapper). |
+| D-19 | Keyboard scope | 9E ships pure focus transitions (`next_focus`/`prev_focus`/`resolve_focus`) and the Tab/Shift+Tab mapping; Enter/Space activation ≡ pointer click is a 9D/9G input contract — no event system in 9E (§6.5). |
+| D-20 | Fixture inputs discovered by the engine | Scroll requires exactly one child + explicit `axis` + explicit scroll offset; TextField/Image require explicit intrinsic sizes (OQ-LAY-06/08) — test-fixture details, recorded so future fixtures comply. |
+| D-21 | T-A11Y-CONTRAST / T-A11Y-PURITY discharge | CONTRAST ≡ step-2 `t_gfx_contrast_*` (identical §8.1 table) plus the availability test; PURITY is a review gate (§11.2 wording) discharged by the signature + source review noted in §6.3. |
 
 ## 9. Commits
 
@@ -231,6 +277,7 @@ release-mode determinism run, ASan/LSan applicability, doc updates._
 |---|---|
 | 1 | Shaper wiring + vendored UAX #9/#14 + bundled font stack + text pipeline + T-TXT-* tests + this report §1–§4. |
 | 2 | Graphics primitives: colour model, `TokenId`, four built-in themes, inset decoration, image placeholders, contrast helper + T-GFX-* tests + this report §5. |
+| 3 | Accessibility: Semantics IR v1 + focus model + root-anchor exception (code, tests, ACCESSIBILITY.md §3.2/§3.5 note) + this report §6. |
 
 ## 10. Remaining gaps (updated each step)
 

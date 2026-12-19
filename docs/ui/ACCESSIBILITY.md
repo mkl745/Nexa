@@ -167,7 +167,18 @@ A closed set for MVP 4. Roles are neutral identifiers; the platform projection i
 | `heading` | `Text` with `role: Heading` | Heading semantics; **level 1** in v1 (no level vocabulary exists — §13). |
 | `image` | `Image` | `label` from `a11y_label`; an unlabelled image is a diagnostic. |
 | `scroll_view` | `Scroll` | Container; announces a scrollable region. |
-| `container` | — | **Reserved**, not emitted in v1: no primitive can label a container. |
+| `container` | — | **Reserved**: not emitted for geometry-only nodes; emitted exactly once as the root-anchor structural wrapper — the single exception below. |
+
+**The one exception (root anchor, recorded by 9E-impl 2026-12-19).** When pruning leaves
+top-level survivors with no surviving ancestor — the committed root is a
+`Column`/`Row`/`Stack`/`Spacer`/`Fragment` and semantic nodes exist beneath it —
+`SemanticsIr.root` is the committed root's own `NodeId` carrying this reserved
+`container` role as a purely structural wrapper: `label`/`hint`/`value` `None`, not
+focusable, children = the survivors in committed order. This keeps A11Y-INV-2 (every id
+exists in the Layout IR and scene), the single-root schema of §3.1, and §3.4 paint order
+intact without inventing a primitive, a property, or a label. `container` is emitted
+nowhere else in MVP 4. *(Test: `t_a11y_root_anchor_column_wrapper_exception` in
+`runtime/nexa-ui/src/a11y/tests.rs`.)*
 
 Unknown element kinds produce a diagnostic and no semantic node (fail-visible, A11Y-R-10).
 Adding a role is an additive `version` change to this IR.
@@ -217,7 +228,7 @@ field is implemented.
 | Live regions / announcements | **Not MVP 4** — not in the IR at all | No announcement primitive, no politeness vocabulary, and 9G's mapping is unwritten | A screen must announce an update (usually with async actions, 9F) | Language increment + 9G |
 | Heading level > 1 | **Not MVP 4** — level is 1 | `TextRole` has `Heading` but no level; adding levels is a style/vocabulary change | A document-like screen needs an outline | Language increment |
 | `TextField` `disabled` | **Not MVP 4** — always `false` | §4.7 gives `TextField` no `enabled` property | Forms need to disable input while validating | Language increment (OQ-A11Y-02) |
-| Container/group labels (`container` role) | **Not MVP 4** — pruned | No primitive can label or group a container | Grouping is needed for a real screen | Language increment |
+| Container/group labels (`container` role) | **Not MVP 4** — pruned; **one exception**: the root-anchor structural wrapper of §3.2 carries `container` with no label | No primitive can label or group a container | Grouping is needed for a real screen | Language increment |
 
 **The deferred increment (recorded, not adopted).** If a revisit trigger fires, the increment
 is a `UI_LANGUAGE.md` §4.7 addition — one property at a time, each with a Compact and a Pro

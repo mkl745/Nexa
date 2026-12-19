@@ -43,6 +43,9 @@ pub mod text;
 /// decoration, and image/vector-asset policy (Phase 09 9E).
 pub mod graphics;
 
+/// Accessibility: Semantics IR v1 and the focus model (Phase 09 9E).
+pub mod a11y;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
