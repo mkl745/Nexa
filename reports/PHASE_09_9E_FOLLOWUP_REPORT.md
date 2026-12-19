@@ -149,3 +149,27 @@ targets (iOS is Tier 3 per NFR-LAY-01).
 handoff table moves 9E-impl from Blocked to Unblocked; `PERFORMANCE_TARGETS.md` §4 records the
 measured shaper cost beside the (unchanged) `.so` row; NFR-LAY-02 gains a dated delivery note
 with the parity requirement untouched; `ROADMAP.md` and `docs/decisions/README.md` updated.
+
+## 4. Finding 3 — OQ-RND-01, the deferral is confirmed (no implementation)
+
+**Finding.** The 9E-design report noted that MVP 4 apps cannot brand themselves. The follow-up
+asked whether that is still the recorded decision, and whether the roadmap says so plainly
+enough for a later reader (or a product owner) not to discover it by surprise.
+
+**Confirmed, not re-decided.** The deferral stands exactly as ADR-0026 records it, and no code,
+parser, sema, or HIR change was made:
+
+| Element of the deferral | Where it is recorded |
+|---|---|
+| Paint values resolve from a runtime theme table; the source language gains no style syntax in MVP 4 | ADR-0026 decision 1; `GRAPHICS_TYPOGRAPHY.md` §§12–13 |
+| Built-in `nexa-light` / `nexa-dark` / high-contrast themes only, selected by the host | ADR-0026 decisions 3–4 |
+| Theme/contrast changes are paint-only; a font-scale change relayouts with a new `metrics_id` | ADR-0026 decision 4; ADR-0025 decision 5 |
+| A source-level style vocabulary is a later, separately approved increment (single additive token-reference property, §4.7 pairs, sema approval) | ADR-0026 decision 7; `GRAPHICS_TYPOGRAPHY.md` §17 OQ-GFX-01 |
+| Custom theme loading (format, surface) stays open for 9G | OQ-GFX-02 |
+
+**One additive gap closed.** ADR-0026 and `GRAPHICS_TYPOGRAPHY.md` §13.1 state the limitation,
+but `ROADMAP.md` only said where paint values come from, not what an app *cannot* do. A dated
+roadmap note now says it in one sentence ("in MVP 4 an app cannot brand itself"), repeats the
+deferred increment's exact scope and frozen-stage approval gate, and names the revisit triggers
+(product need for brand colour, a third-party app matching a brand, the 9G theme loader).
+That is the only change in this step: documentation, no implementation, no language surface.
