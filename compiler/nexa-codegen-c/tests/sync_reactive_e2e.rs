@@ -1,0 +1,800 @@
+//! Phase 09 9B.6a — sync reactive end-to-end samples (UI_LANGUAGE §10 V-01,
+//! V-12, V-13; STATE_MODEL §5, §11).
+//!
+//! Each test compiles real `.nx` source through `build_file_profiled`-equivalent
+//! codegen (`emit_c11`, RuntimeProfile::Server), links a C driver that calls
+//! `nx_ui_run` with a scripted pump, and runs the binary under ASan + LSan.
+//! Render counts are observed through the component's own `on mount` /
+//! `on update` hooks (one `update` per re-render after mount, STATE_MODEL §11.6)
+//! and through a root render probe for standalone roots. The pump prints a
+//! `FRAME n` marker and a tree dump before every input, so each test asserts the
+//! exact per-frame trace.
+//!
+//! Scope and findings (see `reports/PHASE_09_9B6A_REPORT.md`): the samples are
+//! exercised verbatim as root components. Composed child components are NOT
+//! registered with the scheduler by generated code, and borrowed props of a
+//! child are stored as pointers into the parent's render frame. Tests that
+//! need either are `#[ignore]`d with the exact reason. The guarded Pager
+//! variant is a documented test-only deviation that shows the runaway fix.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use nexa_ast::Surface;
+use nexa_codegen::{
+    ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile, TargetSpec,
+    discover_toolchain,
+};
+use nexa_codegen_c::emit_c11;
+use nexa_hir::{lower_to_hir, verify_hir};
+use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
+use nexa_parser::parse;
+use nexa_sema::analyze_full;
+use nexa_sema::model::SourceUnit;
+use nexa_source::SourceMap;
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("nexa_9b6a_{tag}_{}_{}", std::process::id(), id));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Compile the generated C with ASan+LSan (falling back to plain C only when
+/// the sanitizer runtime is unavailable) and run it.
+fn compile_and_run(tag: &str, c_source: &str) -> Output {
+    let dir = tmp_dir(tag);
+    let c_path = dir.join(format!("{tag}.c"));
+    let bin = dir.join(tag);
+    fs::write(&c_path, c_source).unwrap();
+
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let base_flags = [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-function",
+        "-Wno-unused-label",
+        "-Wno-unused-but-set-variable",
+        "-Wno-unused-variable",
+        "-Wno-unused-parameter",
+        "-g",
+    ];
+    let sanitized = Command::new(&tc.cc)
+        .args(base_flags)
+        .args(["-fsanitize=address,leak", "-fno-omit-frame-pointer"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("invoke cc with ASan+LSan");
+    let used_sanitizers = if sanitized.status.success() {
+        true
+    } else {
+        let stderr = String::from_utf8_lossy(&sanitized.stderr);
+        assert!(
+            stderr.contains("asan")
+                || stderr.contains("lsan")
+                || stderr.contains("sanitizer")
+                || stderr.contains("cannot find"),
+            "generated C failed to compile:\n{stderr}"
+        );
+        let plain = Command::new(&tc.cc)
+            .args(base_flags)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .expect("invoke cc plain fallback");
+        assert!(
+            plain.status.success(),
+            "generated C plain fallback failed:\n{}",
+            String::from_utf8_lossy(&plain.stderr)
+        );
+        false
+    };
+    let mut run = Command::new(&bin);
+    if used_sanitizers {
+        run.env("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=1");
+        run.env("LSAN_OPTIONS", "exitcode=23");
+    }
+    let out = run.output().expect("run generated ui driver");
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// Like [`compile_and_run`], but requires success and returns stdout.
+fn run_ok(tag: &str, c_source: &str) -> String {
+    let out = compile_and_run(tag, c_source);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "{tag} failed (status={:?}):\nstdout={stdout}\nstderr={stderr}",
+        out.status.code()
+    );
+    assert!(
+        !stderr.contains("AddressSanitizer") && !stderr.contains("LeakSanitizer"),
+        "{tag}: sanitizer reported a problem\n{stderr}"
+    );
+    stdout
+}
+
+fn emit_server_c(tag: &str, nx_source: &str) -> String {
+    let dir = tmp_dir(&format!("emit_{tag}"));
+    let obj = dir.join("out.o");
+    let mut sources = SourceMap::new();
+    let file = sources.add_file(PathBuf::from(format!("{tag}.nx")), nx_source.to_string());
+    let parsed = parse(file, nx_source, Surface::Mixed);
+    assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
+    let analysis = analyze_full(
+        vec![SourceUnit {
+            file,
+            module_path: Vec::new(),
+            program: parsed.program,
+        }],
+        &mut sources,
+        Surface::Mixed,
+    );
+    assert!(
+        !analysis.diagnostics.has_errors(),
+        "sema failed on {tag}:\n{}",
+        analysis
+            .diagnostics
+            .as_slice()
+            .iter()
+            .map(|d| d.render(&sources))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let (hir, hir_diags) = lower_to_hir(&analysis);
+    assert!(!hir_diags.has_errors(), "{:?}", hir_diags);
+    let hir_ver = verify_hir(&hir);
+    assert!(!hir_ver.has_errors(), "{:?}", hir_ver);
+    let (verified, stats) =
+        compile_hir_to_verified_mir(&hir, OptLevel::O0).expect("MIR verification failed");
+    let mut options = CodegenOptions::for_host(obj, BuildProfile::Debug);
+    options.artifact_kind = ArtifactKind::Object;
+    options.opt_level = OptLevel::O0;
+    options.overflow = OverflowMode::Checked;
+    options.opt_stats = stats;
+    options.runtime_profile = RuntimeProfile::Server;
+    let (c, _link) = emit_c11(&verified, &sources, &options).expect("emit C11 for UI program");
+    let _ = fs::remove_dir_all(&dir);
+    c
+}
+
+fn fixture(name: &str) -> String {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../nexa-hir/tests/fixtures/ui")
+        .join(name);
+    fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+}
+
+/// Vec parameter type name for a generated component (`nx_vec_N`), parsed from
+/// the forward declaration the way the existing V-01 harnesses do.
+fn vec_type(c: &str, component: &str) -> String {
+    let needle = format!("nx_u_{component}(");
+    let sig = c
+        .lines()
+        .find(|l| l.contains(&needle) && l.contains(';'))
+        .unwrap_or_else(|| panic!("forward declaration of {component}"));
+    sig.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|tok| tok.starts_with("nx_vec_"))
+        .unwrap_or_else(|| panic!("Vec parameter of {component}"))
+        .to_string()
+}
+
+/// Shared C driver pieces: a scripted pump that prints a frame marker and a
+/// tree dump before every input. A step may also set the harness-owned
+/// `page_count` cell first (for the Pager roots), so the change is visible to
+/// the borrow the component reads.
+const DRIVER_COMMON: &str = r#"
+#include <assert.h>
+
+/* Harness-owned cell borrowed by the Pager root (static storage, so the
+ * component's borrow stays valid for the whole run). */
+static int32_t g_page_count = 3;
+
+static uint64_t find_button(uint64_t node, const char *label) {
+    const nx_ui_node_rec *rec = nxui_node(node);
+    if (!rec) return 0;
+    if (strcmp(rec->kind, "Button") == 0) {
+        for (size_t i = 0; i < rec->nprops; i++) {
+            const nx_ui_prop *p = &rec->props[i];
+            if (p->kind == NX_UIV_STR && strcmp(p->name, "label") == 0 &&
+                p->v.s.len == strlen(label) &&
+                memcmp(p->v.s.ptr, label, p->v.s.len) == 0) {
+                return node;
+            }
+        }
+    }
+    for (size_t i = 0; i < rec->nchildren; i++) {
+        uint64_t f = find_button(rec->children[i], label);
+        if (f != 0) return f;
+    }
+    return 0;
+}
+
+typedef struct { const char *label; int noop; int32_t set_count; } step_t;
+static const step_t *g_steps;
+static size_t g_nsteps;
+static size_t g_frame;
+
+static int pump(void *host, nx_ui_event *out) {
+    (void)host;
+    printf("FRAME %zu\n", g_frame);
+    nx_ui_dump(nx_ui_tree_root());
+    if (g_frame >= g_nsteps) return 0;
+    const step_t *s = &g_steps[g_frame++];
+    if (s->set_count >= 0) g_page_count = s->set_count;
+    uint64_t zero = 0;
+    if (s->noop) {
+        *out = nx_ui_event_make(0, "on_click", &zero, sizeof zero, NULL);
+        return 1;
+    }
+    uint64_t btn = find_button(nx_ui_tree_root(), s->label);
+    assert(btn != 0);
+    *out = nx_ui_event_make(btn, "on_click", &zero, sizeof zero, NULL);
+    return 1;
+}
+"#;
+
+/// Steps: (button label, is discarded/no-op event, page_count to set first or -1).
+type Step = (&'static str, bool, i32);
+
+/// Build a driver `main` that runs `root_render` through `nx_ui_run`.
+fn driver(c: &str, extra: &str, steps: &[Step], root_render: &str, main_body: &str) -> String {
+    let mut step_lines = String::new();
+    for (label, noop, set) in steps {
+        step_lines.push_str(&format!(
+            "    {{ \"{}\", {}, {} }},\n",
+            label,
+            if *noop { 1 } else { 0 },
+            set
+        ));
+    }
+    let mut out = String::from(c);
+    out.push_str(DRIVER_COMMON);
+    out.push_str(extra);
+    out.push_str(&format!(
+        "static const step_t g_script[] = {{\n{step_lines}}};\n"
+    ));
+    out.push_str(root_render);
+    out.push_str(&format!(
+        "int main(void) {{\n    g_steps = g_script;\n    g_nsteps = sizeof g_script / sizeof g_script[0];\n{main_body}\n    printf(\"DRIVER_OK\\n\");\n    return 0;\n}}\n"
+    ));
+    out
+}
+
+const RUN_NX_UI_RUN: &str = "    uint64_t root = nx_ui_context_root();\n    int rc = nx_ui_run(root, render_root, NULL, NULL, 0, pump, NULL);\n    assert(rc == 0);";
+
+/// Output printed before `FRAME 0`: the initial render and mount markers.
+fn prelude(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .take_while(|l| !l.starts_with("FRAME "))
+        .collect()
+}
+
+/// Frame-by-frame view of a trace. `frames()[k]` holds everything printed
+/// between `FRAME k` and `FRAME k+1`: the tree dump taken at `FRAME k` and the
+/// render/callback markers produced by step `k`. Handler ids are masked.
+fn frames(stdout: &str) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut cur: Option<Vec<String>> = None;
+    for line in stdout.lines() {
+        if line.starts_with("FRAME ") {
+            if let Some(f) = cur.take() {
+                out.push(f);
+            }
+            cur = Some(Vec::new());
+            continue;
+        }
+        if let Some(f) = cur.as_mut() {
+            f.push(mask_handlers(line));
+        }
+    }
+    if let Some(f) = cur {
+        out.push(f);
+    }
+    out
+}
+
+fn mask_handlers(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find("<handler#") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        match after.find('>') {
+            Some(j) => {
+                out.push_str("<handler>");
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push_str(after);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Render and callback markers of one step (`R:` root render, `U:`/`M:` hook
+/// prints, `P:` handler prints). Tree-dump lines are excluded.
+fn markers(frame: &[String]) -> Vec<&str> {
+    frame
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| {
+            s.starts_with("U:") || s.starts_with("M:") || s.starts_with("R:") || s.starts_with("P:")
+        })
+        .collect()
+}
+
+/// Tree dump visible at `FRAME k` (the state after step `k-1`).
+fn tree_at(f: &[Vec<String>], k: usize) -> String {
+    f[k].iter()
+        .filter(|s| {
+            !(s.starts_with("U:")
+                || s.starts_with("M:")
+                || s.starts_with("R:")
+                || s.starts_with("P:"))
+                && s.as_str() != "DRIVER_OK"
+        })
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Harness-side counterpart of the Pager's `on_page` handler: a C handler that
+/// prints every value it receives.
+const ON_PAGE_PROBE: &str = r#"
+static uint64_t g_on_page;
+
+static void on_page_call(void *env, void *event_ptr, size_t event_size) {
+    (void)env;
+    assert(event_size == sizeof(int32_t));
+    printf("P:%d\n", (int)*(int32_t *)event_ptr);
+}
+
+static uint64_t render_pager_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    printf("R:pager\n");
+    uint64_t h = nx_ui_handler_retain(g_on_page);
+    return nx_u_Pager(ctx, &g_page_count, h);
+}
+"#;
+
+const PAGER_MAIN: &str = "    g_on_page = nx_ui_handler_new_erased(on_page_call, NULL, NULL, 0);\n    uint64_t root = nx_ui_context_root();\n    int rc = nx_ui_run(root, render_pager_root, NULL, NULL, 0, pump, NULL);\n    assert(rc == 0);\n    nx_ui_handler_drop(g_on_page);";
+
+/// Pager with its update guard changed to require `page > 0`. This is a
+/// test-only deviation from the verbatim sample; see the runaway test.
+fn pager_guarded() -> String {
+    let src = fixture("v13_pager_compact.nx");
+    let old = "if page.get() >= page_count { page.set(0) }";
+    assert_eq!(src.matches(old).count(), 1, "Pager clamp guard not found");
+    src.replace(
+        old,
+        "if page.get() > 0 && page.get() >= page_count { page.set(0) }",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// V-01 / V-12 — standalone verbatim roots.
+// ---------------------------------------------------------------------------
+
+/// V-01 `Toggle` (verbatim fixture), root component. Scripted: open, close,
+/// open, then one discarded event (no input). Each input renders once; the
+/// discarded event renders nothing (STATE_MODEL §11.1–11.2).
+#[test]
+fn v01_toggle_verbatim_end_to_end_through_ui_run() {
+    let c = emit_server_c("v01_e2e", &fixture("v01_toggle.nx"));
+    let vt = vec_type(&c, "Toggle");
+    let root = format!(
+        r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {{
+    (void)env;
+    printf("R:toggle\n");
+    nx_str label = {{ (const uint8_t *)"toggle", 6u }};
+    nx_ui_prop cp[1];
+    cp[0] = (nx_ui_prop){{ "text", NX_UIV_STR, {{ .s = {{ (const uint8_t *)"child", 5u }} }} }};
+    uint64_t child = nx_ui_element(ctx, "Text", 1, cp);
+    {vt} kids = {{0}};
+    kids.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids.cap = 1;
+    kids.ptr[0] = child;
+    kids.len = 1;
+    return nx_u_Toggle(ctx, label, kids);
+}}
+"#
+    );
+    let steps: [Step; 4] = [
+        ("toggle", false, -1),
+        ("toggle", false, -1),
+        ("toggle", false, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, &root, RUN_NX_UI_RUN);
+    let stdout = run_ok("v01_e2e", &src);
+
+    assert_eq!(prelude(&stdout), vec!["R:toggle"], "{stdout}");
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    assert_eq!(
+        markers(&f[0]),
+        vec!["R:toggle"],
+        "open renders once\n{stdout}"
+    );
+    assert_eq!(
+        markers(&f[1]),
+        vec!["R:toggle"],
+        "close renders once\n{stdout}"
+    );
+    assert_eq!(
+        markers(&f[2]),
+        vec!["R:toggle"],
+        "reopen renders once\n{stdout}"
+    );
+    assert!(
+        markers(&f[3]).is_empty(),
+        "discarded event renders nothing\n{stdout}"
+    );
+    // Tree reflects state: child absent while closed, present while open.
+    assert!(!tree_at(&f, 0).contains("\"child\""), "{stdout}");
+    assert!(tree_at(&f, 1).contains("Text(text: \"child\")"), "{stdout}");
+    assert!(!tree_at(&f, 2).contains("\"child\""), "{stdout}");
+    assert!(tree_at(&f, 3).contains("Text(text: \"child\")"), "{stdout}");
+    assert_eq!(
+        tree_at(&f, 3),
+        tree_at(&f, 4),
+        "no-op frame leaves the tree unchanged"
+    );
+}
+
+/// V-12 `Card` (verbatim fixture), root component. Scripted: collapse, expand,
+/// then one discarded event. The fallback `Text(title_len)` branch shows only
+/// while collapsed, and `title_len` is the byte length of "Card" (4).
+#[test]
+fn v12_card_verbatim_end_to_end_through_ui_run() {
+    let c = emit_server_c("v12_e2e", &fixture("v12_card_compact.nx"));
+    let vt = vec_type(&c, "Card");
+    let root = format!(
+        r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {{
+    (void)env;
+    printf("R:card\n");
+    nx_str title = {{ (const uint8_t *)"Card", 4u }};
+    nx_ui_prop cp[1];
+    cp[0] = (nx_ui_prop){{ "text", NX_UIV_STR, {{ .s = {{ (const uint8_t *)"body", 4u }} }} }};
+    uint64_t child = nx_ui_element(ctx, "Text", 1, cp);
+    {vt} kids = {{0}};
+    kids.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids.cap = 1;
+    kids.ptr[0] = child;
+    kids.len = 1;
+    return nx_u_Card(ctx, title, kids);
+}}
+"#
+    );
+    let steps: [Step; 3] = [("toggle", false, -1), ("toggle", false, -1), ("", true, -1)];
+    let src = driver(&c, "", &steps, &root, RUN_NX_UI_RUN);
+    let stdout = run_ok("v12_e2e", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 4, "{stdout}");
+    assert_eq!(markers(&f[0]), vec!["R:card"], "{stdout}");
+    assert_eq!(markers(&f[1]), vec!["R:card"], "{stdout}");
+    assert!(
+        markers(&f[2]).is_empty(),
+        "discarded event renders nothing\n{stdout}"
+    );
+    // Expanded: children shown, no fallback text.
+    assert!(tree_at(&f, 0).contains("Text(text: \"body\")"), "{stdout}");
+    assert!(!tree_at(&f, 0).contains("Text(text: 4"), "{stdout}");
+    // Collapsed: fallback `Text(title_len)` = 4, children hidden.
+    assert!(tree_at(&f, 1).contains("Text(text: 4"), "{stdout}");
+    assert!(!tree_at(&f, 1).contains("\"body\""), "{stdout}");
+    // Expanded again.
+    assert!(tree_at(&f, 2).contains("Text(text: \"body\")"), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------
+// V-13 — standalone verbatim Pager root.
+// ---------------------------------------------------------------------------
+
+/// V-13 `Pager` (verbatim), root with `page_count` fixed at 3: `next`, `next`,
+/// `prev`, then a discarded event. Each callback arrives with the page value,
+/// `next` is disabled on the last page, and each input renders once.
+#[test]
+fn v13_pager_verbatim_next_prev_end_to_end_through_ui_run() {
+    let c = emit_server_c("v13_e2e", &fixture("v13_pager_compact.nx"));
+    let steps: [Step; 4] = [
+        ("next", false, -1),
+        ("next", false, -1),
+        ("prev", false, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
+    let stdout = run_ok("v13_e2e", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    assert_eq!(markers(&f[0]), vec!["P:1", "R:pager"], "{stdout}");
+    assert_eq!(markers(&f[1]), vec!["P:2", "R:pager"], "{stdout}");
+    assert_eq!(markers(&f[2]), vec!["P:1", "R:pager"], "{stdout}");
+    assert!(
+        markers(&f[3]).is_empty(),
+        "discarded event renders nothing\n{stdout}"
+    );
+    assert_eq!(prelude(&stdout), vec!["R:pager"], "{stdout}");
+    // Payload mapping: `on_page` receives the 0-based index (`page.get()` after
+    // the update), while the label shows `page + 1`. After the first `next`
+    // the callback gets 1 and the label reads 2.
+    assert!(tree_at(&f, 1).contains("Text(text: 2,"), "{stdout}");
+    assert_eq!(markers(&f[0]), vec!["P:1", "R:pager"], "{stdout}");
+    // Page 0 at start: prev disabled, next enabled, label 1.
+    assert!(
+        tree_at(&f, 0).contains("Button(label: \"prev\", on_click: <handler>, enabled: false"),
+        "{stdout}"
+    );
+    assert!(tree_at(&f, 0).contains("Text(text: 1,"), "{stdout}");
+    // Page 2 of 3 is the last page: next disabled.
+    assert!(tree_at(&f, 2).contains("Text(text: 3,"), "{stdout}");
+    assert!(
+        tree_at(&f, 2).contains("Button(label: \"next\", on_click: <handler>, enabled: false"),
+        "{stdout}"
+    );
+    // Back to page 1 of 3.
+    assert!(tree_at(&f, 3).contains("Text(text: 2,"), "{stdout}");
+}
+
+/// Conditional branch and Fragment ordinal (V-13, §5.2): the `page_count`
+/// changes from 3 to 5 while the Row branch stays the same. The user's page
+/// (2, after one `next`) must survive that re-render, and the next button must
+/// become enabled again.
+#[test]
+fn v13_pager_page_count_change_keeps_row_branch_state() {
+    let c = emit_server_c("v13_count", &fixture("v13_pager_compact.nx"));
+    let steps: [Step; 3] = [("next", false, -1), ("next", false, 5), ("", true, -1)];
+    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
+    let stdout = run_ok("v13_count", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 4, "{stdout}");
+    // Step 1 sets page_count to 5, then clicks next (page 1 -> 2).
+    assert_eq!(markers(&f[1]), vec!["P:2", "R:pager"], "{stdout}");
+    assert!(
+        tree_at(&f, 2).contains("Text(text: 3,"),
+        "page survives the count change\n{stdout}"
+    );
+    assert!(
+        tree_at(&f, 2).contains("Button(label: \"next\", on_click: <handler>, enabled: true"),
+        "{stdout}"
+    );
+    assert!(markers(&f[2]).is_empty(), "{stdout}");
+}
+
+/// Verbatim V-13 with `page_count` set to 0 — finding. The update hook guard
+/// `page >= page_count` is true on every render when the count is 0, and
+/// `set()` always marks dirty (STATE_MODEL §3.2, §11.5), so the hook keeps
+/// scheduling itself. The §5.3 guard must abort with the runaway diagnostic.
+/// The "No pages" branch is rendered first.
+#[test]
+fn v13_pager_verbatim_zero_count_runs_away_and_is_diagnosed() {
+    let c = emit_server_c("v13_zero", &fixture("v13_pager_compact.nx"));
+    // step 1: set count 0, then click next; the render takes the "No pages" branch.
+    let steps: [Step; 2] = [("next", false, -1), ("next", false, 0)];
+    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
+    let out = compile_and_run("v13_zero", &src);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success(),
+        "verbatim V-13 with count 0 must not settle\n{stdout}"
+    );
+    assert!(stderr.contains("runaway update loop"), "{stderr}");
+    assert!(stderr.contains("pending component ctx"), "{stderr}");
+    assert!(stdout.contains("P:2"), "{stdout}");
+}
+
+/// Test-only guarded variant: the same input sequence settles. Step 2 sets the
+/// count to 0 and clicks `next` (page 2). The `No pages` render then runs the
+/// update hook once more; the clamp `set(0)` schedules one further render
+/// (STATE_MODEL §5.1), and at page 0 the guard is false, so the tree settles.
+/// No runaway is reported.
+#[test]
+fn v13_pager_guarded_variant_settles_on_no_pages() {
+    let c = emit_server_c("v13_guard", &pager_guarded());
+    let steps: [Step; 2] = [("next", false, -1), ("next", false, 0)];
+    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
+    let stdout = run_ok("v13_guard", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 3, "{stdout}");
+    assert!(
+        tree_at(&f, 2).contains("Text(text: \"No pages\""),
+        "{stdout}"
+    );
+    assert!(!tree_at(&f, 2).contains("Button"), "{stdout}");
+    // Step 2: click renders once (P:2 then R:pager); the clamp write adds one
+    // more render in the following frame, after which the tree is stable.
+    assert_eq!(markers(&f[1]), vec!["P:2", "R:pager"], "{stdout}");
+    assert_eq!(
+        markers(&f[2]),
+        vec!["R:pager"],
+        "clamp write renders once\n{stdout}"
+    );
+}
+
+/// Several writes in one frame coalesce to one render, and the final state is
+/// consistent (STATE_MODEL §5.1, §11.2). Two `next` handler calls land before one
+/// schedule execution: the page goes 0 -> 2, both callbacks see their own page,
+/// the owner renders once, and an empty frame renders nothing.
+#[test]
+fn v13_pager_two_writes_in_one_frame_render_once() {
+    let c = emit_server_c("v13_coalesce", &fixture("v13_pager_compact.nx"));
+    let extra = format!(
+        "{ON_PAGE_PROBE}\n{}",
+        r#"
+static uint64_t find_on_click(uint64_t node, const char *label) {
+    uint64_t btn = find_button(node, label);
+    if (btn == 0) return 0;
+    const nx_ui_node_rec *rec = nxui_node(btn);
+    for (size_t i = 0; i < rec->nprops; i++) {
+        if (rec->props[i].kind == NX_UIV_HANDLER && strcmp(rec->props[i].name, "on_click") == 0) {
+            return rec->props[i].v.handle;
+        }
+    }
+    return 0;
+}
+"#
+    );
+    let main_body = r#"    g_on_page = nx_ui_handler_new_erased(on_page_call, NULL, NULL, 0);
+    uint64_t root = nx_ui_context_root();
+    nx_ui_component_register(root, render_pager_root, NULL, NULL, 0);
+    uint64_t initial = render_pager_root(root, NULL);
+    nx_ui_tree_set_root(root, initial);
+    uint64_t h = find_on_click(nx_ui_tree_root(), "next");
+    assert(h != 0);
+    uint64_t ev = 0;
+    printf("TICK 1\n");
+    nx_ui_handler_call(h, &ev, sizeof ev);
+    nx_ui_handler_call(h, &ev, sizeof ev);
+    nx_ui_schedule_execute();
+    nx_ui_dump(nx_ui_tree_root());
+    printf("TICK 2\n");
+    nx_ui_schedule_execute();
+    nx_ui_tree_shutdown();
+    nx_ui_handler_drop(g_on_page);"#;
+    let src = driver(&c, &extra, &[("", true, -1)], "", main_body);
+    let stdout = run_ok("v13_coalesce", &src);
+
+    let after_tick1 = stdout
+        .split("TICK 1\n")
+        .nth(1)
+        .unwrap()
+        .split("TICK 2\n")
+        .next()
+        .unwrap();
+    let tick1: Vec<&str> = after_tick1
+        .lines()
+        .filter(|l| l.starts_with("P:") || l.starts_with("R:"))
+        .collect();
+    assert_eq!(tick1, vec!["P:1", "P:2", "R:pager"], "{stdout}");
+    assert!(
+        after_tick1.contains("Text(text: 3,"),
+        "final page is 2 (label 3 is page+1)\n{stdout}"
+    );
+    let after_tick2 = stdout.split("TICK 2\n").nth(1).unwrap();
+    assert!(
+        !after_tick2.contains("R:pager") && !after_tick2.contains("P:"),
+        "{stdout}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Composition — recorded gaps (ignored, not failures of the sample).
+// ---------------------------------------------------------------------------
+
+const TALLY_SRC: &str = r#"
+pub component Tally() {
+    state count: I32 = 0
+    view {
+        Row(gap: 2.0) {
+            Button(label: "tally", on_click: move |_| count.set(count.get() + 1))
+            Text(text: count.get())
+        }
+    }
+}
+"#;
+
+/// Host with a `Tally` child: the child's own write must re-render the child.
+/// Ignored. Observed: the first `tally` click dirties the child, and the
+/// frame loop then reports `runaway update loop; pending component ctx 4`.
+/// Cause (code-verified): generated code registers only the root
+/// (`nx_ui_component_register` at nx_ui_run), and `nx_ui_schedule_execute`
+/// skips a dirty entry with no live component record without clearing its
+/// dirty flag, so the child stays pending. Re-enable when child components are
+/// registered in codegen.
+#[test]
+#[ignore = "9B.6a gap: child components are not registered; a dirty child is skipped without clearing its dirty flag"]
+fn composed_child_state_write_rerenders_child() {
+    let host = r#"
+pub component Host() {
+    state flag: I32 = 0
+    view {
+        Column(gap: 2.0) {
+            Button(label: "host", on_click: move |_| flag.set(flag.get() + 1))
+            Tally()
+        }
+    }
+}
+"#;
+    let src_nx = format!("use ui::{{State, Handler, ClickEvent}};\n{TALLY_SRC}\n{host}");
+    let c = emit_server_c("child_rerender", &src_nx);
+    let root = r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    printf("R:host\n");
+    return nx_u_Host(ctx);
+}
+"#;
+    let steps: [Step; 2] = [("tally", false, -1), ("", true, -1)];
+    let src = driver(&c, "", &steps, root, RUN_NX_UI_RUN);
+    let stdout = run_ok("child_rerender", &src);
+    let f = frames(&stdout);
+    assert!(
+        tree_at(&f, 1).contains("Text(text: 1"),
+        "child re-rendered with count 1\n{stdout}"
+    );
+}
+
+/// Host with a `Pager` child; the parent's `count` drives `page_count`. This
+/// shape settles: one `more` click, the Pager shows page 1 and the count change
+/// is reflected. Caveat (not verified): the child's `page_count` argument is a
+/// pointer into the parent's render frame (`const int32_t *`), and the Pager
+/// update hook reads it after that frame returns. No sanitizer run catches a
+/// use-after-return here (gcc 12 lacks the detector), so this is a latent hazard,
+/// recorded in the 9B.6a report and not claimed as fixed.
+#[test]
+fn composed_pager_under_host_survives_parent_count_change() {
+    let host = r#"
+pub component Host() {
+    state count: I32 = 3
+    view {
+        Column(gap: 2.0) {
+            Button(label: "more", on_click: move |_| count.set(count.get() + 1))
+            Pager(page_count: count.get(), on_page: Handler::new(move |p: I32| { }))
+        }
+    }
+}
+"#;
+    let src_nx = format!("{}\n{host}", fixture("v13_pager_compact.nx"));
+    let c = emit_server_c("host_pager", &src_nx);
+    let root = r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    printf("R:host\n");
+    return nx_u_Host(ctx);
+}
+"#;
+    let steps: [Step; 2] = [("more", false, -1), ("", true, -1)];
+    let src = driver(&c, "", &steps, root, RUN_NX_UI_RUN);
+    let out = compile_and_run("host_pager", &src);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "composed Host->Pager must settle\n{stdout}"
+    );
+    let f = frames(&stdout);
+    assert!(tree_at(&f, 1).contains("Text(text: 1,"), "{stdout}");
+}

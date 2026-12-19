@@ -4289,6 +4289,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 );
                 (out, ret_ty)
             }
+            // `Handler::clone()` (builtin `.clone()`, owner `""`) → one retained
+            // reference to the same erased handle (ADR-0020). Other receivers keep
+            // the existing unsupported-profile path below.
+            ("", "clone") if self.is_handler_ty(receiver.ty, receiver.span) => {
+                let mono_recv = self.mono_ty(receiver.ty, receiver.span);
+                let handler_ty = self.unwrap_ref_ty(mono_recv);
+                let handler_ref_ty = self.mono.intern_ref(handler_ty, false);
+                let handler = self.lower_arg_for_param(receiver, handler_ref_ty);
+                let out = self.emit_rt_call(RuntimeOp::UiHandlerClone, vec![handler], ret_ty, span);
+                (out, ret_ty)
+            }
             // `Context::child(slot, key)` / `Context::keyed(key)` → frames (§9.3.3).
             ("Context", "child") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
@@ -4914,6 +4925,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 );
                 (out, ret_ty)
             }
+        }
+    }
+
+    /// True when `expr_ty` (through references) is the opaque `ui::Handler<E>`
+    /// ADT. Mirrors the codegen predicate `is_ui_handler_adt`.
+    fn is_handler_ty(&mut self, expr_ty: HirTyId, span: Span) -> bool {
+        let mono = self.mono_ty(expr_ty, span);
+        let base = self.unwrap_ref_ty(mono);
+        match self.mono.program.types.get(base) {
+            MirTy::Adt(aid) => {
+                let adt = self.mono.program.types.adt(*aid);
+                adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Handler")
+            }
+            _ => false,
         }
     }
 

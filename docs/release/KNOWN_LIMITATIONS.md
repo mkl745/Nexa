@@ -259,3 +259,30 @@ See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for the original declaration
 guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
 and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
 supported non-enum replace/with boundary.
+
+## Reactive composition: child components and borrowed props (Phase 09 9B.6a)
+
+- **Child components are not registered with the scheduler.** Generated code
+  registers only the root component (`nx_ui_component_register` inside
+  `nx_ui_run`). When a child component (for example `Tally()` inside a `Host`)
+  writes its own state, the child is dirtied, but `nx_ui_schedule_execute`
+  skips a dirty entry that has no live component record and does not clear its
+  dirty flag. The frame loop then reports `ui frame loop exceeded 50
+  consecutive input-free frames (runaway update loop)`. Consequences: child-owned
+  re-renders (STATE_MODEL §5.2, §11.6) and clean-subtree zero-render guarantees
+  (§11) cannot be claimed for composed trees yet. The composed test
+  `composed_child_state_write_rerenders_child` in
+  `compiler/nexa-codegen-c/tests/sync_reactive_e2e.rs` is `#[ignore]`d with this
+  cause. Fix: register child instances in codegen. This is not a 9B.6a change.
+- **Borrowed child props are passed as pointers into the parent's render
+  frame.** A child component's `borrow` prop (for example V-13 Pager's
+  `page_count`) is emitted as `const int32_t *`, pointing at a parent render
+  local. The child's update hook reads it after the parent render returns. The
+  one composed test with this shape (`Host` with `Pager`) settles, but no
+  sanitizer run detects use-after-return here (the available gcc 12 lacks the
+  detector), so the lifetime is unverified and must be fixed or checked before
+  composed borrowed props are relied on.
+- **The V-13 Pager callback payload is the 0-based page index.** The source
+  calls `on_page.call(page.get())` after updating `page`, and the label shows
+  `page + 1`. Callers therefore see one less than the displayed page. This follows the verbatim
+  sample and is recorded here so it is not mistaken for a codegen defect.

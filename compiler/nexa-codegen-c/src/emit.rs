@@ -2805,6 +2805,10 @@ impl<'a> CEmitter<'a> {
                     "    {dst} = nx_ui_handler_new_erased({adapter}, {env_drop}, {env}, {env_size});"
                 );
             }
+            RuntimeOp::UiHandlerClone => {
+                let handle = format!("*({})", args[0].0);
+                let _ = writeln!(self.out, "    {dst} = nx_ui_handler_retain({handle});");
+            }
             RuntimeOp::UiHandlerCall { event } => {
                 let handle = format!("*({})", args[0].0);
                 let event_value = &args[1].0;

@@ -712,6 +712,19 @@ zero-size env path, and the bounded-drain diagnostic.
 every instance scope, then drains tasks before the state-slot drops described
 above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
 
+### Reactive sync verification and Handler clone (9B.6a)
+
+- `Handler::clone()` lowers to `RuntimeOp::UiHandlerClone` (MIR) and emits
+  `nx_ui_handler_retain(*(h))`. It adds one reference and returns the same handle
+  (ADR-0020). It is the only builtin `clone` lowered for `Handler` receivers.
+- Render counts (STATE_MODEL §11.6) are measured by the test harness, not by a
+  public API. Each count is one invocation of a root component's render closure
+  for one `nx_ui_run` tick, observed by a print in that closure. Composed child
+  render counts are not measurable yet. See the child-registration limitation in
+  `docs/release/KNOWN_LIMITATIONS.md`.
+- Tests: `compiler/nexa-codegen-c/tests/sync_reactive_e2e.rs` (V-01, V-12, V-13
+  roots through `nx_ui_run`, same-frame coalescing, the guarded Pager deviation).
+
 ## Rust runtime core
 
 ### Lifecycle
