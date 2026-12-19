@@ -73,3 +73,10 @@ nexa-platform = { path = "runtime/nexa-platform" }
 nexa-ui = { path = "runtime/nexa-ui" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }
+# Phase 09 9E-impl: the ADR-0028 shaper closure plus the UAX #9/#14 implementations
+# of GRAPHICS_TYPOGRAPHY.md §5.2/§7.1, consumed by nexa-ui's text pipeline only.
+# Provenance and patches: vendor/text-shaper/README.md.
+rustybuzz = { path = "vendor/text-shaper/rustybuzz" }
+unicode-bidi = { path = "vendor/text-shaper/unicode-bidi" }
+unicode-linebreak = { path = "vendor/text-shaper/unicode-linebreak" }
+unicode-script = { path = "vendor/text-shaper/unicode-script" }

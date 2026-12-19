@@ -10,3 +10,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+# Phase 09 9E-impl: vendored text stack (ADR-0028 + UAX #9/#14), see
+# vendor/text-shaper/README.md. No registry access, no C toolchain.
+rustybuzz = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-linebreak = { workspace = true }
+unicode-script = { workspace = true }
