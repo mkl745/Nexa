@@ -17,7 +17,7 @@ Normative inputs: `docs/ui/GRAPHICS_TYPOGRAPHY.md` (GT), `docs/ui/ACCESSIBILITY.
 |---|---|---|
 | 0 | Pre-condition gate + baseline capture | **Done** (§2) |
 | 1 | Shaper delivery wiring + bundled font stack + text pipeline (GT §§3–11) + T-TXT-* tests | **Done** (§3, §4) |
-| 2 | Graphics primitives: colours, themes/tokens, shapes, images/vector assets (GT §§12–13) + T-GFX-* | Pending (this report §5) |
+| 2 | Graphics primitives: colours, themes/tokens, shapes, images/vector assets (GT §§12–13) + T-GFX-* | **Done** (§5) |
 | 3 | Accessibility: labels/roles/focus/keyboard/high-contrast/scalable text per resolved NFR-A11Y-01 (A11Y §§3–8) + T-A11Y-* | Pending (this report §6) |
 | 4 | Regression re-run, KNOWN_LIMITATIONS + runtime/UI doc updates, final report pass | Pending (§7) |
 
@@ -154,10 +154,45 @@ into the request text.
 - **T-TXT-DET across debug/release:** debug runs are green; a `--release` confirmation run
   is recorded in §7 of the final pass.
 
-## 5. Graphics primitives (step 2 — pending)
+## 5. Graphics primitives (step 2 — code + tests)
 
-_Filled in by the graphics commit: colour model, theme tables + token set, shape tokens,
-inset decoration, image/vector-asset placeholders, T-GFX-TOK/CONTRAST/INSET tests._
+### 5.1 What was built (`runtime/nexa-ui/src/graphics/`)
+
+| Piece | Contents |
+|---|---|
+| Colour model (§12.1) | `Rgba8` (sRGB, 8 bpc, straight alpha; `#RRGGBB` const parsing); no wide-gamut/HDR (OQ-GFX-04 out of scope). |
+| Token identity (GFX-R-02) | `TokenId` string newtype (9E owns the value side per RA §5.2/OQ-RND-01); `color_tokens` = the exact nine §13.3 names; `shape_tokens` = `corner_radius`, `border_width` (§13.2's map keys). |
+| Themes (§13.2–13.4) | `Theme { id, mode, colors, shapes }` with the four built-ins (`nexa-light`, `nexa-dark`, `nexa-high-contrast-light`, `nexa-high-contrast-dark`); `Theme::builtin` rejects unknown ids (no silent fallback, OQ-GFX-02 stays open); `Theme::color/shape` are pure lookups returning `PaintDiagnostic` on miss (GFX-INV-1, §15's distinct "unresolved paint" — never a default). |
+| §8.2 `typography` column | Delivered as `text::TypographyTable` (module docs record why: identical across built-in themes, scale is a separate A11Y §7 input). |
+| Inset decoration (§12.2) | `inset_rect` (saturating, provably inside the frame — GFX-INV-3), `focus_ring_rect` (A11Y §6.4 geometry), `PAINT_ORDER` canonical stage list for 9D. |
+| Images/vector (§12.5) | `image_placeholder()` — every MVP 4 image resolves to a token-filled placeholder + `AssetDiagnostic` (GFX-R-08; no decoding, OQ-GFX-03); vector assets remain build-time raster sources — no runtime parser implemented or required. |
+| Contrast (§8) | `contrast_ratio` (WCAG 2.1) — a data lint for token values and a preview helper; **not** in the metrics path (TXT-R-07 is scoped to text metrics). |
+
+### 5.2 Palette conflict resolved (GFX-R-05 vs §13.3 placeholders)
+
+A11Y §8 requires the **default** themes to meet its targets (GFX-R-05 is a MUST); the §13.3
+placeholder pair `disabled_on_surface` fails it as written: light `#8C8C8C` on `#E8E8E8` =
+**2.74:1**, dark `#6E6E6E` on `#2A2A2A` = **2.81:1** (target ≥3:1). 9E-impl ships
+**`#808080`** (3.22:1) and **`#757575`** (3.12:1) respectively — the minimum change that
+satisfies the MUST; the palette is explicitly a "labelled placeholder … not a design
+deliverable", so the requirement wins over the placeholder datum (ledger D-10). Every other
+given pair passes as written (light primary 6.73:1, focus 6.39:1, outline 5.10:1; dark
+focus 10.9:1, …).
+
+High-contrast values were authored by 9E (§8.2 fixes the names and the targets, not the
+data) to clear AAA: HC-light `#000000` on `#FFFFFF` (21:1), HC-dark `#FFFFFF` on `#000000`
+(21:1), button pairs ≥7:1, focus/border ≥4.5:1 — all asserted by the tests below.
+
+### 5.3 Tests added (step 2): 9 new (nexa-ui lib 121 → **130**, 0 failed)
+
+| Obligation | Test(s) |
+|---|---|
+| T-GFX-TOK / GFX-INV-1 | `t_gfx_tok_every_token_resolves_in_every_builtin_theme` (9 colour + 2 shape tokens × 4 themes), `t_gfx_tok_unresolved_token_is_a_distinct_diagnostic` (unknown token → `PaintDiagnostic`, never a default). |
+| T-GFX-CONTRAST / GFX-R-05 | `t_gfx_contrast_default_pairs_meet_aa` (5 §8 pairs × light/dark ≥4.5/3/3), `t_gfx_contrast_high_contrast_pairs_meet_aaa` (5 pairs × both HC ≥7/4.5/4.5), `t_gfx_colour_model_round_trip` (21:1 anchor + light primary ≥4.5). |
+| T-GFX-INSET / GFX-INV-3 | `t_gfx_inset_decoration_never_leaves_the_frame` (frames incl. degenerate/negative-origin × 4 widths; saturation; focus ring inside; §12.2 `PAINT_ORDER` pinned). |
+| GFX-R-04 / GFX-INV-2 | `t_gfx_token_equality_across_hosts_is_the_same_lookup` (two loads of each built-in agree; unknown theme ids rejected). |
+| GFX-INV-4 / A11Y-INV-6 | `t_gfx_inv4_theme_change_alters_no_lu_value` (theme identity changes touch no text input; shaping byte-identical). |
+| GFX-R-08 | `t_gfx_image_placeholder_is_labelled_never_blank` (placeholder + diagnostic with reason and source). |
 
 ## 6. Accessibility (step 3 — pending)
 
@@ -182,12 +217,20 @@ release-mode determinism run, ASan/LSan applicability, doc updates._
 | D-6 | `TextMeasureError` doc comments name the Latin stub | Production reuses the variants (semantics fit: no face covers the character); messages unchanged to avoid touching 9C goldens. |
 | D-7 | unicode-linebreak ships no `src/tables.rs` | std-only patched generator run once; generated table committed; official LineBreakTest conformance passes; provenance files kept (documented exception). |
 | D-8 | TextField `value` = `None` always in MVP 4 (OQ-A11Y-02 DECIDED) | §3.5 row saying `value` "Emitted" conflicts with §13 — documentation discrepancy recorded here; the row is not edited (step 3). |
+| D-9 | §13.2 `Theme` structure contains a `typography` column | Delivered as `text::TypographyTable` (identical for every built-in theme; font scale is a separate A11Y §7 host input) — recorded in `graphics/mod.rs` docs; no semantic change to the table's contents. |
+| D-10 | §13.3 `disabled_on_surface` placeholders fail A11Y §8 (`#8C8C8C`=2.74:1, `#6E6E6E`=2.81:1 < ≥3:1) | Ship `#808080`/`#757575`; GFX-R-05 (MUST) outranks the explicitly-placeholder datum (§5.2 above). |
+| D-11 | §13.2 `shape` map keys and values unspecified | Keys `corner_radius`/`border_width`; placeholder values 4 dp / 1 dp (consistent with D9's placeholder palette). |
+| D-12 | HC theme values unspecified (§8.2 fixes names + targets only) | Authored by 9E to clear AAA (§5.2); asserted by T-GFX-CONTRAST. |
+| D-13 | `TokenId` type undefined anywhere (RA defers values to 9E) | String newtype in `nexa-ui::graphics` — self-describing, reusable by OQ-GFX-02's future table without an engine change. |
+| D-14 | MVP 4 images/vector assets | Always placeholder + diagnostic (GFX-R-08); no decoding (OQ-GFX-03); vector assets are build-time raster only — no runtime path parser exists or is required (§12.5). |
+| D-15 | `contrast_ratio` uses `f64` | Test/preview data lint only; TXT-R-07's no-float rule is scoped to the metrics path and is unaffected. |
 
 ## 9. Commits
 
 | # | Content |
 |---|---|
 | 1 | Shaper wiring + vendored UAX #9/#14 + bundled font stack + text pipeline + T-TXT-* tests + this report §1–§4. |
+| 2 | Graphics primitives: colour model, `TokenId`, four built-in themes, inset decoration, image placeholders, contrast helper + T-GFX-* tests + this report §5. |
 
 ## 10. Remaining gaps (updated each step)
 

@@ -39,6 +39,10 @@ pub mod layout;
 /// `ShapedText` output for 9D (Phase 09 9E).
 pub mod text;
 
+/// Graphics primitives: colour model, paint tokens, theme tables, inset
+/// decoration, and image/vector-asset policy (Phase 09 9E).
+pub mod graphics;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
