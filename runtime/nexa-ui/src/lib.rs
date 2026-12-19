@@ -53,6 +53,9 @@ pub mod render;
 /// Navigation stack and deterministic animation timing (Phase 09 9F).
 pub mod nav;
 
+/// Android platform integration: lifecycle mapping and project generation (Phase 09 9G).
+pub mod android;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
