@@ -1,6 +1,7 @@
 use super::*;
 use crate::layout::{
-    ConstrainedLayoutOutput, LayoutOutput, LatinTableMetrics, MeasuredText, NodeIdFrame, TextDirection,
+    ConstrainedLayoutOutput, LatinTableMetrics, LayoutOutput, MeasuredText, NodeIdFrame,
+    TextDirection,
 };
 
 fn lu(dp: i32) -> Lu {
@@ -1387,11 +1388,7 @@ fn text_measurement_log_agrees_with_arranged_frames() {
         Align::Start,
         vec![
             text_leaf(2, "wrap me please", None),
-            node(
-                3,
-                LayoutNodeKind::TextField,
-                Vec::new(),
-            ),
+            node(3, LayoutNodeKind::TextField, Vec::new()),
             text_leaf(4, "tail", Some(TextRole::Caption)),
         ],
     );
@@ -1421,7 +1418,13 @@ fn text_measurement_log_keeps_the_measurement_when_the_frame_is_clamped() {
     // A wrapping paragraph that needs more height than the parent allows: the measured
     // height is clamped into the frame, but the log keeps the full measurement so a
     // renderer can still reproduce the line breaks that produced it.
-    let tree = column(1, 0, 1, Align::Start, vec![text_leaf(2, "wrap me please", None)]);
+    let tree = column(
+        1,
+        0,
+        1,
+        Align::Start,
+        vec![text_leaf(2, "wrap me please", None)],
+    );
 
     let output = full_layout_with_log(&tree, 30, 30, Direction::Ltr, &metrics, &measurements);
     let entry = output.text.entries().first().expect("one text box");
@@ -1447,9 +1450,7 @@ fn text_measurement_log_covers_every_text_box_in_the_ir() {
         vec![
             node(
                 2,
-                LayoutNodeKind::Stack {
-                    padding: Lu::ZERO,
-                },
+                LayoutNodeKind::Stack { padding: Lu::ZERO },
                 vec![text_leaf(3, "inside stack", None)],
             ),
             node(
@@ -1481,7 +1482,12 @@ fn text_measurement_log_covers_every_text_box_in_the_ir() {
     }
     collect(&output.ir.root, &mut text_boxes);
 
-    let logged: Vec<NodeId> = output.text.entries().iter().map(|e| e.node.clone()).collect();
+    let logged: Vec<NodeId> = output
+        .text
+        .entries()
+        .iter()
+        .map(|e| e.node.clone())
+        .collect();
     assert_eq!(logged, text_boxes, "log order must equal IR preorder");
     assert_eq!(output.text.measurement_calls(), text_boxes.len());
 }
@@ -1495,7 +1501,16 @@ fn text_measurement_log_is_empty_without_text() {
         1,
         1,
         Align::Start,
-        vec![spacer(2, Some(3)), node(3, LayoutNodeKind::Image { source: "a.png".to_string() }, Vec::new())],
+        vec![
+            spacer(2, Some(3)),
+            node(
+                3,
+                LayoutNodeKind::Image {
+                    source: "a.png".to_string(),
+                },
+                Vec::new(),
+            ),
+        ],
     );
     let mut measurements = measurements;
     measurements.set_intrinsic_size(id(3), Size::new(lu(8), lu(8)));

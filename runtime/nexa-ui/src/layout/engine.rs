@@ -5,9 +5,7 @@ use super::ir::{
     LayoutMeasurements, LayoutNode, LayoutNodeKind, NodeId, Rect, Size, Viewport,
     checked_coordinate,
 };
-use super::{
-    Lu, MeasuredText, TextMeasureLog, TextMetrics, TextRequest, TextResult, TextRole,
-};
+use super::{Lu, MeasuredText, TextMeasureLog, TextMetrics, TextRequest, TextResult, TextRole};
 use crate::Node;
 use std::collections::BTreeSet;
 
@@ -161,11 +159,7 @@ pub fn layout_with_text_log(
             metrics: viewport.metrics.clone(),
             root,
         },
-        text: TextMeasureLog::new(
-            viewport.metrics,
-            pass.text_calls.get(),
-            entries,
-        ),
+        text: TextMeasureLog::new(viewport.metrics, pass.text_calls.get(), entries),
     })
 }
 
@@ -203,14 +197,8 @@ pub fn layout_under_constraints(
     text_metrics: &dyn TextMetrics,
     measurements: &LayoutMeasurements,
 ) -> Result<LayoutBox, LayoutError> {
-    layout_under_constraints_with_text_log(
-        root,
-        constraints,
-        direction,
-        text_metrics,
-        measurements,
-    )
-    .map(|output| output.root)
+    layout_under_constraints_with_text_log(root, constraints, direction, text_metrics, measurements)
+        .map(|output| output.root)
 }
 
 /// Measures and arranges one node under an explicit constraint, returning the box and

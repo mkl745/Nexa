@@ -11,9 +11,9 @@ fn main() -> ExitCode {
         eprintln!("usage: dump <font.ttf> [text]");
         return ExitCode::from(2);
     };
-    let text = args.next().unwrap_or_else(|| {
-        "Hello, phase 09 typography — 16 dp body text.".to_string()
-    });
+    let text = args
+        .next()
+        .unwrap_or_else(|| "Hello, phase 09 typography — 16 dp body text.".to_string());
     let bytes = match std::fs::read(&font_path) {
         Ok(bytes) => bytes,
         Err(error) => {
