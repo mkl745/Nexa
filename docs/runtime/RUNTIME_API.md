@@ -361,9 +361,76 @@ with `state written during render` if a component render is active. This keeps
 the render-purity rule in UI_LANGUAGE §6.6 while permitting state declarations
 to initialize during first render.
 
-**Still out of scope:** 9B.3c dirty-set scheduling/frame draining, `ui::run`,
-real handler dispatch, lifecycle invocation, and automatic unmount/slot
-teardown. The dirty query/take API is only the handoff for later scheduling.
+**Still out of scope:** executing the schedule (render calls, tree
+replacement), frame draining by the host, `ui::run`, real handler dispatch,
+lifecycle invocation, and automatic unmount/slot teardown. The dirty
+query/take API plus the 9B.3c-1 schedule computation below are the handoff
+for 9B.3c-2 and 9B.4.
+
+#### Re-render schedule computation (STATE_MODEL §5 / 9B.3c-1)
+
+`nx_ui_schedule_compute` turns the current pending owner-dirty set, the
+committed reader index, and the context tree into the ordered list of
+components to re-render at the next host frame tick. It is **pure logic**:
+it reads a snapshot, mutates no runtime state (the dirty set is not
+drained), and makes no render calls.
+
+```c
+size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap);
+```
+
+The function writes up to `cap` handles into `out` and returns the total
+number of schedule entries; pass `out == NULL` or `cap == 0` to query the
+size only. Schedule contents, per STATE_MODEL §5 and §11:
+
+- **Dirty owners.** Every pending dirty owner appears exactly once (the
+  pending set is already deduplicated by 9B.3b; a dirty owner appears even
+  when an ancestor is also scheduled).
+- **Reader targeting (§4.2).** For each slot whose owner is dirty, every
+  committed reader of that slot is a candidate. A candidate is added only
+  when parent reconciliation does not already reach it — that is, it has no
+  proper ancestor in the dirty-union-candidate set. A dirty parent's
+  re-render covers its descendants (UI_LANGUAGE §6.4), so a covered reader
+  is pruned from the schedule.
+- **No clean components are added.** A clean parent of a dirty child does
+  not re-render: the dirty child schedules itself (§5.2 reconciles dirty
+  components and their descendants; UI_LANGUAGE §6.6 re-renders only the
+  written owner). A subtree with no dirty member is never scheduled (§11).
+- **Ordering.** Deterministic tree order: ascending context depth, so every
+  parent precedes its descendants in the same logical frame (§5.2); ties
+  break by context-arena creation index (C) or context path order (Rust).
+  Same inputs always produce the same output.
+
+**Frame boundary (§5.1).** A frame is a logical host tick delivered by the
+platform; several writes between ticks accumulate in the pending set and
+produce one schedule. `nx_ui_schedule_compute` does not itself define or
+consume the tick: 9B.4's `ui::run` calls it at each frame tick, then
+executes the result. Removal from the pending set happens when a component's
+render attempt begins (`nx_ui_dirty_take`), not at schedule computation.
+
+**Tree navigation (9B.3c-1 additions).** The context arena already stores
+parent/slot/key frames; the runtime now exposes the minimal parent-chain
+access the scheduler and its tests need:
+
+```c
+bool nx_ui_context_is_valid(uint64_t ctx);
+uint64_t nx_ui_context_parent(uint64_t ctx);   /* 0 for root/invalid */
+size_t nx_ui_context_depth(uint64_t ctx);      /* root = 0 */
+```
+
+**Rust mirror.** `Context::depth()` and `Context::is_ancestor_of()` (proper
+ancestor via path-prefix), plus `DependencyTable::schedule_compute()` and
+the `UiRuntime::schedule_compute()` delegate, returning
+`Vec<ComponentInstanceId>` with the same contents and ordering contract.
+
+**Known precision note.** The pending set records owners, not individual
+written slots, so reader targeting considers all slots owned by a dirty
+owner; a reader of an owner's unwritten slot may be scheduled
+unnecessarily. This errs toward extra work, never toward a missed update.
+
+**Not yet implemented:** executing the schedule — calling each scheduled
+ctx's render function and replacing its node subtree — is 9B.3c-2. This
+session only computes the ordered list.
 
 ### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
 
