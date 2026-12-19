@@ -724,6 +724,14 @@ above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
   `take Handler` fields as owned references. Each child render retains a handle
   field; the env drop releases it. Re-registration replaces the env. Children of
   other shapes keep the direct call (see `KNOWN_LIMITATIONS.md`).
+- Composed props (9B.6a-spec, ADR-0021): a `borrow str` prop is a literal view
+  stored by value (`nx_str`, static bytes) in the env. Non-literal `str` views,
+  non-Copy `borrow` values, and forwarded `borrow` props are rejected at the
+  element call with E0412 by the generated-C backend, so no pointer into a
+  caller frame reaches the env. A `Copy` aggregate `borrow` is stored by value
+  like a scalar. Non-Copy `take` properties and `children` keep the direct call
+  for now. Their child-only render is BLOCKED on runtime node pinning (UI_LANGUAGE
+  §4.3, STATE_MODEL §5.4). No public API changed.
 - Inside `nx_ui_schedule_execute`, each composed child committed during a
   render is bound to its own topmost node, not to the scheduled parent's root
   (internal behavior; no public function).

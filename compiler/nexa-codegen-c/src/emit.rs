@@ -63,6 +63,10 @@ pub fn emit_c11(
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
+    emitter.check_composed_borrow_args();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
     emitter.emit_program();
     emitter.check_state_handle_types();
     if emitter.diagnostics.has_errors() {
@@ -1869,6 +1873,131 @@ impl<'a> CEmitter<'a> {
     /// child: every property is a scalar (by value or `borrow`) or a
     /// `take Handler<E>`. Other property kinds keep the direct call and are
     /// not re-renderable by the runtime (documented limitation).
+    /// STATE_MODEL §5.4 (Q1): a `borrow` property of a component called at an
+    /// element site is stored in child-owned storage only when its referent
+    /// is a scalar or a `Copy` value (bytewise copy into the env).
+    fn borrow_prop_storable(&self, inner: MirTyId) -> bool {
+        if self.is_scalar_ty(inner) {
+            return true;
+        }
+        let copy_value = self.types().is_copy(inner)
+            && !matches!(self.types().get(inner), MirTy::Ref(_) | MirTy::Str);
+        copy_value
+            && !matches!(self.types().get(inner), MirTy::Adt(aid) if self.is_ui_handler_adt(*aid))
+    }
+
+    /// STATE_MODEL §5.4 (Q1): a `str` view whose value is a string literal.
+    /// A `borrow str` parameter reaches the callee as a `str` value (the view
+    /// itself), so the argument is literal when it is a `str` constant, or a
+    /// local assigned exactly once from one (through `Use` copies). The bytes
+    /// are static, so storing the `nx_str` value is safe. A parameter, a call
+    /// result, or a local with several definitions is not a literal.
+    fn is_str_literal_arg(caller: &MirFn, arg: &Operand) -> bool {
+        let mut defs: BTreeMap<LocalId, Vec<Option<&Rvalue>>> = BTreeMap::new();
+        for bb in &caller.blocks {
+            for st in &bb.statements {
+                if let StatementKind::Assign(place, rv) = &st.kind {
+                    let entry = if place.projections.is_empty() {
+                        Some(rv)
+                    } else {
+                        None
+                    };
+                    defs.entry(place.local).or_default().push(entry);
+                }
+            }
+            if let Some(term) = &bb.terminator {
+                if let TerminatorKind::Call { destination, .. } = &term.kind {
+                    defs.entry(destination.local).or_default().push(None);
+                }
+            }
+        }
+        let single = |l: LocalId| -> Option<&Rvalue> {
+            match defs.get(&l) {
+                Some(v) if v.len() == 1 => v[0],
+                _ => None,
+            }
+        };
+        let mut cur: Operand = arg.clone();
+        // Bounded walk: MIR copy chains are short; a cycle or a long chain is
+        // conservatively not a literal.
+        for _ in 0..16 {
+            match &cur {
+                Operand::Constant(MirConst {
+                    value: MirConstVal::Str(_),
+                    ..
+                }) => return true,
+                Operand::Copy(p) | Operand::Move(p) if p.projections.is_empty() => {
+                    match single(p.local) {
+                        Some(Rvalue::Use(next)) => cur = next.clone(),
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Q1 enforcement (UI_LANGUAGE §4.2, §9.6): every element site that
+    /// passes a `borrow` property to a user component must pass a storable
+    /// value (see [`Self::borrow_prop_storable`]) or a direct string literal.
+    /// Any other view would be read after the caller's frame returns. The
+    /// sema check is the proper home (frozen stage; follow-up), so this gate
+    /// reports E0412 at the element call.
+    fn check_composed_borrow_args(&mut self) {
+        let program = self.program;
+        let mut errors: Vec<(Span, String)> = Vec::new();
+        for caller in &program.functions {
+            for bb in &caller.blocks {
+                let Some(term) = &bb.terminator else { continue };
+                let TerminatorKind::Call {
+                    func: Callee::Direct(fid),
+                    args,
+                    ..
+                } = &term.kind
+                else {
+                    continue;
+                };
+                let Some(callee) = program.functions.get(fid.0 as usize) else {
+                    continue;
+                };
+                if self.component_context(callee).is_none() {
+                    continue;
+                }
+                for (k, arg) in args.iter().skip(1).enumerate() {
+                    let Some(decl) = callee.locals.get(2 + k) else {
+                        continue;
+                    };
+                    let ok = match self.types().get(decl.ty).clone() {
+                        // `borrow` of a sized value: a scalar or Copy value
+                        // is stored by value in the child's env.
+                        MirTy::Ref(inner) => self.borrow_prop_storable(inner),
+                        // `borrow str` is a `str` view by value: literal only.
+                        MirTy::Str => Self::is_str_literal_arg(caller, arg),
+                        _ => continue,
+                    };
+                    if ok {
+                        continue;
+                    }
+                    let prop = decl.name.clone().unwrap_or_else(|| format!("#{k}"));
+                    errors.push((
+                        term.span,
+                        format!(
+                            "E0412: `borrow` property `{prop}` of component `{}` receives a view \
+                             that is not stored by value or a direct string literal; a non-Copy \
+                             borrow cannot live in child storage across an element boundary \
+                             (UI_LANGUAGE §4.2, STATE_MODEL §5.4). Pass a `take` value or a literal.",
+                            callee.source_name
+                        ),
+                    ));
+                }
+            }
+        }
+        for (span, msg) in errors {
+            self.err("E0412", span, msg);
+        }
+    }
+
     fn composed_shape(&mut self, fid: u32) -> Option<ComposedShape> {
         let f = self.program.functions.get(fid as usize)?;
         self.component_context(f)?;
@@ -1884,9 +2013,13 @@ impl<'a> CEmitter<'a> {
         for ty in prop_tys {
             let mirty = self.types().get(ty).clone();
             let entry = match mirty {
-                MirTy::Ref(inner) if self.is_scalar_ty(inner) => {
+                MirTy::Ref(inner) if self.borrow_prop_storable(inner) => {
                     (PropPass::Pointer, self.c_ty(inner))
                 }
+                // A `borrow str` view is stored by value. Non-literal views
+                // are rejected by `check_composed_borrow_args` before this
+                // runs, so the stored bytes are always static.
+                MirTy::Str => (PropPass::Value, self.c_ty(ty)),
                 MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
                     (PropPass::Handler, "uint64_t".to_string())
                 }

@@ -260,38 +260,49 @@ guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
 and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
 supported non-enum replace/with boundary.
 
-## Reactive composition: composed children (Phase 09 9B.6a-fix)
+## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec)
 
 Fixed in 9B.6a-fix (see `reports/PHASE_09_9B6A_FIX_REPORT.md`): a composed
-child whose properties are scalars (by value or `borrow`) or `take Handler<E>`
-is registered with the scheduler at each parent call. Its own state writes
-re-render only that child, a clean sibling and a clean parent are not rendered,
-and the child keeps its state across parent renders. A `borrow` scalar is read
-through runtime-owned storage that the parent refreshes on each render, so no
-pointer into the parent's render frame is used for these shapes.
+child whose properties are scalars (by value or `borrow`), `borrow str` literals,
+or `take Handler<E>` is registered with the scheduler at each parent call. Its own
+state writes re-render only that child, a clean sibling and a clean parent are
+not rendered, and the child keeps its state across parent renders. A `borrow`
+scalar or `Copy` value is read through runtime-owned storage that the parent
+refreshes on each render, so no pointer into the parent's render frame is used
+for these shapes.
 
-Still open (the composed child keeps the direct call and is not re-renderable
-by its own writes; a self-write reports `ui frame loop exceeded 50 consecutive
-input-free frames (runaway update loop)`):
+Resolved in 9B.6a-spec (see `reports/PHASE_09_9B6A_SPEC_REPORT.md` and
+ADR-0021; normative text in UI_LANGUAGE §4.2, §4.3, §8.5, §9.6, V-13 and
+STATE_MODEL §5.4):
 
-- **Non-Copy `borrow` properties** (for example `borrow str`, `borrow Vec<T>`).
-  A child's `borrow` of a non-Copy value would have to be stored by value
-  (copying bytes) or by pointer; the spec states both §4.2 (borrow lives for the
-  call) and §8.2 (hooks read borrow props directly). The choice is a spec
-  decision, and the pointer form would leave a dangling read. Test
-  `composed_child_with_borrow_str_prop_rerenders_on_self_write` is ignored with
-  this cause. Blocked on a spec decision.
-- **Non-Copy `take` properties and `children`.** A child-only re-render must
-  re-supply its props, but a `take Vec<…>` or `children` value is consumed by
-  the render and cannot be re-delivered without a clone or re-attach rule. The
-  spec does not define one. Blocked on a spec decision.
-- **V-13 `Pager` verbatim at `page_count == 0` does not terminate.** The update
-  guard `page >= page_count` is `0 >= 0` and `set` always marks dirty (§3.2),
-  so the hook writes forever. §8.5 and the V-13 text claim the loop terminates,
-  which holds only for `page_count >= 1`. The runtime reports this with the §5.3
-  runaway diagnostic, which is the spec's required behavior for a non-terminating
-  hook. Blocked on a spec decision (amend the V-13 sample, or accept the
-  diagnostic). The guarded variant remains a test-only deviation.
+- **Q1 — `borrow` across element sites.** A non-Copy `borrow` argument, a
+  forwarded `borrow` property, and a `str` view that is not a string literal are
+  rejected with **E0412** at the element call. The check runs in the
+  generated-C backend. The sema element-site check is the target and is a
+  follow-up, because sema is frozen for this step. A `Copy` value and a literal
+  `str` are stored by value and re-render alone. Consequence: forwarding a
+  non-Copy `borrow` to a child is rejected, and the outer component must take the
+  value.
+- **Q3 — empty pager.** The V-13 guard is corrected in both forms to
+  `page_count > 0 && page >= page_count`. At count 0 the Pager renders `No pages`
+  and performs no write. A test keeps the previous wording to pin the §8.5
+  diagnostic.
+
+Still open:
+
+- **Q2 — non-Copy `take` properties and `children` on a child-only render
+  (decided, implementation BLOCKED).** The rule is in UI_LANGUAGE §4.3 and
+  STATE_MODEL §5.4: such values move into child-instance storage at delivery and
+  are retained across child-only renders. Implementing it needs runtime node
+  pinning. The detached-node sweep must skip pinned nodes, and the release must be
+  deferred until after the commit that drops the old tree. Until then a child-only
+  render of such a component reports the §5.3 runaway diagnostic. The test
+  `composed_take_children_child_only_render_is_blocked_runaway_pending_q2` pins
+  this and flips when pinning lands.
+- **Literal recognition is a MIR-level analysis.** A `str` is a literal only when
+  every definition is a string constant, through `Use` copies. A parameter, a call
+  result, or a local with several definitions is not. The check does not use
+  sema's knowledge of static lifetimes.
 - **Hook follow-up renders are applied at the next input tick.** `nx_ui_run`
   performs one schedule tick per pump-served input; a write from an `on update`
   hook is drained at the next input or when the pump ends. The pump API has no

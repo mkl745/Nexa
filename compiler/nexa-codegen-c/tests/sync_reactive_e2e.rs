@@ -129,6 +129,13 @@ fn run_ok(tag: &str, c_source: &str) -> String {
 }
 
 fn emit_server_c(tag: &str, nx_source: &str) -> String {
+    emit_server_result(tag, nx_source)
+        .unwrap_or_else(|diags| panic!("emit failed for {tag}:\n{}", diags.join("\n")))
+}
+
+/// Same pipeline as [`emit_server_c`]; returns the rendered diagnostics when
+/// C emission fails (the Q1 gate reports here).
+fn emit_server_result(tag: &str, nx_source: &str) -> Result<String, Vec<String>> {
     let dir = tmp_dir(&format!("emit_{tag}"));
     let obj = dir.join("out.o");
     let mut sources = SourceMap::new();
@@ -167,9 +174,16 @@ fn emit_server_c(tag: &str, nx_source: &str) -> String {
     options.overflow = OverflowMode::Checked;
     options.opt_stats = stats;
     options.runtime_profile = RuntimeProfile::Server;
-    let (c, _link) = emit_c11(&verified, &sources, &options).expect("emit C11 for UI program");
+    let result = match emit_c11(&verified, &sources, &options) {
+        Ok((c, _link)) => Ok(c),
+        Err(diags) => Err(diags
+            .as_slice()
+            .iter()
+            .map(|d| d.render(&sources))
+            .collect()),
+    };
     let _ = fs::remove_dir_all(&dir);
-    c
+    result
 }
 
 fn fixture(name: &str) -> String {
@@ -382,14 +396,17 @@ const PAGER_MAIN: &str = "    g_on_page = nx_ui_handler_new_erased(on_page_call,
 
 /// Pager with its update guard changed to require `page > 0`. This is a
 /// test-only deviation from the verbatim sample; see the runaway test.
-fn pager_guarded() -> String {
+/// The V-13 sample with the previous (pre-§10 correction) clamp guard, which
+/// has no `page_count > 0` term. Used only to show the §8.5 diagnostic.
+fn pager_previous_wording() -> String {
     let src = fixture("v13_pager_compact.nx");
-    let old = "if page.get() >= page_count { page.set(0) }";
-    assert_eq!(src.matches(old).count(), 1, "Pager clamp guard not found");
-    src.replace(
-        old,
-        "if page.get() > 0 && page.get() >= page_count { page.set(0) }",
-    )
+    let corrected = "if page_count > 0 && page.get() >= page_count { page.set(0) }";
+    assert_eq!(
+        src.matches(corrected).count(),
+        1,
+        "Pager clamp guard not found"
+    );
+    src.replace(corrected, "if page.get() >= page_count { page.set(0) }")
 }
 
 // ---------------------------------------------------------------------------
@@ -592,51 +609,52 @@ fn v13_pager_page_count_change_keeps_row_branch_state() {
 /// `set()` always marks dirty (STATE_MODEL §3.2, §11.5), so the hook keeps
 /// scheduling itself. The §5.3 guard must abort with the runaway diagnostic.
 /// The "No pages" branch is rendered first.
+/// Q3 (UI_LANGUAGE §10 V-13, §8.5): the corrected verbatim sample at count 0.
+/// Step 1 sets the count to 0 and clicks the `next` button that was rendered at
+/// count 3 (page 2). The empty branch renders "No pages"; the update hook's
+/// guard `page_count > 0` is false, so it performs no write and the tree
+/// settles without a runaway report.
 #[test]
-fn v13_pager_verbatim_zero_count_runs_away_and_is_diagnosed() {
+fn v13_pager_verbatim_zero_count_settles_on_no_pages_without_write() {
     let c = emit_server_c("v13_zero", &fixture("v13_pager_compact.nx"));
-    // step 1: set count 0, then click next; the render takes the "No pages" branch.
     let steps: [Step; 2] = [("next", false, -1), ("next", false, 0)];
     let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
-    let out = compile_and_run("v13_zero", &src);
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        !out.status.success(),
-        "verbatim V-13 with count 0 must not settle\n{stdout}"
-    );
-    assert!(stderr.contains("runaway update loop"), "{stderr}");
-    assert!(stderr.contains("pending component ctx"), "{stderr}");
-    assert!(stdout.contains("P:2"), "{stdout}");
-}
-
-/// Test-only guarded variant: the same input sequence settles. Step 2 sets the
-/// count to 0 and clicks `next` (page 2). The `No pages` render then runs the
-/// update hook once more; the clamp `set(0)` schedules one further render
-/// (STATE_MODEL §5.1), and at page 0 the guard is false, so the tree settles.
-/// No runaway is reported.
-#[test]
-fn v13_pager_guarded_variant_settles_on_no_pages() {
-    let c = emit_server_c("v13_guard", &pager_guarded());
-    let steps: [Step; 2] = [("next", false, -1), ("next", false, 0)];
-    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
-    let stdout = run_ok("v13_guard", &src);
-
+    let stdout = run_ok("v13_zero", &src);
+    assert!(!stdout.contains("runaway"), "{stdout}");
     let f = frames(&stdout);
     assert_eq!(f.len(), 3, "{stdout}");
+    assert!(stdout.contains("P:2"), "{stdout}");
     assert!(
         tree_at(&f, 2).contains("Text(text: \"No pages\""),
         "{stdout}"
     );
     assert!(!tree_at(&f, 2).contains("Button"), "{stdout}");
-    // Step 2: click renders once (P:2 then R:pager); the clamp write adds one
-    // more render in the following frame, after which the tree is stable.
-    assert_eq!(markers(&f[1]), vec!["P:2", "R:pager"], "{stdout}");
-    assert_eq!(
-        markers(&f[2]),
-        vec!["R:pager"],
-        "clamp write renders once\n{stdout}"
+    assert!(
+        markers(&f[2]).is_empty(),
+        "the empty render performs no write, so the next frame is a no-op\n{stdout}"
     );
+}
+
+/// The previous wording (no `page_count > 0` term) is not a terminating
+/// update hook at count 0: `0 >= 0` stays true, every render writes 0, and the
+/// §5.3 / §8.5 detector reports the runaway with the component's context.
+/// This pins the diagnostic that the corrected guard avoids.
+#[test]
+fn v13_pager_previous_wording_at_zero_count_is_diagnosed_as_runaway() {
+    let c = emit_server_c("v13_prev", &pager_previous_wording());
+    // step 1: set count 0, then click next; the render takes the "No pages" branch.
+    let steps: [Step; 2] = [("next", false, -1), ("next", false, 0)];
+    let src = driver(&c, ON_PAGE_PROBE, &steps, "", PAGER_MAIN);
+    let out = compile_and_run("v13_prev", &src);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success(),
+        "previous wording with count 0 must not settle\n{stdout}"
+    );
+    assert!(stderr.contains("runaway update loop"), "{stderr}");
+    assert!(stderr.contains("pending component ctx"), "{stderr}");
+    assert!(stdout.contains("P:2"), "{stdout}");
 }
 
 /// Several writes in one frame coalesce to one render, and the final state is
@@ -912,9 +930,12 @@ pub component Host() {
 /// registrable shape in this step, so it keeps the direct call and is not
 /// re-renderable. Expected behavior once the spec question is answered: the
 /// child re-renders alone on its own write. Observed: the runaway diagnostic.
+/// Q1 (UI_LANGUAGE §4.2, STATE_MODEL §5.4): a `borrow str` property receives a
+/// string literal written directly as the element argument. Its bytes are
+/// static, so the child stores the `nx_str` value and re-renders alone on its
+/// own write.
 #[test]
-#[ignore = "9B.6a-fix BLOCKED: composed child with a non-Copy borrow (str) prop is not registrable; spec decision required"]
-fn composed_child_with_borrow_str_prop_rerenders_on_self_write() {
+fn composed_borrow_str_literal_child_rerenders_on_self_write() {
     let child = r#"
 pub component Labeled(label: borrow str) {
     state count: I32 = 0
@@ -942,4 +963,204 @@ pub component Host() {
     let stdout = run_ok("borrow_str_child", &src);
     let f = frames(&stdout);
     assert!(tree_at(&f, 1).contains("Text(text: 1"), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------
+// 9B.6a-spec (Q1–Q3): composed-prop lifetime and empty-collection pager.
+// ---------------------------------------------------------------------------
+
+/// The `Labeled` child used by the Q1 tests (a scalar state and one `borrow str`).
+const LABELED_CHILD: &str = r#"
+pub component Labeled(label: borrow str) {
+    state count: I32 = 0
+    view {
+        Row(gap: 2.0) {
+            Button(label: "lab", on_click: move |_| count.set(count.get() + 1))
+            Text(text: count.get())
+        }
+    }
+}
+"#;
+
+/// Q1 (UI_LANGUAGE §4.2, §9.6, STATE_MODEL §5.4): a `borrow str` property that
+/// is forwarded to a child is rejected with E0412. The forwarded view came
+/// from the caller of the middle component, and the child could read it after
+/// that frame returns. The consequence is that such forwarding needs `take`.
+#[test]
+fn composed_forwarded_borrow_str_prop_is_rejected_e0412() {
+    let middle = r#"
+pub component Middle(title: borrow str) {
+    view {
+        Column(gap: 2.0) {
+            Labeled(label: title)
+        }
+    }
+}
+"#;
+    let host = r#"
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Middle(title: "x")
+        }
+    }
+}
+"#;
+    let nx = format!("use ui::{{State, Handler, ClickEvent}};\n{LABELED_CHILD}\n{middle}\n{host}");
+    let err = emit_server_result("borrow_forward", &nx)
+        .expect_err("a forwarded borrow str argument must be rejected");
+    let joined = err.join("\n");
+    assert!(joined.contains("E0412"), "{joined}");
+    assert!(
+        joined.contains("`label`") && joined.contains("Labeled"),
+        "{joined}"
+    );
+}
+
+/// Q1 (UI_LANGUAGE §4.2): a non-Copy aggregate passed by `borrow` is rejected
+/// with E0412, for the same reason as a non-literal view: the child cannot
+/// keep a borrow of a caller-frame value. The `take` spelling is the fix.
+#[test]
+fn composed_non_copy_struct_borrow_is_rejected_e0412() {
+    let nx = r#"
+pub struct Bag { n: I32 }
+
+pub component Bagged(b: borrow Bag) {
+    view {
+        Text(text: b.n)
+    }
+}
+
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Bagged(b: Bag { n: 3 })
+        }
+    }
+}
+"#;
+    let err = emit_server_result("non_copy_borrow", nx)
+        .expect_err("a non-Copy borrow argument must be rejected");
+    let joined = err.join("\n");
+    assert!(joined.contains("E0412"), "{joined}");
+    assert!(
+        joined.contains("`b`") && joined.contains("Bagged"),
+        "{joined}"
+    );
+}
+
+/// Q1 (STATE_MODEL §5.4): a `str` local assigned once from a string literal is
+/// still a literal (static bytes), so the element site is accepted.
+#[test]
+fn composed_borrow_str_let_bound_literal_is_accepted() {
+    let host = r#"
+pub component Host() {
+    let t = "x"
+    view {
+        Column(gap: 2.0) {
+            Labeled(label: t)
+        }
+    }
+}
+"#;
+    let nx = format!("use ui::{{State, Handler, ClickEvent}};\n{LABELED_CHILD}\n{host}");
+    emit_server_result("borrow_let_literal", &nx)
+        .unwrap_or_else(|d| panic!("let-bound literal must be accepted:\n{}", d.join("\n")));
+}
+
+/// Q1 (STATE_MODEL §5.4): a `Copy` aggregate passed by `borrow` is stored in
+/// child-owned storage by value. The child re-renders alone on its own write
+/// and reads the stored value (`p.x` = 5, count 1 after one click).
+#[test]
+fn composed_copy_struct_borrow_child_rerenders_on_self_write() {
+    let nx = r#"
+use ui::{State, ClickEvent};
+
+#[derive(Clone, Copy)]
+pub struct Dot { x: I32, y: I32 }
+
+pub component Dotted(p: borrow Dot) {
+    state count: I32 = 0
+    view {
+        Row(gap: 2.0) {
+            Button(label: "dot", on_click: move |_| count.set(count.get() + 1))
+            Text(text: count.get() + p.x)
+        }
+    }
+}
+
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Dotted(p: Dot { x: 5, y: 6 })
+        }
+    }
+}
+"#;
+    let c = emit_server_c("copy_struct_borrow", nx);
+    // The child's env stores the Copy struct by value (not a pointer into the
+    // caller's frame): the env struct for `Dotted` has a `Dot`-typed field.
+    let env_at = c
+        .find("typedef struct nx_cenv_")
+        .unwrap_or_else(|| panic!("no composed env struct emitted\n{c}"));
+    let env_block = &c[env_at..env_at + c[env_at..].find("} nx_cenv_").unwrap_or(200)];
+    assert!(
+        env_block
+            .lines()
+            .any(|l| l.trim_start().starts_with("nx_t_Dot") && l.trim_end().ends_with(" f0;")),
+        "env does not hold Dot by value:\n{env_block}"
+    );
+    let steps: [Step; 1] = [("dot", false, -1)];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("copy_struct_borrow", &src);
+    let f = frames(&stdout);
+    assert!(tree_at(&f, 0).contains("Text(text: 5"), "{stdout}");
+    assert!(tree_at(&f, 1).contains("Text(text: 6"), "{stdout}");
+    assert!(
+        !markers(&f[1]).contains(&"R:host"),
+        "the child's own write must not render the parent\n{stdout}"
+    );
+}
+
+/// Q2 (UI_LANGUAGE §4.3, STATE_MODEL §5.4): `take children` must be retained
+/// across a child-only render, which needs runtime node pinning that is not
+/// yet implemented (BLOCKED). Until then the child is not registered, so its
+/// own write is never rendered and the §5.3 runaway diagnostic fires. This
+/// test pins that documented gap. It flips when the pinning lands.
+#[test]
+fn composed_take_children_child_only_render_is_blocked_runaway_pending_q2() {
+    let child = r#"
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Wrap(take children: Vec<ui::Node>) {
+    state count: I32 = 0
+    view {
+        Column(gap: 2.0) {
+            Button(label: "wrap", on_click: move |_| count.set(count.get() + 1))
+            { children }
+        }
+    }
+}
+"#;
+    let host = r#"
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Wrap { Text(text: "inner") }
+        }
+    }
+}
+"#;
+    let nx = format!("{child}\n{host}");
+    let c = compile_composed("wrap_children", &nx);
+    let steps: [Step; 1] = [("wrap", false, -1)];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let out = compile_and_run("wrap_children", &src);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success(),
+        "BLOCKED Q2: child-only render with take children\n{stderr}"
+    );
+    assert!(stderr.contains("runaway update loop"), "{stderr}");
 }
