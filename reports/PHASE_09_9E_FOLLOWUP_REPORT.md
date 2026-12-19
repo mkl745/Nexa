@@ -6,7 +6,10 @@
 - **Type:** Follow-up to `reports/PHASE_09_9E_DESIGN_REPORT.md`. Code is added only where the
   design asked 9C for it (finding 1); findings 2–4 are decisions, measurements, and
   documentation. No 9E-impl, no 9D-impl.
-- **Status:** in progress — one section per step, committed with its code or spec change.
+- **Status:** **COMPLETE.** All four 9E-design findings are closed: OQ-TXT-01 delivered as
+  code + tests, OQ-TXT-02 resolved with a vendored shaper and measured sizes (ADR-0028),
+  OQ-RND-01's deferral confirmed, NFR-A11Y-01 decided as "not MVP 4". Each step is one commit
+  carrying its code or spec change plus its report section. No 9E-impl, no 9D-impl.
 
 ## 1. Baseline and gate
 
@@ -224,3 +227,77 @@ increment, and what the decision does *not* do), annotations on the IR comments 
 stated limitations in §3.3, decided OQ-A11Y-01/02 rows in §13, and an updated handoff table;
 `NON_FUNCTIONAL_REQUIREMENTS.md` NFR-A11Y-01 gains a dated MVP 4 scope note; ADR-0027 gains a
 dated addendum recording the (a)/(b) decision. No parser, sema, HIR, or runtime change.
+
+## 6. Decision summary
+
+| # | Finding | Status | Artifact |
+|---|---|---|---|
+| 1 | OQ-TXT-01 — measurement provenance | **Resolved, implemented** | `MeasuredText`/`TextMeasureLog` + `*_with_text_log` in `runtime/nexa-ui/src/layout.rs`, `layout/engine.rs`; 9 tests; `GRAPHICS_TYPOGRAPHY.md` §8.4; `LAYOUT_ENGINE.md` §8 |
+| 2 | OQ-TXT-02 — shaper delivery | **Resolved, vendored** | `vendor/text-shaper` (12 crates, pinned + audited), `tools/oq-txt-02` harness, **ADR-0028**, measured size in `PERFORMANCE_TARGETS.md` §4 and NFR-LAY-02 |
+| 3 | OQ-RND-01 — app branding deferral | **Confirmed, no change** | ADR-0026 (unchanged) + dated `ROADMAP.md` note restating the limitation and the deferred increment |
+| 4 | NFR-A11Y-01 — no source triggers | **Decided: not MVP 4 (option b)** | `ACCESSIBILITY.md` §3.5 and §13, NFR-A11Y-01 scope note, ADR-0027 addendum |
+
+Frozen surfaces were respected: **no parser, sema, or HIR change**, no Layout IR schema change,
+no `model_version` bump, no golden-byte churn. The only code added is the additive 9C output
+value the design asked for. Nothing here starts 9E-impl or 9D-impl.
+
+## 7. Verification
+
+| Check | Result |
+|---|---|
+| Baseline before any change | 73 harnesses / **840 passed** / 0 failed / 0 ignored (exit 101 from doctests; matches the 9E-design report) |
+| After finding 1 (9 new tests) | 75 harnesses / **849 passed** / 0 failed / 0 ignored |
+| After findings 2–4 (docs + vendored tree, no shipping dependency) | 75 harnesses / **849 passed** / 0 failed / 0 ignored |
+| IR byte-identity | `text_measurement_log_is_deterministic_and_leaves_the_ir_unchanged` (canonical JSON compared) |
+| Offline build of the vendored shaper | `cargo build --release --offline` in `tools/oq-txt-02` |
+| `unsafe_code = "forbid"` with the shaper linked | Passes (the harness sets the lint) |
+| Non-host build (no NDK proxy) | `cargo build --offline --target wasm32-unknown-unknown` passes |
+| Shaper determinism | identical glyph dump over 5 runs (`sha256 1dfade08…`) |
+| Workspace metadata after `exclude` | `cargo metadata --no-deps` succeeds; harness and vendored tree stay out of the shipping build |
+
+The doctest failure is a property of the sandbox toolchain (no `rustdoc` in the wheel) and is
+identical before and after this work; only the non-doc aggregate is used as evidence.
+
+## 8. Remaining gaps
+
+Not resolved here, deliberately, because they are owned elsewhere or were out of scope:
+
+- **Text parity is still unverified.** The shaper is vendored and deterministic, but no host
+  implements `TextMetrics`/shaping yet, no font stack is bundled, and no Android/iOS run has
+  compared geometry. NFR-LAY-01/02 stay **pending 9E-impl** and no parity is claimed.
+- **Font stack undecided** (OQ-TXT-03 emoji/CJK, OQ-TXT-04 normalisation, OQ-TXT-05 language).
+  `MetricsId`'s digest over vendored bytes + font bytes is specified but not implemented.
+- **Size is host-measured only.** arm64 per-ABI and compressed sizes, and runtime shaping cost,
+  are 9E-impl measurements; ADR-0028 records them as unclaimed.
+- **Feature trimming is unavailable** without source patches (recorded as a cost in ADR-0028).
+- **`unsafe` outside the workspace lint**: the closure's 400 items are audited-by-pin, not
+  covered by `unsafe_code = "forbid"`. A future supply-chain review (Phase 12) should include
+  them.
+- Untouched open questions: OQ-LAY-03/04/06/08/10–14, OQ-UI-20/21, OQ-GFX-01/02/03/04,
+  OQ-A11Y-03/04/05, OQ-RND-04/05/07/10, 9B.1g, and the Core debts.
+- The measurement log counts provider calls but the current pass measures each box once
+  (`measurement_calls == len`); the memoizing case is covered by design and by the field, not by
+  a test, because no pass produces it today.
+
+## 9. Handoff
+
+**Is 9E-impl unblocked?** **Yes.** Both critical-path findings on the shaper side are closed:
+provenance is delivered by 9C (finding 1) and the delivery mechanism is decided, vendored,
+buildable offline, and sized (finding 2). What 9E-impl now owns, in order: wire
+`vendor/text-shaper` into `[workspace.dependencies]`; implement `TextMetrics` and shaped output
+over it; define the `MetricsId` digest including vendored bytes; decide and bundle the font
+stack (OQ-TXT-03/04/05); measure the arm64 `.so` delta; add the TXT-INV-5 and cross-host
+determinism tests. None of those needs another design pass — they need implementation and
+targets.
+
+**Is 9D-impl-partial next?** It remains **unblocked and unchanged**: the structural slice (no
+text-bearing rendering) never depended on any of these findings. The 9E-dependent part of
+9D-impl (text-bearing scene construction) is still gated on 9E-impl producing shaped bindings,
+so 9D-impl-partial can proceed in parallel but cannot absorb the text path.
+
+**Recommended next session.** 9E-impl (shaper wiring + provider + font stack). If the goal is
+visible progress without new decisions, 9D-impl-partial's structural slice is the lower-risk
+alternative and is unaffected by this report.
+
+**Stop point.** This session ends here: no 9E-impl, no 9D-impl, no 9F/9G/9H, no 9B.1g, no Core
+debts. Everything above is committed on `arena/86268be1-nexa`.
