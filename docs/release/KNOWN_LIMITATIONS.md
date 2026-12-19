@@ -11,11 +11,18 @@ cleanup, detached node freeing, and erased handler ref release), and post-order
 
 Remaining boundaries:
 
-- **No `ui::run` loop or real event dispatch yet.** Both remain 9B.4. Generated
-  components do not automatically register themselves with
-  `nx_ui_component_register`; host/test drivers currently register component
-  render closures explicitly and invoke `nx_ui_handler_call` /
-  `nx_ui_schedule_execute`.
+- **`ui::run` is provisional; no automatic self-registration yet.** 9B.4
+  landed a documented provisional host runner (`nx_ui_run` /
+  `UiRuntime::run`, recorded in `STATE_MODEL.md` §13.2 as "provisional per
+  9B.4; OQ-UI-21 stays OPEN — revisit in 9G/Phase 10") with real event
+  dispatch (`nx_ui_event_dispatch`) and lifecycle invocation (mount after
+  initial commit, update after each re-render, unmount at shutdown). The
+  provisional shape is blocking `i32`, one root per call, shutdown = host
+  termination, no signal API; multiple roots, a handle-returning runner, and
+  any OQ resolution are deferred to 9G/Phase 10. Generated components still
+  do not automatically register themselves with `nx_ui_component_register`;
+  host/test drivers register component render closures explicitly (or as
+  `nx_ui_run`'s root render wrapper).
 - **Legacy `gen == 0` handler handles are not retained by `nx_ui_element`.**
   Only erased generation-checked handles (`gen != 0`, ADR-0020) are retained on
   element attach and released on node free, preserving compatibility with the
@@ -27,9 +34,10 @@ Remaining boundaries:
   unmounted state payloads are freed/dropped cleanly under ASan + LSan
   (`detect_leaks=1`), while the top-level global arena arrays themselves stay
   allocated for the lifetime of the process (still reachable at exit).
-- **Root-level / unmounted teardown not triggered automatically.** Cleanup runs
-  when a subtree disappears during `nx_ui_schedule_execute`; shutting down the
-  entire root tree at process exit remains 9B.4 (`ui::run`).
+- **Root-level teardown runs at shutdown since 9B.4.** Cleanup runs when a
+  subtree disappears during `nx_ui_schedule_execute`, and the whole root tree
+  is torn down by `nx_ui_tree_shutdown` (invoked at `nx_ui_run` exit, or
+  directly by a preview/test host).
 - **Pre-existing `borrow State<T>` parameter mismatch in C codegen.** While
   building the 9B.3c-2 generated-C fixture, `shared: State<I32>` (default
   borrow mode) lowered to `const uint64_t *` and was passed directly to
@@ -68,10 +76,11 @@ Current boundaries:
   missing symbol. The Core enum and partial-move defects remain separate
   projects; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
   `PHASE_09_9B1E_IMPL_A_REPORT.md` §4.6.
-- **No slot teardown or leak-free lifetime claim.** Cloning does not destroy or
-  move the slot value. `set` still drops displaced initialized values, but final
-  slot teardown remains 9B.4; sanitizer component tests disable leak checking
-  for process-lifetime UI arenas.
+- **Slot teardown landed on the 9B.4 shutdown path.** Cloning does not
+  destroy or move the slot value. `set` still drops displaced initialized
+  values; final slot teardown (drop in reverse declaration order) runs from
+  `nx_ui_tree_shutdown` at unmount. Sanitizer component tests run under ASan
+  + LSan (`detect_leaks=1`) and are clean.
 - **Reentrancy and frontend bounds are unchanged.** The read rejects same-slot
   access during active update/drop. `get` and non-Copy `update` retain their
   Copy guards; sema still does not add a `Clone` bound to `get_clone`, and no
@@ -120,23 +129,29 @@ Current boundaries:
   still does not gain the generated-C non-Copy State operations from this
   backend work. It now includes a `HookTable` host mirror for erased hook
   replace/invoke/clear semantics.
-- **Real UI event/lifecycle dispatch is not wired yet.** `Handler::new` creates
-  an erased generation-checked handle; generated adapters can be invoked
-  through `Handler::call` or the C ABI, and scope exit releases handles. The
-  committed tree's routing from an input event to its stored handler, plus
-  `ui::run`, remains 9B.4 work; 9B.3 still owns dependency tracking and
+- **Real UI event/lifecycle dispatch is wired provisionally (9B.4).**
+  `Handler::new` creates an erased generation-checked handle; generated
+  adapters can be invoked through `Handler::call`, `nx_ui_event_dispatch`,
+  or the C ABI, and scope exit releases handles. The committed tree's
+  routing from an input event to its stored handler and the `ui::run` loop
+  landed in 9B.4 (`nx_ui_event_dispatch` / `nx_ui_run`, provisional per
+  9B.4; OQ-UI-21 stays OPEN); 9B.3 still owns dependency tracking and
   re-render replacement. Lifecycle hook codegen now uses
   `nx_ui_hook_set_erased`: the runtime owns a heap copy of each captured env,
   safely replaces it on re-render, exposes `nx_ui_hook_invoke` for lifecycle
   timing, and drops it on replacement or `nx_ui_hook_clear`. The legacy
   `nx_ui_hook` thunk entry point remains for compatibility but is no longer
   emitted by codegen. OQ-UI-16 is resolved by ADR-0020; generated-C lifecycle
-  timing and dispatch remain future runtime wiring, not an open erased-closure
-  design question.
+  timing and dispatch are driven by the 9B.4 runner, not an open
+  erased-closure design question.
 - **The fifth Core debt, the owned-event temporary leak, remains open.** The
-  9B.2-impl-b ASan finding was not changed here. Connecting real handler event
-  dispatch in 9B.4 will exercise this path; fix it as a separate Core ownership
-  task rather than treating hook-env ownership as resolving it.
+  9B.2-impl-b ASan finding was not changed. 9B.4's dispatch contract
+  transfers event-value ownership into the handler invocation (and dispatch
+  drop glue disposes of discarded/rejected values), but generated closure
+  bodies still do not consume moved arguments, so a drop-needing event value
+  routed to a generated closure can still leak its value temporary. Fix it
+  as a separate Core ownership task rather than treating hook-env ownership
+  as resolving it.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.

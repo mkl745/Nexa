@@ -306,10 +306,10 @@ bool nx_ui_dependency_has_reader(nx_ui_state_id state,
 ```
 
 `nx_ui_dependency_remove_component(ctx)` and
-`nx_ui_dependency_remove_state(state)` are graph-only cleanup hooks for a
-future unmount/slot-destruction path. They remove dead forward, reverse, and
-in-flight references without destroying context records, payloads, or arena
-storage; actual lifecycle teardown remains 9B.4 work.
+`nx_ui_dependency_remove_state(state)` are cleanup hooks called on the
+lifecycle teardown path. They remove dead forward, reverse, and in-flight
+references without destroying context records, payloads, or arena storage;
+the 9B.4 runner calls them from `nx_ui_tree_shutdown` during unmount.
 
 The Rust host mirror provides the same semantics through `DependencyTable`,
 `ComponentInstanceId = Context`, and `StateId { context, ordinal }`.
@@ -495,8 +495,9 @@ size_t nx_ui_schedule_execute(void);
   on `UiRuntime` without altering `Node`'s public fields; `StateCell<T>` adds
   a `destroyed` guard and drops values in descending `ordinal` order on
   unmount.
-- **Not yet implemented:** `ui::run`'s outer platform frame loop and real
-  input-event dispatch/routing to stored handlers remain 9B.4.
+- **Not yet implemented (as of 9B.3c-2):** `ui::run`'s outer platform frame
+  loop and real input-event dispatch/routing to stored handlers — landed in
+  9B.4 as the provisional contract documented in the next section.
 
 ### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
 
@@ -523,8 +524,80 @@ can destroy the event first. The runtime validates the generation and keeps a
 temporary retain during the synchronous adapter invocation. The table and
 non-atomic refcounts remain UI-executor confined.
 
-This C-level creation/call/drop path does not yet dispatch real UI events from
-the committed tree. Runtime event routing and `ui::run` remain 9B.4 work.
+This C-level creation/call/drop path plus the 9B.4 dispatch entry points
+below now routes real UI events from the committed tree.
+
+#### Event dispatch and the provisional `ui::run` host runner (STATE_MODEL §7.1/§13.2 / 9B.4)
+
+**Provisional contract** (documented per the 9B.4 re-run authorization;
+OQ-UI-21 stays OPEN for 9G/Phase 10 — see `STATE_MODEL.md` §13.2): blocking,
+returns `i32` (0 clean, nonzero error; no handle), one root per call, the
+runner owns the application task scope (ADR-0011; no `ui::spawn` exists
+before 9B.5 so nothing cancels yet), shutdown = program exit / host
+termination (no signal API), and preview uses schedule-compute/execute
+directly instead of `ui::run`.
+
+**Event dispatch (`nx_ui_event` / `nx_ui_event_make` /
+`nx_ui_event_dispatch`).** An input event names the target committed element
+node handle and the event property (`"on_click"`) and carries the
+runtime-owned payload (`nx_alloc`'d value bytes plus optional in-place
+type-specific drop glue). `nx_ui_event_dispatch(ev)` consumes the event:
+
+- **Routed** — the named `NX_UIV_HANDLER` prop is found on a live node
+  reachable from the committed tree root and its generation-checked handle is
+  invoked via `nx_ui_handler_call`, or `nx_ui_handler_call_with_drop` when
+  `payload_drop != NULL` (§14.1: a stale rejection destroys a drop-needing
+  payload before panicking). The payload **value's ownership transfers into
+  the invocation** (§14.1: the closure is invoked with `E` by value); the
+  dispatcher frees only its payload container. The callee-side drop of the
+  moved value belongs to the frozen Core call-argument ownership path (the
+  5th Core debt — see KNOWN_LIMITATIONS.md).
+- **Discarded** (§7.1) — detached/unmounted/not-in-committed-tree target,
+  unknown event kind, absent optional handler (`NX_UIV_NONE`), or a legacy
+  pre-ADR-0020 thunk handle (`gen == 0`): the payload value is destroyed
+  with `payload_drop` and the container freed; the handler is not called.
+
+Returns `true` when a handler was invoked, `false` when the event was
+discarded.
+
+**Host runner (`nx_ui_event_pump` / `nx_ui_run` / `nx_ui_tree_shutdown`).**
+The host pump fills one event per frame tick (return 1), ends the run
+(return 0), or fails it (negative return → status 2). `nx_ui_run(root_ctx,
+render_fn, env_drop, env, env_size, pump, host)`:
+
+1. registers `render_fn` as the root render closure (runtime-owned env copy,
+   as `nx_ui_component_register`);
+2. initial render + `nx_ui_tree_set_root` (failed initial render returns 1);
+3. fires `on mount` for every component of the initial tree in §8.1
+   post-order (children first, siblings in source order);
+4. loops one input event per iteration — `nx_ui_event_dispatch` then one
+   `nx_ui_schedule_execute` frame tick — ending on pump 0 (clean), pump
+   error (status 2), or root unmount (§5.3);
+5. drains frames pending from hook writes (§5.1 next-tick delivery) under
+   the §5.3 runaway guard: panic after 50 consecutive input-free frames,
+   naming the pending component (provisional N=50);
+6. shuts down via `nx_ui_tree_shutdown`: unmount hooks parent-before-children
+   (§8.1), then `nx_ui_hook_clear` ×3, state-slot drops in reverse
+   declaration order, dependency-edge removal, render-closure unregister,
+   and node-record frees (releasing owned erased handler refs).
+
+`nx_ui_tree_shutdown()` is also callable directly (preview/test teardown).
+
+**Rust mirror (`runtime/nexa-ui/src/lib.rs`).** `Event` (target by
+`Context`, `kind`, payload bytes, optional `value_drop` glue),
+`UiRuntime::event_dispatch`, `UiRuntime::tree_shutdown`, `UiRuntime::run`
+(same provisional shape; the pump is `FnMut(&mut UiRuntime) -> Option<Event>`
+with `None` = host termination; the pump-error status has no mirror),
+`UiRuntime::render_component` (nested component composition inside a parent
+render), and `UiRuntime::handlers()` (the ADR-0020 table used for routed
+calls). Two documented representation divergences: (1) mirror events target
+elements by `Context` instead of arena node handles; (2) the mirror's erased
+adapters borrow the payload (`Fn(&[u8])`), so `value_drop` runs exactly once
+in both the routed and discarded paths — the C ABI instead transfers the
+value into the invocation and runs `payload_drop` only on discard/stale
+rejection (§14.1). Mirror `Node` props carry non-owning handler handles;
+node-held retain/release at attach/detach is a C-arena behavior covered by
+the C tests.
 
 ### Erased lifecycle hooks (`ui::__hook_*`, STATE_MODEL §8)
 
@@ -566,8 +639,10 @@ retain to implement matching replace/invoke/clear behavior.
 The legacy `nx_ui_hook(ctx, kind, nx_ui_thunk)` remains as a compatibility
 entry point and continues to store the thunk by value without owning or
 invoking its `env`; codegen no longer emits it. The erased invoke/clear
-functions are available to the future lifecycle loop, but real mount/update/
-unmount timing and generated-C lifecycle dispatch remain 9B.4 work.
+functions are driven by the 9B.4 lifecycle loop: `nx_ui_run` fires `on
+mount` after the initial commit and `on update` after each re-render (via
+`nx_ui_schedule_execute`), and `nx_ui_tree_shutdown` invokes `on unmount`
+parent-first before `nx_ui_hook_clear` ×3.
 
 ## Rust runtime core
 

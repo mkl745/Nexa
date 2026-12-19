@@ -1719,6 +1719,322 @@ size_t nx_ui_schedule_execute(void) {
     return succeeded;
 }
 
+/* -- event dispatch (STATE_MODEL §7.1 / 9B.4) ----------------------------- */
+
+/* True when `node` is alive and reachable from the committed tree root via
+ * parent links (i.e. it belongs to the last committed tree). */
+static bool nxui_node_in_tree(uint64_t node) {
+    if (!nxui_node_alive(node) || !nxui_node_alive(nxui_tree_root_node)) {
+        return false;
+    }
+    uint64_t n = node;
+    size_t guard = 0;
+    while (n != 0 && guard <= nxui_nodes.len) {
+        if (n == nxui_tree_root_node) {
+            return true;
+        }
+        n = nxui_nodes.items[n - 1].parent;
+        guard++;
+    }
+    return false;
+}
+
+nx_ui_event nx_ui_event_make(uint64_t target, const char *kind,
+                             const void *value, size_t size,
+                             nx_ui_erased_drop value_drop) {
+    if (kind == NULL) {
+        nx_panic_cstr("ui event kind must not be null", "<nxr-ui>", 0);
+    }
+    if (size == 0 || value == NULL) {
+        /* Handler adapters dereference the event value; a routed event must
+         * carry at least the event type's bytes (zeroed if unused). */
+        nx_panic_cstr("ui event payload must be non-empty", "<nxr-ui>", 0);
+    }
+    nx_ui_event ev;
+    ev.target = target;
+    ev.kind = kind;
+    ev.payload = nx_alloc(size);
+    memcpy(ev.payload, value, size);
+    ev.payload_size = size;
+    ev.payload_drop = value_drop;
+    return ev;
+}
+
+/* Destroy an unconsumed payload: type-specific value drop, then free the
+ * dispatcher's container. */
+static void nxui_event_destroy_payload(nx_ui_event *ev) {
+    if (ev->payload == NULL) {
+        return;
+    }
+    if (ev->payload_drop != NULL) {
+        ev->payload_drop(ev->payload);
+    }
+    nx_free(ev->payload);
+    ev->payload = NULL;
+}
+
+bool nx_ui_event_dispatch(nx_ui_event ev) {
+    /* §7.1: resolve the handler from the last committed tree.  A detached or
+     * unmounted target's event is discarded without calling the handler. */
+    uint64_t handle = 0;
+    bool routed = false;
+    if (ev.kind != NULL && nxui_node_in_tree(ev.target)) {
+        nx_ui_node_rec *rec = &nxui_nodes.items[ev.target - 1];
+        for (size_t i = 0; i < rec->nprops; i++) {
+            const nx_ui_prop *p = &rec->props[i];
+            if (p->kind != NX_UIV_HANDLER || p->name == NULL ||
+                strcmp(p->name, ev.kind) != 0) {
+                continue;
+            }
+            /* E1012: at most one prop per name; an optional handler is zero
+             * or one (NX_UIV_NONE means absent).  Legacy pre-ADR-0020 thunk
+             * handles (gen == 0) are not invocable through the erased call
+             * path and are discarded like an absent handler. */
+            if (p->v.handle != 0 &&
+                nx_ui_href_unpack(p->v.handle).gen != 0) {
+                handle = p->v.handle;
+                routed = true;
+            }
+            break;
+        }
+    }
+    if (!routed) {
+        /* Discarded (§7.1): the runtime-owned payload is destroyed without
+         * invoking any handler. */
+        nxui_event_destroy_payload(&ev);
+        return false;
+    }
+    if (ev.payload == NULL) {
+        nx_panic_cstr("ui event dispatch with no payload", "<nxr-ui>", 0);
+    }
+    /* §14.1: the payload value's ownership transfers into the handler
+     * invocation (the closure is invoked with `E` by value);
+     * `nx_ui_handler_call_with_drop` destroys a drop-needing payload first
+     * on a stale rejection.  The dispatcher frees only its container. */
+    if (ev.payload_drop != NULL) {
+        nx_ui_handler_call_with_drop(handle, ev.payload, ev.payload_size,
+                                     ev.payload_drop);
+    } else {
+        nx_ui_handler_call(handle, ev.payload, ev.payload_size);
+    }
+    nx_free(ev.payload);
+    ev.payload = NULL;
+    return true;
+}
+
+/* -- whole-tree teardown + host runner (9B.4) ----------------------------- */
+
+void nx_ui_tree_shutdown(void) {
+    if (nxui_render_stack.len > 0) {
+        nx_panic_cstr("ui tree shutdown during render", "<nxr-ui>", 0);
+    }
+    if (nxui_executing) {
+        nx_panic_cstr("ui tree shutdown during schedule execution",
+                      "<nxr-ui>", 0);
+    }
+    if (!nxui_node_alive(nxui_tree_root_node)) {
+        nxui_tree_root_node = 0;
+        nxui_tree_root_ctx = 0;
+        nxui_comp_nodes.len = 0;
+        return;
+    }
+
+    /* Collect committed nodes and component instances (pre-order). */
+    nx_ui_id_set active;
+    nx_ui_id_set nodes;
+    nx_ui_id_set comps;
+    memset(&active, 0, sizeof active);
+    memset(&nodes, 0, sizeof nodes);
+    memset(&comps, 0, sizeof comps);
+    nxui_walk_subtree(nxui_tree_root_node, 0, nxui_tree_root_ctx, true, true,
+                      &active, &nodes, &comps);
+    nxui_id_set_free(&active);
+
+    /* Include component bindings mapped to collected nodes (e.g. wrapper
+     * `view { D() }` sharing a node handle). */
+    for (size_t k = 0; k < nxui_comp_nodes.len; k++) {
+        if (nxui_id_set_contains(&nodes, nxui_comp_nodes.items[k].node) &&
+            !nxui_id_set_contains(&comps, nxui_comp_nodes.items[k].ctx)) {
+            nxui_id_set_add(&comps, nxui_comp_nodes.items[k].ctx);
+        }
+    }
+    /* §8.1: unmount runs parent before children. */
+    if (comps.len > 1) {
+        qsort(comps.items, comps.len, sizeof(uint64_t), nxui_depth_asc_cmp);
+    }
+
+    /* Phase 1: invoke `on unmount` parent-before-children. */
+    for (size_t i = 0; i < comps.len; i++) {
+        nx_ui_hook_invoke(comps.items[i], NX_UI_HOOK_UNMOUNT);
+    }
+    /* Phase 2: clear hooks, drop state slots (reverse declaration order),
+     * remove dependency edges, and unregister render closures. */
+    for (size_t i = 0; i < comps.len; i++) {
+        nx_ui_component_id c = comps.items[i];
+        nx_ui_hook_clear(c, NX_UI_HOOK_MOUNT);
+        nx_ui_hook_clear(c, NX_UI_HOOK_UPDATE);
+        nx_ui_hook_clear(c, NX_UI_HOOK_UNMOUNT);
+        nxui_state_destroy_for_ctx(c);
+        nx_ui_dependency_remove_component(c);
+        nx_ui_component_unregister(c);
+        nxui_comp_node_remove(c);
+    }
+    /* Phase 3: free node records, releasing owned erased handler refs. */
+    for (size_t i = 0; i < nodes.len; i++) {
+        nxui_node_free_single(nodes.items[i]);
+    }
+    nxui_id_set_free(&nodes);
+    nxui_id_set_free(&comps);
+
+    nxui_tree_root_node = 0;
+    nxui_tree_root_ctx = 0;
+    nxui_comp_nodes.len = 0;
+}
+
+/* Fire `on mount` for every component instance of a freshly committed tree
+ * in §8.1 post-order (children first, siblings in source order).  Reuses the
+ * §5.3/§8.1 hook ordering machinery of `nx_ui_schedule_execute` with the
+ * whole initial tree in the mounted set. */
+static void nxui_fire_initial_mounts(uint64_t root_node) {
+    nx_ui_id_set active;
+    nx_ui_id_set nodes;
+    nx_ui_id_set comps;
+    nx_ui_id_set empty;
+    nx_ui_id_set mounted;
+    memset(&active, 0, sizeof active);
+    memset(&nodes, 0, sizeof nodes);
+    memset(&comps, 0, sizeof comps);
+    memset(&empty, 0, sizeof empty);
+    memset(&mounted, 0, sizeof mounted);
+    nxui_walk_subtree(root_node, 0, nxui_tree_root_ctx, true, true, &active,
+                      &nodes, &comps);
+    nxui_id_set_free(&active);
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_id_set_contains(&nodes, nxui_comp_nodes.items[i].node)) {
+            nxui_id_set_add(&comps, nxui_comp_nodes.items[i].ctx);
+        }
+    }
+    for (size_t i = 0; i < comps.len; i++) {
+        nxui_id_set_add(&mounted, comps.items[i]);
+    }
+
+    nx_ui_id_set visited_nodes;
+    nx_ui_id_set emitted_comps;
+    nx_ui_id_set hook_ctxs;
+    nx_ui_id_set hook_kinds;
+    memset(&visited_nodes, 0, sizeof visited_nodes);
+    memset(&emitted_comps, 0, sizeof emitted_comps);
+    memset(&hook_ctxs, 0, sizeof hook_ctxs);
+    memset(&hook_kinds, 0, sizeof hook_kinds);
+    nxui_collect_post_hooks(root_node, &mounted, &empty, &visited_nodes,
+                            &emitted_comps, &hook_ctxs, &hook_kinds);
+    nxui_append_hook_fallback(&mounted, NX_UI_HOOK_MOUNT, &emitted_comps,
+                              &hook_ctxs, &hook_kinds);
+    for (size_t i = 0; i < hook_ctxs.len; i++) {
+        nx_ui_hook_invoke(hook_ctxs.items[i], (int)hook_kinds.items[i]);
+    }
+
+    nxui_id_set_free(&nodes);
+    nxui_id_set_free(&comps);
+    nxui_id_set_free(&empty);
+    nxui_id_set_free(&mounted);
+    nxui_id_set_free(&visited_nodes);
+    nxui_id_set_free(&emitted_comps);
+    nxui_id_set_free(&hook_ctxs);
+    nxui_id_set_free(&hook_kinds);
+}
+
+static bool nxui_running;
+
+int nx_ui_run(nx_ui_component_id root_ctx, nx_ui_render_fn render_fn,
+              nx_ui_erased_drop env_drop, const void *env, size_t env_size,
+              nx_ui_event_pump pump, void *host) {
+    if (nxui_running || nxui_executing || nxui_render_stack.len > 0) {
+        nx_panic_cstr("reentrant ui run", "<nxr-ui>", 0);
+    }
+    if (render_fn == NULL) {
+        return 1;
+    }
+    if (!nx_ui_context_is_valid(root_ctx)) {
+        return 1;
+    }
+    nxui_running = true;
+
+    /* One root per call: register the root render closure and run the
+     * initial render (§5.3: "Initial rendering is started by the root
+     * runner/host, not by a state write"). */
+    nx_ui_component_register(root_ctx, render_fn, env_drop, env, env_size);
+    nx_ui_comp_rec *comp = nxui_comp_find_live(root_ctx);
+    nx_ui_render_closure *closure = comp->closure;
+    closure->refs += 1;
+    uint64_t node = closure->render_fn(root_ctx, closure->env);
+    nxui_render_closure_release(closure);
+
+    if (node == 0 || !nxui_node_alive(node)) {
+        /* A failed initial render leaves no committed tree: report an error
+         * (nonzero status), releasing the registered closure. */
+        nx_ui_component_unregister(root_ctx);
+        nxui_running = false;
+        return 1;
+    }
+    nx_ui_tree_set_root(root_ctx, node);
+
+    /* §8.1: mount runs after the first commit of the component and whole
+     * subtree, children first and siblings in source order. */
+    nxui_fire_initial_mounts(node);
+
+    /* Frame loop (§5.3): dispatch → schedule execution → repeat.  Each
+     * pump-served input event is followed by one frame tick; the loop ends on
+     * host termination (pump 0), host error (pump <0, status 2), or root
+     * unmount.  There is no signal API (provisional §13.2 contract). */
+    int ret = 0;
+    for (;;) {
+        if (!nxui_node_alive(nxui_tree_root_node)) {
+            break; /* root unmounted ends the loop (§5.3) */
+        }
+        nx_ui_event ev;
+        memset(&ev, 0, sizeof ev);
+        int pr = (pump != NULL) ? pump(host, &ev) : 0;
+        if (pr == 0) {
+            break;
+        }
+        if (pr < 0) {
+            ret = 2;
+            break;
+        }
+        (void)nx_ui_event_dispatch(ev);
+        (void)nx_ui_schedule_execute();
+    }
+
+    /* Drain frames pending from hook writes (§5.1: a hook write schedules the
+     * next tick).  §5.3: detect runaway hook-driven self-invalidation after
+     * N = 50 consecutive input-free frames (provisional), with a diagnostic
+     * naming the pending component rather than silent throttling. */
+    size_t drained = 0;
+    while (nxui_node_alive(nxui_tree_root_node) && nx_ui_dirty_count() > 0) {
+        if (drained >= 50) {
+            char msg[128];
+            nx_ui_component_id culprit = nx_ui_dirty_at(0);
+            (void)snprintf(msg, sizeof msg,
+                           "ui frame loop exceeded 50 consecutive input-free "
+                           "frames (runaway update loop); pending component "
+                           "ctx %llu",
+                           (unsigned long long)culprit);
+            nx_panic_cstr(msg, "<nxr-ui>", 0);
+        }
+        (void)nx_ui_schedule_execute();
+        drained++;
+    }
+
+    /* Shutdown (provisional §13.2: shutdown = program exit / host
+     * termination): unmount the root tree, clearing hooks and dropping
+     * handler handles and state slots (§8.1 ordering).  Spawned tasks would
+     * cancel here (none exist before 9B.5). */
+    nx_ui_tree_shutdown();
+    nxui_running = false;
+    return ret;
+}
+
 /* Graph-only cleanup.  The existing runtime intentionally retains context and
  * state arena records; these hooks remove dependency references so a future
  * unmount/slot teardown can use them without retaining dead graph edges. */
