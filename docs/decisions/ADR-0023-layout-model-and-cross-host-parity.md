@@ -1,16 +1,19 @@
 # ADR-0023: Layout Model and Cross-Host Layout Parity
 
-- **Status:** Proposed (design, Phase 09 9C). Acceptance is a user decision.
-  Not yet implemented.
+- **Status:** Accepted as-is (approved 2026-12-19, Phase 09 9C).
+  The model and arithmetic decisions are accepted; implementation remains subject
+  to the stop condition recorded in `LAYOUT_ENGINE.md` §7.5.
 - **Date:** 2026-12-19
 - **Related:** ADR-0008 (hybrid rendering, pure-CPU layout), `UI_LANGUAGE.md`
   §§1.2, 4.7, `UI_ARCHITECTURE.md` §§3–4, `NON_FUNCTIONAL_REQUIREMENTS.md`
   NFR-I18N-01, NFR-I18N-02, NFR-LAY-01, NFR-LAY-02, ADR-0014 (no desktop proxies
   for Android metrics), ADR-0005 (abort on unhandled panic).
 - **Design document:** `docs/ui/LAYOUT_ENGINE.md`.
-- **Does not resolve:** OQ-LAY-01 (text-metrics source), OQ-LAY-02 (host text
-  rendering), OQ-LAY-04 (sizing vocabulary), and the other OQ-LAY items.
-  OQ-UI-20 and OQ-UI-21 stay OPEN.
+- **Resolved alongside acceptance:** OQ-LAY-01 (embedded HarfBuzz target in 9E;
+  deterministic Latin-only stub in 9C), OQ-LAY-05 (recommended defaults),
+  OQ-LAY-09 (recommended defaults), and OQ-LAY-15 (9C producer / 9D consumer).
+- **Still open:** OQ-LAY-02 (host text rendering), OQ-LAY-03, OQ-LAY-04,
+  OQ-LAY-06–08, and OQ-LAY-10–14. OQ-UI-20 and OQ-UI-21 stay OPEN.
 
 ## Context
 
@@ -48,9 +51,24 @@ and how the engine is implemented. Each has credible alternatives.
    after the exact `F32` conversion. Rounding is round-half-to-even on
    conversion and floor on division. *[Proposed; scale 1/64 is a design
    parameter.]*
-4. **Parity.** Geometry is bit-identical across hosts for identical inputs
-   (NFR-LAY-01). Platform layout and platform text-layout APIs are forbidden in
-   the geometry path (NFR-LAY-02).
+4. **Parity.** Box-model geometry is bit-identical across hosts for identical
+   inputs (NFR-LAY-01), and platform layout/text-layout APIs are forbidden in
+   the geometry path (NFR-LAY-02). NFR-LAY-01 applies unconditionally in 9C;
+   production text-geometry parity is pending 9E and is not claimed by the 9C
+   stub.
+5. **Text metrics.** The production target is one shared embedded HarfBuzz
+   shaper and bundled metrics/font table in 9E. 9C uses a deterministic
+   ASCII-Latin-only `TextMetrics` stub, identified as `nexa-latin-stub/v1`;
+   this is an interface/test implementation, not a production font or a
+   resolution of text shaping and BiDi policy (OQ-LAY-07 remains open).
+
+## Layout IR producer/consumer boundary
+
+9C is the producer and version owner of the canonical in-memory Layout IR
+schema (§4.3 of `LAYOUT_ENGINE.md`). 9D and Phase 10 are consumers and must
+preserve the schema losslessly. A 9D schema change requires a documented reason
+and versioning decision. This boundary note does not choose whether 9D renders
+with custom, native, or hybrid controls.
 
 ## Alternatives considered
 
@@ -73,16 +91,25 @@ and how the engine is implemented. Each has credible alternatives.
 - **Negative.** No flexible sizing in the first increment. Layouts that need
   proportional space must wait for OQ-LAY-04. The in-house implementation is
   real work and must match the written rules exactly.
-- **Blocking.** Text-bearing parity is blocked on **OQ-LAY-01**. Without a
-  decided metrics source, text geometry cannot satisfy NFR-LAY-01. The
-  structural parity of the box model is not blocked by it.
+- **Text limitation.** OQ-LAY-01 is resolved to the embedded-HarfBuzz target
+  in 9E. The 9C Latin stub does not establish production text-geometry parity;
+  that portion of NFR-LAY-02 is pending 9E. NFR-LAY-01 box-model parity is
+  unconditional in 9C.
+- **Implementation stop condition.** `LAYOUT_ENGINE.md` §7.3.1's bounded
+  main-axis child constraint conflicts with V-LAY-C's oversized fixed Spacer
+  expectation. The implementation must not select a precedence without an
+  explicit resolution; see `reports/PHASE_09_9C_IMPL_REPORT.md`.
+- **Layout IR.** 9C produces and versions the schema; 9D/Phase 10 consume it.
+  No rendering approach is selected here.
 - **Platform scope.** iOS parity is specified, not verified. iOS is Tier 3
   (`COMPATIBILITY_STRATEGY.md` §3). Verification is deferred until an Apple
   runner exists. No iOS UI guarantee is made (`PRODUCT_VISION.md` §7).
 - **Frozen stages.** No change to parser, sema, or HIR. No new builtin.
 
-## Verification (required before acceptance)
+## Implementation verification obligations
 
+- Resolve the §7.3.1 / V-LAY-C constraint conflict documented above before
+  measure/arrange behavior is implemented.
 - Hand-derived vectors `V-LAY-A`–`V-LAY-D` (`LAYOUT_ENGINE.md` §13.4) become golden
   tests.
 - Property tests for INV-3 through INV-7 and INV-9.
