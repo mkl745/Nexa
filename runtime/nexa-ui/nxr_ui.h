@@ -428,6 +428,102 @@ bool nx_ui_tree_replace_node(uint64_t old_node, uint64_t new_node);
  * schedule).  Panics if called during an active render or reentrantly. */
 size_t nx_ui_schedule_execute(void);
 
+/* -- event dispatch (STATE_MODEL §7.1 / 9B.4) -----------------------------
+ *
+ * An input event identifies the target committed element node and the event
+ * kind/property name (e.g. "on_click"), and carries the runtime-owned event
+ * payload (§7.1: "the runtime resolves the handler from the last committed
+ * tree, creates/owns the event payload, and invokes the handler"). */
+
+typedef struct {
+    uint64_t target;  /* committed element node handle */
+    const char *kind; /* event property name; must stay valid through
+                       * dispatch (a static string) */
+    void *payload;    /* `nx_alloc`'d payload buffer holding the event value
+                       * bytes, or NULL for no payload */
+    size_t payload_size;
+    nx_ui_erased_drop payload_drop; /* in-place type-specific value drop glue
+                                     * (e.g. `nx_drop_<ty>_void`), or NULL for
+                                     * trivially copyable payloads */
+} nx_ui_event;
+
+/* Build a runtime-owned event payload: copies `value` (`size` bytes, must be
+ * nonzero and non-NULL — handler adapters dereference the event value) into
+ * `nx_alloc`'d storage. */
+nx_ui_event nx_ui_event_make(uint64_t target, const char *kind,
+                             const void *value, size_t size,
+                             nx_ui_erased_drop value_drop);
+
+/* Resolve `(target, kind)` against the last committed tree and invoke the
+ * stored `on_*` handler via `nx_ui_handler_call`, or
+ * `nx_ui_handler_call_with_drop` whenever `payload_drop != NULL` (so a stale
+ * rejection destroys a drop-needing payload first, §14.1).  Consumes `ev`:
+ *
+ *  - Routed (a live handler prop is found and invoked): the payload value's
+ *    ownership transfers into the handler invocation (§14.1 — "invokes the
+ *    closure with E"); the dispatcher frees only its payload container.  The
+ *    callee-side drop of the moved value belongs to the frozen Core
+ *    call-argument ownership path (see KNOWN_LIMITATIONS).
+ *  - Discarded (target detached/unmounted/not in the committed tree, no
+ *    matching handler prop, or the prop is `NX_UIV_NONE` / a legacy pre-
+ *    ADR-0020 thunk handle): the payload value is destroyed with
+ *    `payload_drop`, then the container is freed; the handler is not called
+ *    (§7.1: "An event delivered to a detached/unmounted instance is
+ *    discarded").
+ *
+ * Returns true when a handler was invoked, false when the event was
+ * discarded. */
+bool nx_ui_event_dispatch(nx_ui_event ev);
+
+/* -- host runner (provisional `ui::run`, STATE_MODEL §13.2 / OQ-UI-21) ----
+ *
+ * Provisional contract recorded per the 9B.4 re-run authorization; OQ-UI-21
+ * stays OPEN for 9G/Phase 10:
+ *   - Blocking; returns `i32` (0 clean, nonzero error).  No handle.
+ *   - One root per call.
+ *   - `nx_ui_run` owns the application task scope (ADR-0011); spawned tasks
+ *     would cancel on return (no `ui::spawn` exists before 9B.5).
+ *   - Internal: initial render, frame loop, event dispatch, schedule
+ *     execution.  Shutdown = program exit / host termination (no signal API).
+ *   - Preview (Phase 10) uses `nx_ui_schedule_compute`/`_execute` directly,
+ *     not `nx_ui_run`. */
+
+/* Host input pump.  Fills `*out` with a fully built event (use
+ * `nx_ui_event_make`) and returns 1 to deliver it for this frame tick;
+ * returns 0 to end the run (host termination, clean exit); returns a
+ * negative value to abort the run with a nonzero status. */
+typedef int (*nx_ui_event_pump)(void *host, nx_ui_event *out);
+
+/* Run the root component `root_ctx` until the host pump terminates (or the
+ * committed root unmounts):
+ *   1. Registers `render_fn` as the root render closure (the runtime copies
+ *      `env_size` bytes; `env_drop` runs at unregistration, as with
+ *      `nx_ui_component_register`).
+ *   2. Initial render: builds the root subtree and installs it with
+ *      `nx_ui_tree_set_root`.  A failed initial render returns 1.
+ *   3. Fires `on mount` for every component instance of the initial tree in
+ *      §8.1 post-order (children first, siblings in source order).
+ *   4. Frame loop: one input event per iteration — `nx_ui_event_dispatch`,
+ *      then one `nx_ui_schedule_execute` frame tick.  The loop ends on pump
+ *      return 0 (clean), pump return <0 (status 2), or root unmount.
+ *   5. Drains pending frames scheduled by hook writes (§5.1 next-tick
+ *      delivery) with the §5.3 runaway guard (panic after 50 consecutive
+ *      input-free frames, naming the pending component).
+ *   6. Shutdown: `nx_ui_tree_shutdown`.
+ *
+ * Returns 0 when the run ends cleanly. */
+int nx_ui_run(nx_ui_component_id root_ctx, nx_ui_render_fn render_fn,
+              nx_ui_erased_drop env_drop, const void *env, size_t env_size,
+              nx_ui_event_pump pump, void *host);
+
+/* Tear down the whole committed tree: unmounts every component instance
+ * parent-before-children (§8.1 — `on unmount` first), then clears erased
+ * hooks (`nx_ui_hook_clear`), drops state slots in reverse declaration
+ * order, removes dependency-graph edges, unregisters render closures, and
+ * frees the detached node records (releasing owned erased handler refs).
+ * No-op when no committed tree is installed. */
+void nx_ui_tree_shutdown(void);
+
 /* -- inspection (test/preview observable output) ------------------------- */
 /* Number of nodes in the subtree rooted at `node` (1 for a leaf). */
 size_t nx_ui_node_count(uint64_t node);
