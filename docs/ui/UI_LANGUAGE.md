@@ -535,7 +535,7 @@ Given a component `C` with declared properties `p1: T1, …, pn: Tn` (in declara
 
 - **Names.** Every `ai` MUST be a declared property name (E1011 unknown property); no name may appear twice (E1012); every declared property that is not of type `Option<_>` and is not `children` MUST be supplied (E1010 missing required property).
 - **Evaluation order.** Property expressions are evaluated in **written** order, left to right, each into a temporary, before the component is called; the call then receives the temporaries in **declaration** order. This preserves LANGUAGE_SPEC §3 ("arguments in written order") while allowing any property order at the site.
-- **Modes.** The declared mode applies as for a Core call: a `borrow` property receives a shared view for the duration of the call (auto-borrow of a place, as `TYPE_CHECKER.md` describes); a `take` property moves the argument. Nothing is cloned implicitly.
+- **Modes.** The declared mode applies as for a Core call: a `borrow` property receives a shared view for the duration of the call (auto-borrow of a place, as `TYPE_CHECKER.md` describes); a `take` property moves the argument. Nothing is cloned implicitly. **Borrow across element sites (Decided — 9B.6a-spec, resolves Q1).** A `borrow` property of a user component, passed at an element site, may receive only a value that the child can keep for its whole life: a scalar or `Copy` value (stored by value in the child instance, STATE_MODEL §5.4), or a `str` whose value is a string literal (static bytes). Any other `borrow` argument is rejected with **E0412** at the element call: a non-Copy value, a view of a caller temporary or local, and a forwarded `borrow` property of the enclosing component. A forwarded non-Copy borrow therefore needs `take` (the outer component takes the value and passes it on). Root components are entered by the host runtime (§9.3.4), not from an element site, and this rule does not apply to them.
 - **Type check.** The argument is checked against the declared type with the Core rules (E0201 on mismatch), after the following two element-site elaborations, applied in this order:
   - **Rule H (handlers).** If the declared type is `Handler<E>` (or `Option<Handler<E>>`) and the argument is a closure or has a closure/function type `|E| -> ()` (synchronous handler) or `|E| -> Future<()>` (asynchronous handler, §7.4 — written `move |e| async move { … }` or an `async fn` item), the lowering wraps it: `Handler::new(arg)` or `Handler::new_async(arg)` respectively. A value that already has type `Handler<E>` passes unchanged. A closure with any other signature is E0201 against `Handler<E>`. See §7.
   - **Rule O (optionals).** If the declared type is `Option<T>`: an omitted property passes `None` (**O1**); an argument that checks against `Option<T>` passes unchanged (**O2**); otherwise the argument is checked against `T` and wrapped in `Some(…)` (**O3**). The attempt in O2 is a quiet unification (as the checker's `finish()` already does for coercions) and emits nothing; failure of both O2 and O3 reports E0201 against `T`.
@@ -548,6 +548,7 @@ Given a component `C` with declared properties `p1: T1, …, pn: Tn` (in declara
 - Inside the receiving component, `{ children }` splices the vector into the current position. Because `children` is a `take` value, splicing it twice is E0401 (use after move); a component that needs the same children in two places must accept them as two properties or render the children once. This is Core ownership, not a UI rule.
 - An embed `{ e }` accepts `ui::Node` (push one) or `Vec<ui::Node>` (append all); any other type is E0201 with expected type `ui::Node`.
 - There is no way to inspect, filter or re-key individual child nodes in UI-2027 beyond `Vec` operations; node introspection is a non-goal.
+- **Take and children across child-only renders (Decided — 9B.6a-spec, resolves Q2; implemented in 9B.6a-pin).** A child that re-renders alone (its own write, STATE_MODEL §5.1) must still see its `take` properties and its `children`. At parent delivery each non-Copy `take` value and the `children` vector are moved into runtime-owned storage of the child instance. Each child-only render reads that storage, and the children are spliced from a copy of the handle list. Node handles held by the storage are pinned: a node that leaves the committed tree while pinned is not freed until the storage releases it. A parent re-delivery replaces the storage, and the previous value is dropped after the parent's commit. Unmount drops it when the instance's tasks have drained (§8.1). Pinning is implemented (RUNTIME_API, 9B.6a-pin): a child-only render of a composed component with a `take` `Vec<ui::Node>` or `children` keeps its children and does not report the §5.3 runaway. A `take` type that holds a node handle other than a direct `Vec<ui::Node>` is not registered and keeps the direct call (KNOWN_LIMITATIONS).
 
 ### 4.4 Declaring reusable components (Decided)
 
@@ -811,7 +812,7 @@ Render purity: a render body (members other than hooks, and the view) MUST NOT c
 ```nx
 pub component Pager(page_count: I32) {
     state page: I32 = 0
-    on update { if page.get() >= page_count { page.set(0) } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0) } }
     view {
         Row(gap: 4.0) {
             Button(label: "<", on_click: move |_| page.set(page.get() - 1), enabled: page.get() > 0)
@@ -1114,6 +1115,8 @@ Requirements this places on 9B's `ui::Timer`: construction from the UI thread, c
 
 A write in `on mount` or `on update` marks the instance dirty and causes **one more** render in the next frame, after which `on update` runs again. A hook that writes unconditionally on every update therefore loops forever at one render per frame. The implementation MUST detect **N consecutive frames** in which the same instance was re-rendered solely because its own `on update` wrote state (recommended N = 50, Provisional — 9B) and panic with a diagnostic message naming the component; it MUST NOT silently throttle. The idiom in §8.3 (compare before writing) converges in one extra frame.
 
+**Guards over collections (Decided — 9B.6a-spec, resolves Q3).** A clamp that writes a state derived from a collection's length MUST include the non-empty condition in its guard: `if count > 0 && page.get() >= count { page.set(0) }`. A guard of the form `page >= count` alone does not terminate when `count == 0` (`0 >= 0` holds at every render), and the §5.3 detector reports it. An empty collection renders its empty branch and performs no write. The state keeps its value and is clamped by the first update in which the collection is non-empty. W1002 (direct writes in a render) stays optional and is not mandated by this rule.
+
 ### 8.6 Lifecycle and the host platform
 
 Component lifecycle is **not** the Android Activity lifecycle (`Created/Resumed/Paused/Stopped/…`, UI_ARCHITECTURE/PREVIEW_ARCHITECTURE). Process-level events are delivered by 9G's `platform` module as ordinary subscriptions whose guards live in state (§8.4). A backgrounded application does not unmount its components; a destroyed application unmounts the root, which cascades.
@@ -1365,6 +1368,7 @@ User-defined functions **cannot** declare callable parameters in UI-2027. Loweri
 | element head | resolves to a component symbol | E0101 / **E1014** |
 | element args | unknown name **E1011**; duplicate **E1012**; missing required **E1010**; each value checked against the declared type after rules H/O; generic inference per call rules | E0201 / E0202 / E0210 |
 | element children block | component must declare `children` (otherwise the block is an unknown property) | **E1011** |
+| element call to a user component: a `borrow` property receiving a non-storable value or a non-literal `str` (§4.2) | **E0412** (view escapes into child storage). Enforced today by the generated-C backend at the element call; the sema element-site check is the target location and is a follow-up (sema is frozen for 9B.6a-spec) | E0412 |
 | `if` condition | `Bool` | E0201 |
 | `match` | Core pattern/exhaustiveness rules | E0220 etc. |
 | `for` iterable | Core `for` rules (`IntoIterator`) | Core |
@@ -1826,7 +1830,7 @@ use ui::{State, Handler, ClickEvent};
 pub component Pager(page_count: I32, take on_page: Handler<I32>) {
     state page = 0
     let notify = on_page.clone()
-    on update { if page.get() >= page_count { page.set(0) } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0) } }
     view {
         if page_count == 0 {
             Text(text: "No pages")
@@ -1848,7 +1852,7 @@ use ui::{State, Handler, ClickEvent};
 pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
     state page: I32 = 0;
     let notify: Handler<I32> = on_page.clone();
-    on update { if page.get() >= page_count { page.set(0); } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0); } }
     view {
         if page_count == 0 {
             Text(text: "No pages");
@@ -1862,6 +1866,8 @@ pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
     }
 }
 ```
+
+**V-13 empty collection (normative, 9B.6a-spec).** With `page_count == 0` the view renders `No pages`, and the update hook performs no write because its guard `page_count > 0` is false. `page` keeps its last value and is clamped by the first update in which `page_count > 0`. The guard in both forms was corrected from `page.get() >= page_count` (see §8.5). The corrected samples are the verbatim fixtures used by the 9B.6a tests.
 
 ### 10.4 Coverage matrix
 

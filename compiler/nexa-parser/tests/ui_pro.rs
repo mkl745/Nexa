@@ -1123,7 +1123,7 @@ fn pro_compact_equivalence_v13_pager() {
 pub component Pager(page_count: I32, take on_page: Handler<I32>) {
     state page = 0
     let notify = on_page.clone()
-    on update { if page.get() >= page_count { page.set(0) } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0) } }
     view {
         if page_count == 0 {
             Text(text: "No pages")
@@ -1141,7 +1141,7 @@ pub component Pager(page_count: I32, take on_page: Handler<I32>) {
 pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
     state page: I32 = 0;
     let notify: Handler<I32> = on_page.clone();
-    on update { if page.get() >= page_count { page.set(0); } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0); } }
     view {
         if page_count == 0 {
             Text(text: "No pages");

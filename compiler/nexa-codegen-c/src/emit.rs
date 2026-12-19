@@ -53,12 +53,17 @@ pub fn emit_c11(
         diagnostics: Diagnostics::new(),
         tmp_counter: 0,
         state_interior_diagnostics: BTreeSet::new(),
+        composed: BTreeMap::new(),
     };
     emitter.check_supported();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
     emitter.check_enum_payloads();
+    if emitter.diagnostics.has_errors() {
+        return Err(emitter.diagnostics);
+    }
+    emitter.check_composed_borrow_args();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
@@ -91,6 +96,35 @@ struct CEmitter<'a> {
     diagnostics: Diagnostics,
     tmp_counter: u32,
     state_interior_diagnostics: BTreeSet<MirTyId>,
+    /// Composed component functions called from a component body whose
+    /// properties can be re-delivered by the runtime (see `composed_shape`).
+    composed: BTreeMap<u32, ComposedShape>,
+}
+
+/// How a composed component's property reaches its render function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropPass {
+    /// `borrow` of a scalar: the env stores the value; the render gets a
+    /// pointer into the env (runtime-owned, stable until re-registration).
+    Pointer,
+    /// Scalar taken by value (`Copy`).
+    Value,
+    /// `take Handler<E>`: the env owns one reference; each render retains.
+    Handler,
+    /// `take Vec<ui::Node>` (`children`, 9B.6a Q2): the env owns the buffer and
+    /// pins each handle; each render receives a clone of the handle list.
+    NodeVec(MirTyId),
+    /// Other non-Copy owned value with clone and drop glue and no ui handle
+    /// inside (`take String`, `take Vec<I32>`, ...): the env owns it; each
+    /// render receives a clone.
+    Owned(MirTyId),
+}
+
+#[derive(Clone)]
+struct ComposedShape {
+    /// Property passing mode and the C type of the stored field, in
+    /// declaration order (the hidden `__ctx` is excluded).
+    props: Vec<(PropPass, String)>,
 }
 
 impl<'a> CEmitter<'a> {
@@ -124,8 +158,12 @@ impl<'a> CEmitter<'a> {
             );
             return;
         }
+        // 9B.5b: async fns and `await` lower to generated frames when the
+        // profile provides `ui` (every non-core profile). The `core` profile
+        // keeps the E0801 rejection.
+        let async_supported = self.options.runtime_profile.provides_ui();
         for f in &self.program.functions {
-            if f.is_async {
+            if f.is_async && !async_supported {
                 self.err(
                     E_UNSUPPORTED_PROFILE,
                     f.span,
@@ -140,7 +178,7 @@ impl<'a> CEmitter<'a> {
                     continue;
                 };
                 match &term.kind {
-                    TerminatorKind::Suspend { .. } => {
+                    TerminatorKind::Suspend { .. } if !async_supported => {
                         self.err(
                             E_UNSUPPORTED_PROFILE,
                             term.span,
@@ -465,6 +503,49 @@ impl<'a> CEmitter<'a> {
             .unwrap_or(&adt.display_name);
         adt.role == AdtRole::Opaque
             && matches!(base, "Node" | "State" | "Handler" | "Key" | "Context")
+    }
+
+    /// The opaque `ui::Node` handle type (not `Handler`, `State`, ...).
+    fn is_ui_node_ty(&self, tid: MirTyId) -> bool {
+        match self.types().get(tid) {
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(*aid);
+                adt.role == AdtRole::Opaque
+                    && adt.display_name.split('<').next() == Some("Node")
+            }
+            _ => false,
+        }
+    }
+
+    /// A non-Copy `take` value the composed env can own and clone per render
+    /// (9B.6a Q2): it needs drop glue, clone glue is supported, and it holds no
+    /// ui handle other than `Handler` (node handles need pins, see `NodeVec`).
+    fn owned_prop_supported(&self, ty: MirTyId) -> bool {
+        self.types().needs_drop(ty)
+            && self.clone_needs_glue(ty, &mut BTreeSet::new())
+            && self.clone_supported(ty, &mut BTreeSet::new())
+            && !self.contains_ui_handle(ty, &mut BTreeSet::new())
+    }
+
+    fn contains_ui_handle(&self, ty: MirTyId, seen: &mut BTreeSet<MirTyId>) -> bool {
+        if !seen.insert(ty) {
+            return false;
+        }
+        match self.types().get(ty).clone() {
+            MirTy::Vec(e) | MirTy::Array(e, _) => self.contains_ui_handle(e, seen),
+            MirTy::Tuple(fields) => fields.iter().any(|&f| self.contains_ui_handle(f, seen)),
+            MirTy::Closure(_) => true,
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => false,
+            MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => true,
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                adt.fields.iter().any(|f| self.contains_ui_handle(f.ty, seen))
+                    || adt.variants.iter().any(|v| {
+                        v.fields.iter().any(|&f| self.contains_ui_handle(f, seen))
+                    })
+            }
+            _ => false,
+        }
     }
 
     fn is_ui_handler_adt(&self, aid: AdtId) -> bool {
@@ -1028,6 +1109,10 @@ impl<'a> CEmitter<'a> {
             );
         }
 
+        // Composed env, thunks, and drop glue call the drop and clone helpers
+        // declared above, so they are emitted after those declarations.
+        self.emit_composed_glue();
+
         // Pre-render all function bodies into a temporary buffer so any lazy
         // runtime helper functions they require are emitted BEFORE them.
         let mut bodies = String::new();
@@ -1543,7 +1628,13 @@ impl<'a> CEmitter<'a> {
                 if !self.enter_def(&key) {
                     return;
                 }
-                let _ = writeln!(self.out, "struct {key} {{ uint32_t state; }};");
+                // Type-erased handle to a heap frame (9B.5b): `poll`/`drop`
+                // are the async fn's generated functions, `out` points at the
+                // frame's output slot, and `size` is the frame size in bytes.
+                let _ = writeln!(
+                    self.out,
+                    "struct {key} {{ nx_ui_task_poll_fn poll; nx_ui_erased_drop drop; void *frame; void *out; size_t size; }};"
+                );
                 self.leave_def(&key);
             }
             _ => {}
@@ -1666,6 +1757,13 @@ impl<'a> CEmitter<'a> {
         match self.types().get(tid).clone() {
             MirTy::String => {
                 self.out.push_str("    nx_string_drop(p);\n");
+            }
+            MirTy::Future(_) => {
+                self.out.push_str("    if (p->frame != NULL) {\n");
+                self.out.push_str("        p->drop(p->frame);\n");
+                self.out.push_str("        nx_free(p->frame);\n");
+                self.out.push_str("        p->frame = NULL;\n");
+                self.out.push_str("    }\n");
             }
             MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
                 self.out.push_str("    nx_ui_handler_drop(*p);\n");
@@ -1797,7 +1895,11 @@ impl<'a> CEmitter<'a> {
             Linkage::Exported => "NX_EXPORT ",
             Linkage::Internal => "static ",
         };
-        let ret = self.c_ty(f.locals[0].ty);
+        let ret_ty = match &f.async_frame {
+            Some(af) => af.future_ty,
+            None => f.locals[0].ty,
+        };
+        let ret = self.c_ty(ret_ty);
         let _ = write!(self.out, "{vis}{ret} {}(", f.mangled_name);
         if f.arg_count == 0 {
             self.out.push_str("void");
@@ -1815,6 +1917,304 @@ impl<'a> CEmitter<'a> {
             }
         }
         self.out.push(')');
+    }
+
+    /// Scalar types that a composed component property may carry.
+    fn is_scalar_ty(&self, tid: MirTyId) -> bool {
+        matches!(
+            self.types().get(tid),
+            MirTy::Bool
+                | MirTy::I8
+                | MirTy::I16
+                | MirTy::I32
+                | MirTy::I64
+                | MirTy::I128
+                | MirTy::Isize
+                | MirTy::U8
+                | MirTy::U16
+                | MirTy::U32
+                | MirTy::U64
+                | MirTy::U128
+                | MirTy::Usize
+                | MirTy::F32
+                | MirTy::F64
+                | MirTy::Char
+        )
+    }
+
+    /// Shape of a component function that can be registered as a composed
+    /// child: every property is a scalar (by value or `borrow`) or a
+    /// `take Handler<E>`. Other property kinds keep the direct call and are
+    /// not re-renderable by the runtime (documented limitation).
+    /// STATE_MODEL §5.4 (Q1): a `borrow` property of a component called at an
+    /// element site is stored in child-owned storage only when its referent
+    /// is a scalar or a `Copy` value (bytewise copy into the env).
+    fn borrow_prop_storable(&self, inner: MirTyId) -> bool {
+        if self.is_scalar_ty(inner) {
+            return true;
+        }
+        let copy_value = self.types().is_copy(inner)
+            && !matches!(self.types().get(inner), MirTy::Ref(_) | MirTy::Str);
+        copy_value
+            && !matches!(self.types().get(inner), MirTy::Adt(aid) if self.is_ui_handler_adt(*aid))
+    }
+
+    /// STATE_MODEL §5.4 (Q1): a `str` view whose value is a string literal.
+    /// A `borrow str` parameter reaches the callee as a `str` value (the view
+    /// itself), so the argument is literal when it is a `str` constant, or a
+    /// local assigned exactly once from one (through `Use` copies). The bytes
+    /// are static, so storing the `nx_str` value is safe. A parameter, a call
+    /// result, or a local with several definitions is not a literal.
+    fn is_str_literal_arg(caller: &MirFn, arg: &Operand) -> bool {
+        let mut defs: BTreeMap<LocalId, Vec<Option<&Rvalue>>> = BTreeMap::new();
+        for bb in &caller.blocks {
+            for st in &bb.statements {
+                if let StatementKind::Assign(place, rv) = &st.kind {
+                    let entry = if place.projections.is_empty() {
+                        Some(rv)
+                    } else {
+                        None
+                    };
+                    defs.entry(place.local).or_default().push(entry);
+                }
+            }
+            if let Some(term) = &bb.terminator {
+                if let TerminatorKind::Call { destination, .. } = &term.kind {
+                    defs.entry(destination.local).or_default().push(None);
+                }
+            }
+        }
+        let single = |l: LocalId| -> Option<&Rvalue> {
+            match defs.get(&l) {
+                Some(v) if v.len() == 1 => v[0],
+                _ => None,
+            }
+        };
+        let mut cur: Operand = arg.clone();
+        // Bounded walk: MIR copy chains are short; a cycle or a long chain is
+        // conservatively not a literal.
+        for _ in 0..16 {
+            match &cur {
+                Operand::Constant(MirConst {
+                    value: MirConstVal::Str(_),
+                    ..
+                }) => return true,
+                Operand::Copy(p) | Operand::Move(p) if p.projections.is_empty() => {
+                    match single(p.local) {
+                        Some(Rvalue::Use(next)) => cur = next.clone(),
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Q1 enforcement (UI_LANGUAGE §4.2, §9.6): every element site that
+    /// passes a `borrow` property to a user component must pass a storable
+    /// value (see [`Self::borrow_prop_storable`]) or a direct string literal.
+    /// Any other view would be read after the caller's frame returns. The
+    /// sema check is the proper home (frozen stage; follow-up), so this gate
+    /// reports E0412 at the element call.
+    fn check_composed_borrow_args(&mut self) {
+        let program = self.program;
+        let mut errors: Vec<(Span, String)> = Vec::new();
+        for caller in &program.functions {
+            for bb in &caller.blocks {
+                let Some(term) = &bb.terminator else { continue };
+                let TerminatorKind::Call {
+                    func: Callee::Direct(fid),
+                    args,
+                    ..
+                } = &term.kind
+                else {
+                    continue;
+                };
+                let Some(callee) = program.functions.get(fid.0 as usize) else {
+                    continue;
+                };
+                if self.component_context(callee).is_none() {
+                    continue;
+                }
+                for (k, arg) in args.iter().skip(1).enumerate() {
+                    let Some(decl) = callee.locals.get(2 + k) else {
+                        continue;
+                    };
+                    let ok = match self.types().get(decl.ty).clone() {
+                        // `borrow` of a sized value: a scalar or Copy value
+                        // is stored by value in the child's env.
+                        MirTy::Ref(inner) => self.borrow_prop_storable(inner),
+                        // `borrow str` is a `str` view by value: literal only.
+                        MirTy::Str => Self::is_str_literal_arg(caller, arg),
+                        _ => continue,
+                    };
+                    if ok {
+                        continue;
+                    }
+                    let prop = decl.name.clone().unwrap_or_else(|| format!("#{k}"));
+                    errors.push((
+                        term.span,
+                        format!(
+                            "E0412: `borrow` property `{prop}` of component `{}` receives a view \
+                             that is not stored by value or a direct string literal; a non-Copy \
+                             borrow cannot live in child storage across an element boundary \
+                             (UI_LANGUAGE §4.2, STATE_MODEL §5.4). Pass a `take` value or a literal.",
+                            callee.source_name
+                        ),
+                    ));
+                }
+            }
+        }
+        for (span, msg) in errors {
+            self.err("E0412", span, msg);
+        }
+    }
+
+    fn composed_shape(&mut self, fid: u32) -> Option<ComposedShape> {
+        let f = self.program.functions.get(fid as usize)?;
+        self.component_context(f)?;
+        if f.arg_count == 0 {
+            return None;
+        }
+        let ret_ty = f.locals[0].ty;
+        if self.c_ty(ret_ty) != "uint64_t" {
+            return None;
+        }
+        let prop_tys: Vec<MirTyId> = (1..f.arg_count).map(|i| f.locals[1 + i].ty).collect();
+        let mut props = Vec::with_capacity(prop_tys.len());
+        for ty in prop_tys {
+            let mirty = self.types().get(ty).clone();
+            let entry = match mirty {
+                MirTy::Ref(inner) if self.borrow_prop_storable(inner) => {
+                    (PropPass::Pointer, self.c_ty(inner))
+                }
+                // A `borrow str` view is stored by value. Non-literal views
+                // are rejected by `check_composed_borrow_args` before this
+                // runs, so the stored bytes are always static.
+                MirTy::Str => (PropPass::Value, self.c_ty(ty)),
+                MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
+                    (PropPass::Handler, "uint64_t".to_string())
+                }
+                MirTy::Vec(elem) if self.is_ui_node_ty(elem) => {
+                    (PropPass::NodeVec(ty), self.c_ty(ty))
+                }
+                _ if self.is_scalar_ty(ty) => (PropPass::Value, self.c_ty(ty)),
+                _ if self.owned_prop_supported(ty) => (PropPass::Owned(ty), self.c_ty(ty)),
+                _ => return None,
+            };
+            props.push(entry);
+        }
+        Some(ComposedShape { props })
+    }
+
+    /// Find every composed component reached by a direct call, once.
+    fn collect_composed(&mut self) {
+        let mut found: BTreeMap<u32, ComposedShape> = BTreeMap::new();
+        for f in &self.program.functions {
+            for bb in &f.blocks {
+                let Some(term) = &bb.terminator else { continue };
+                let TerminatorKind::Call {
+                    func: Callee::Direct(fid),
+                    args,
+                    ..
+                } = &term.kind
+                else {
+                    continue;
+                };
+                if found.contains_key(&fid.0) {
+                    continue;
+                }
+                let Some(shape) = self.composed_shape(fid.0) else {
+                    continue;
+                };
+                if args.len() == 1 + shape.props.len() {
+                    found.insert(fid.0, shape);
+                }
+            }
+        }
+        self.composed = found;
+    }
+
+    /// Env struct, render thunk, and drop glue for each composed component.
+    /// The thunk unpacks the env and calls the component function; a
+    /// `take Handler` field is retained per call so the env keeps its own
+    /// reference.
+    fn emit_composed_glue(&mut self) {
+        self.collect_composed();
+        if self.composed.is_empty() {
+            return;
+        }
+        self.out
+            .push_str("\n/* === Composed component env, render thunks, drop glue === */\n");
+        let entries: Vec<(u32, ComposedShape)> =
+            self.composed.iter().map(|(k, v)| (*k, v.clone())).collect();
+        for (fid, shape) in entries {
+            let mangled = self.program.functions[fid as usize].mangled_name.clone();
+            let _ = writeln!(self.out, "typedef struct nx_cenv_{fid} {{");
+            if shape.props.is_empty() {
+                // A C struct needs a member; the 1-byte pad keeps the env
+                // non-null so `nx_ui_component_env` is always valid.
+                self.out.push_str("    uint8_t _unused;\n");
+            }
+            for (i, (_, ct)) in shape.props.iter().enumerate() {
+                let _ = writeln!(self.out, "    {ct} f{i};");
+            }
+            let _ = writeln!(self.out, "}} nx_cenv_{fid};");
+            let _ = writeln!(
+                self.out,
+                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env);"
+            );
+            let _ = writeln!(self.out, "static void nx_cd_{fid}(void *_env);");
+
+            // The body consumes its by-value arguments, so an owned argument is
+            // cloned from the env for each render; the env keeps its copy.
+            let mut call_args = vec!["_c".to_string()];
+            let mut copies = String::new();
+            for (i, (pass, ct)) in shape.props.iter().enumerate() {
+                call_args.push(match pass {
+                    PropPass::Pointer => format!("&_e->f{i}"),
+                    PropPass::Value => format!("_e->f{i}"),
+                    PropPass::Handler => format!("nx_ui_handler_retain(_e->f{i})"),
+                    PropPass::NodeVec(tid) | PropPass::Owned(tid) => {
+                        let _ = writeln!(
+                            copies,
+                            "    {ct} _k{i};\n    nx_clone_{}(&_e->f{i}, &_k{i});",
+                            tid.0
+                        );
+                        format!("_k{i}")
+                    }
+                });
+            }
+            let _ = writeln!(
+                self.out,
+                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n{copies}    return {mangled}({});\n}}",
+                call_args.join(", ")
+            );
+            let mut drops = String::new();
+            for (i, (pass, _)) in shape.props.iter().enumerate() {
+                match pass {
+                    PropPass::Handler => {
+                        let _ = writeln!(drops, "    nx_ui_handler_drop(_e->f{i});");
+                    }
+                    PropPass::NodeVec(tid) => {
+                        let _ = writeln!(
+                            drops,
+                            "    nx_ui_node_unpin_many(_e->f{i}.ptr, _e->f{i}.len);\n    nx_drop_{}(&_e->f{i});",
+                            tid.0
+                        );
+                    }
+                    PropPass::Owned(tid) => {
+                        let _ = writeln!(drops, "    nx_drop_{}(&_e->f{i});", tid.0);
+                    }
+                    PropPass::Pointer | PropPass::Value => {}
+                }
+            }
+            let _ = writeln!(
+                self.out,
+                "static void nx_cd_{fid}(void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n{drops}}}"
+            );
+        }
     }
 
     /// Component functions are lowered as ordinary MIR functions with a
@@ -1841,6 +2241,10 @@ impl<'a> CEmitter<'a> {
     fn emit_fn_def(&mut self, f: &MirFn) {
         self.reset_line_directive();
         self.emit_line_directive(f.span);
+        if f.async_frame.is_some() {
+            self.emit_async_fn(f);
+            return;
+        }
         self.emit_fn_sig(f, true);
         self.out.push_str(" {\n");
         let r_ty = self.c_ty(f.locals[0].ty);
@@ -1893,6 +2297,16 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    goto bb{};", target.0);
             }
             TerminatorKind::Return => {
+                if let Some(af) = &f.async_frame {
+                    // Normal completion: the output stays in the frame for the
+                    // awaiting caller or the spawn drop (`RETURNED` state).
+                    let _ = writeln!(
+                        self.out,
+                        "    fr->state = {}u; return NX_UI_TASK_READY;",
+                        af.state_count - 1
+                    );
+                    return;
+                }
                 if let Some(ctx) = self.component_context(f) {
                     // Component render has no recoverable error return: every
                     // ordinary MIR return is a successful render/commit.
@@ -1987,10 +2401,264 @@ impl<'a> CEmitter<'a> {
             } => {
                 self.emit_call(f, func, args, destination, *target, term.span);
             }
-            TerminatorKind::Suspend { .. } => {
-                self.out.push_str("    NX_UNREACHABLE();\n");
+            TerminatorKind::Suspend {
+                value,
+                state,
+                destination,
+                resume,
+            } => {
+                // Store the awaited future in its frame slot, record the resume
+                // state, then poll it. Re-entry (`goto sus_N`) skips the store.
+                let fut_ty = operand_ty(self.types(), f, value).unwrap_or(MirTyId(0));
+                let out_ty = match self.types().get(fut_ty).clone() {
+                    MirTy::Future(t) => t,
+                    _ => {
+                        self.err(
+                            E_CODEGEN,
+                            term.span,
+                            "`await` operand is not a Future".to_string(),
+                        );
+                        return;
+                    }
+                };
+                let out_c = self.c_ty(out_ty);
+                let Some(af) = f.async_frame.as_ref() else {
+                    self.err(E_CODEGEN, term.span, "`await` outside an async fn".to_string());
+                    return;
+                };
+                let taken = af.state_count;
+                let v = self.emit_operand(f, value);
+                let dst = self.emit_place(f, destination);
+                let _ = writeln!(self.out, "    fr->await_{state} = {v};");
+                let _ = writeln!(self.out, "    fr->state = {}u;", state + 1);
+                let _ = writeln!(self.out, "  sus_{state}:;");
+                let _ = writeln!(
+                    self.out,
+                    "    if (fr->await_{state}.poll(fr->await_{state}.frame, false) == NX_UI_TASK_PENDING) return NX_UI_TASK_PENDING;"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = *({out_c} *)fr->await_{state}.out;"
+                );
+                // The output is moved out; mark the callee frame TAKEN so its
+                // drop glue frees the frame without dropping the output again.
+                let _ = writeln!(
+                    self.out,
+                    "    *(uint32_t *)fr->await_{state}.frame = {taken}u;"
+                );
+                let _ = writeln!(self.out, "    nx_drop_{}(&fr->await_{state});", fut_ty.0);
+                let _ = writeln!(self.out, "    goto bb{};", resume.0);
             }
         }
+    }
+
+    /// C name of local `id` in the body of `f`: a plain C local for ordinary
+    /// functions, a field of the heap frame `fr` for async functions.
+    fn lref(&self, f: &MirFn, id: u32) -> String {
+        if f.async_frame.is_some() {
+            format!("fr->_l{id}")
+        } else {
+            format!("_l{id}")
+        }
+    }
+
+    /// Lowers one `async fn` (9B.5b). Emits, in order: the heap frame struct
+    /// (state word, every MIR local, one await slot per `Suspend`), the poll and
+    /// drop functions, and the constructor that the callers use (it keeps the
+    /// MIR function's name and returns the `Future<T>` handle).
+    ///
+    /// Protocol (`nxr_ui.h`, NX_UI_TASK_*): `poll(env, cancelled)` returns
+    /// `READY` once the frame is returned or cancelled. A cancelled poll does
+    /// no further work, so cancellation is observed at the entry check. `drop`
+    /// runs exactly once when the handle or task completes. It frees the state
+    /// that is still live: the output of a returned, not-yet-taken frame; or
+    /// the drop-flagged locals and the await slot of a frame that never
+    /// finished. Freeing the frame block itself is left to the caller.
+    fn emit_async_fn(&mut self, f: &MirFn) {
+        let af = f.async_frame.clone().expect("async frame");
+        let frame = format!("nx_afr_{}", f.id.0);
+        let poll = format!("{}__poll", f.mangled_name);
+        let drop_name = format!("{}__drop", f.mangled_name);
+        let fut_ty = af.future_ty;
+        let fut_c = self.c_ty(fut_ty);
+        let out_ty = af.output_ty;
+        let returned = af.state_count - 1;
+        let taken = af.state_count;
+
+        // Parameters. HIR lowers a `Copy` parameter to a shared borrow of the
+        // caller's storage. A task outlives that storage, so such a parameter
+        // is copied into the frame (`_vN`), and its pointer is re-pointed at
+        // the frame on every poll. Any other borrow parameter is rejected.
+        let mut value_params: Vec<(u32, MirTyId)> = Vec::new();
+        let mut params_ok = true;
+        for i in 1..=f.arg_count {
+            let pty = f.locals[i].ty;
+            match self.types().get(pty).clone() {
+                MirTy::Ref(inner) if self.types().is_copy(inner) => {
+                    value_params.push((i as u32, inner));
+                }
+                MirTy::Ref(_) | MirTy::MutRef(_) => {
+                    params_ok = false;
+                    self.err(
+                        E_CODEGEN,
+                        f.span,
+                        format!(
+                            "async fn `{}` parameter `{}` is a borrow of a non-Copy type; async parameters must be owned or Copy (9B.5b)",
+                            f.source_name,
+                            f.locals[i].name.clone().unwrap_or_default()
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if !params_ok {
+            return;
+        }
+
+        // Every suspension point in block order: (state, future type, resume).
+        let mut suspends: Vec<(u32, MirTyId, BlockId)> = Vec::new();
+        for bb in &f.blocks {
+            if let Some(nexa_mir::Terminator {
+                kind:
+                    TerminatorKind::Suspend {
+                        value,
+                        state,
+                        resume,
+                        ..
+                    },
+                ..
+            }) = &bb.terminator
+            {
+                let ty = operand_ty(self.types(), f, value).unwrap_or(MirTyId(0));
+                suspends.push((*state, ty, *resume));
+            }
+        }
+
+        // Frame struct.
+        let _ = writeln!(self.out, "struct {frame} {{");
+        self.out.push_str("    uint32_t state;\n");
+        for l in &f.locals {
+            let lt = self.c_ty(l.ty);
+            let _ = writeln!(self.out, "    {lt} _l{};", l.id.0);
+        }
+        for &(i, inner) in &value_params {
+            let vt = self.c_ty(inner);
+            let _ = writeln!(self.out, "    {vt} _v{i};");
+        }
+        for &(state, ty, _) in &suspends {
+            let tc = self.c_ty(ty);
+            let _ = writeln!(self.out, "    {tc} await_{state};");
+        }
+        self.out.push_str("};\n");
+
+        let _ = writeln!(
+            self.out,
+            "static int {poll}(void *env, bool cancelled);"
+        );
+        let _ = writeln!(self.out, "static void {drop_name}(void *env);");
+
+        // Poll: entry dispatch on the saved state.
+        let _ = writeln!(self.out, "static int {poll}(void *env, bool cancelled) {{");
+        let _ = writeln!(self.out, "    struct {frame} *fr = (struct {frame} *)env;");
+        self.out
+            .push_str("    if (cancelled) return NX_UI_TASK_READY;\n");
+        for &(i, _) in &value_params {
+            let _ = writeln!(self.out, "    fr->_l{i} = &fr->_v{i};");
+        }
+        self.out
+            .push_str("    switch (fr->state) {\n        case 0: goto bb0;\n");
+        for &(state, _, _) in &suspends {
+            let _ = writeln!(self.out, "        case {}u: goto sus_{state};", state + 1);
+        }
+        self.out
+            .push_str("        default: return NX_UI_TASK_READY;\n    }\n");
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            let _ = writeln!(self.out, "bb{bi}:;");
+            for stmt in &bb.statements {
+                self.emit_stmt(f, stmt);
+            }
+            if let Some(term) = &bb.terminator {
+                self.emit_term(f, term);
+            }
+        }
+        self.out.push_str("}\n");
+
+        // Drop: output of a returned frame, or the live state of an unfinished one.
+        let _ = writeln!(self.out, "static void {drop_name}(void *env) {{");
+        let _ = writeln!(self.out, "    struct {frame} *fr = (struct {frame} *)env;");
+        let _ = writeln!(self.out, "    if (fr->state == {returned}u) {{");
+        if self.types().needs_drop(out_ty) {
+            let _ = writeln!(self.out, "        nx_drop_{}(&fr->_l0);", out_ty.0);
+        }
+        self.out.push_str("        return;\n    }\n");
+        let _ = writeln!(self.out, "    if (fr->state == {taken}u) return;");
+        self.out.push_str("    switch (fr->state) {\n");
+        for &(state, ty, _) in &suspends {
+            let _ = writeln!(
+                self.out,
+                "        case {}u: nx_drop_{}(&fr->await_{state}); break;",
+                state + 1,
+                ty.0
+            );
+        }
+        self.out.push_str("        default: break;\n    }\n");
+        let flags: Vec<(LocalId, LocalId)> = af.drop_flags.clone();
+        for &(local, flag) in flags.iter().rev() {
+            let lty = f.locals[local.0 as usize].ty;
+            if self.types().needs_drop(lty) {
+                let _ = writeln!(
+                    self.out,
+                    "    if (fr->_l{}) nx_drop_{}(&fr->_l{});",
+                    flag.0, lty.0, local.0
+                );
+            }
+        }
+        self.out.push_str("}\n");
+
+        // Constructor: the user-visible call. Arguments move into the frame,
+        // and each owned (`take`) argument is marked initialized.
+        let vis = match f.linkage {
+            Linkage::Exported => "NX_EXPORT ",
+            Linkage::Internal => "static ",
+        };
+        let _ = write!(self.out, "{vis}{fut_c} {}(", f.mangled_name);
+        if f.arg_count == 0 {
+            self.out.push_str("void");
+        } else {
+            for i in 0..f.arg_count {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                let pt = self.c_ty(f.locals[1 + i].ty);
+                let _ = write!(self.out, "{pt} _l{}", 1 + i);
+            }
+        }
+        self.out.push_str(") {\n");
+        let _ = writeln!(
+            self.out,
+            "    struct {frame} *fr = (struct {frame} *)nx_alloc(sizeof(struct {frame}));"
+        );
+        let _ = writeln!(self.out, "    *fr = (struct {frame}){{0}};");
+        for i in 0..f.arg_count {
+            let idx = (1 + i) as u32;
+            if let Some(&(_, _)) = value_params.iter().find(|(v, _)| *v == idx) {
+                let _ = writeln!(self.out, "    fr->_v{idx} = *_l{idx};");
+                let _ = writeln!(self.out, "    fr->_l{idx} = &fr->_v{idx};");
+            } else {
+                let _ = writeln!(self.out, "    fr->_l{idx} = _l{idx};");
+            }
+        }
+        for &(local, flag) in &flags {
+            if (local.0 as usize) >= 1 && (local.0 as usize) <= f.arg_count {
+                let _ = writeln!(self.out, "    fr->_l{} = 1;", flag.0);
+            }
+        }
+        let _ = writeln!(
+            self.out,
+            "    {fut_c} r = {{ {poll}, {drop_name}, fr, (void *)&fr->_l0, sizeof(struct {frame}) }};"
+        );
+        self.out.push_str("    return r;\n}\n");
     }
 
     fn format_switch_val(&self, ty: MirTyId, val: u128) -> String {
@@ -2105,8 +2773,74 @@ impl<'a> CEmitter<'a> {
             let _ = writeln!(self.out, "    {act} _a{tid} = {av};");
             arg_vars.push((format!("_a{tid}"), aty));
         }
+        // A `State<T>` handle parameter is lowered as a borrow (HIR passes Copy
+        // parameters by reference). The runtime state ABI takes the handle by
+        // value, so the receiver is read through the borrow (9B.5b; this also
+        // fixes sync helpers that take a `State<T>` parameter).
+        if let Callee::Runtime(
+            RuntimeOp::UiStateGet
+            | RuntimeOp::UiStateGetClone { .. }
+            | RuntimeOp::UiStateSet
+            | RuntimeOp::UiStateReplace
+            | RuntimeOp::UiStateWith { .. }
+            | RuntimeOp::UiStateUpdate { .. },
+        ) = func
+            && let Some((recv, recv_ty)) = arg_vars.first_mut()
+            && let MirTy::Ref(inner) | MirTy::MutRef(inner) = self.types().get(*recv_ty).clone()
+        {
+            *recv = format!("(*{recv})");
+            *recv_ty = inner;
+        }
         let arg_list: Vec<String> = arg_vars.iter().map(|(n, _)| n.clone()).collect();
         match func {
+            Callee::Direct(fid) if self.composed.contains_key(&fid.0) => {
+                let shape = self.composed[&fid.0].clone();
+                let tid = self.next_tmp();
+                let fid = fid.0;
+                let ctx = arg_vars[0].0.clone();
+                let inits: Vec<String> = if shape.props.is_empty() {
+                    vec!["0".to_string()]
+                } else {
+                    shape
+                        .props
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (pass, _))| {
+                            let av = &arg_vars[1 + i].0;
+                            match pass {
+                                PropPass::Pointer => format!("*({av})"),
+                                _ => av.clone(),
+                            }
+                        })
+                        .collect()
+                };
+                // The env takes ownership of moved (`take`) operands; the
+                // thunk retains handles per render. The child renders through
+                // its stored env, so `borrow` props point at runtime storage.
+                let _ = writeln!(
+                    self.out,
+                    "    {{ nx_cenv_{fid} _ce{tid} = {{ {} }};",
+                    inits.join(", ")
+                );
+                // The env pins every retained node before registration can
+                // release the previous env's pins (9B.6a Q2).
+                for (i, (pass, _)) in shape.props.iter().enumerate() {
+                    if matches!(pass, PropPass::NodeVec(_)) {
+                        let _ = writeln!(
+                            self.out,
+                            "      nx_ui_node_pin_many(_ce{tid}.f{i}.ptr, _ce{tid}.f{i}.len);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_component_register({ctx}, nx_cr_{fid}, nx_cd_{fid}, &_ce{tid}, sizeof _ce{tid});"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "      {dst} = nx_cr_{fid}({ctx}, nx_ui_component_env({ctx})); }}"
+                );
+            }
             Callee::Direct(fid) => {
                 let callee_name = self.program.functions[fid.0 as usize].mangled_name.clone();
                 let _ = writeln!(
@@ -2805,6 +3539,10 @@ impl<'a> CEmitter<'a> {
                     "    {dst} = nx_ui_handler_new_erased({adapter}, {env_drop}, {env}, {env_size});"
                 );
             }
+            RuntimeOp::UiHandlerClone => {
+                let handle = format!("*({})", args[0].0);
+                let _ = writeln!(self.out, "    {dst} = nx_ui_handler_retain({handle});");
+            }
             RuntimeOp::UiHandlerCall { event } => {
                 let handle = format!("*({})", args[0].0);
                 let event_value = &args[1].0;
@@ -2821,6 +3559,21 @@ impl<'a> CEmitter<'a> {
                         "    nx_ui_handler_call({handle}, (void *)&({event_value}), sizeof({event_c_ty}));"
                     );
                 }
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
+            RuntimeOp::UiSpawn => {
+                // The runtime copies the frame (`size` bytes) at spawn, so the
+                // heap block is freed here. Frame ownership moves to the task.
+                let c = &args[0].0;
+                let fut = &args[1].0;
+                let fut_c = self.c_ty(args[1].1);
+                let tid = self.next_tmp();
+                let _ = writeln!(self.out, "    {fut_c} _fs{tid} = {fut};");
+                let _ = writeln!(
+                    self.out,
+                    "    nx_ui_spawn({c}, _fs{tid}.poll, _fs{tid}.drop, _fs{tid}.frame, _fs{tid}.size);"
+                );
+                let _ = writeln!(self.out, "    nx_free(_fs{tid}.frame);");
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
             RuntimeOp::UiHook { kind } => {
@@ -3215,7 +3968,7 @@ impl<'a> CEmitter<'a> {
     }
 
     fn emit_place(&mut self, f: &MirFn, place: &Place) -> String {
-        let mut expr = format!("_l{}", place.local.0);
+        let mut expr = self.lref(f, place.local.0);
         let mut cur_ty = f.locals[place.local.0 as usize].ty;
         for proj in &place.projections {
             match proj {
@@ -3254,11 +4007,11 @@ impl<'a> CEmitter<'a> {
                 }
                 Projection::Index(idx_local) => match self.types().get(cur_ty).clone() {
                     MirTy::Array(elem, _) => {
-                        expr = format!("({expr}).data[_l{}]", idx_local.0);
+                        expr = format!("({expr}).data[{}]", self.lref(f, idx_local.0));
                         cur_ty = elem;
                     }
                     MirTy::Slice(elem) | MirTy::MutSlice(elem) | MirTy::Vec(elem) => {
-                        expr = format!("({expr}).ptr[_l{}]", idx_local.0);
+                        expr = format!("({expr}).ptr[{}]", self.lref(f, idx_local.0));
                         cur_ty = elem;
                     }
                     _ => {}

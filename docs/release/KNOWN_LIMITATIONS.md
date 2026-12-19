@@ -156,6 +156,119 @@ Current boundaries:
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
 
+## Instance task scopes and `ui::spawn` (Phase 09 9B.5)
+
+The C ABI now has instance-scoped spawn, executor turns, cancel-on-unmount,
+bounded root-exit drain, and retired state slots (see
+[Runtime API](../runtime/RUNTIME_API.md), "Instance task scopes"). The
+following limits apply:
+
+- **Generated code spawn: resolved in 9B.5b.** `ui::spawn` in a component body
+  now emits `nx_ui_spawn` (see the 9B.5b section below). The C-ABI tests in
+  `runtime/nexa-ui/tests/` remain as the lower-level contract.
+- **Async lowering covers only the 9B.5b subset (see below).** Async handlers
+  (`Handler::new_async`) and async blocks are still rejected with E0801.
+- **No first-class async-state syntax (OQ-UI-20 stays OPEN).** Async values
+  use an ordinary app enum in `State<T>`. Nothing in the language enforces
+  `Loading` / `Ready` / `Error` shape.
+- **No error boundaries.** Errors are values rendered by ordinary `match` or
+  `if` (§10). Panics still abort (panic = abort).
+- **Single-threaded executor only.** Tasks run on the UI thread. There is no
+  worker offload (`spawn_blocking`). Send classification (X-29 / E0603) is a
+  Core prerequisite and is not implemented. Futures are `!Send` by convention.
+- **Rust mirror has no spawn API.** `runtime/nexa-ui/src/lib.rs` does not yet
+  implement `ui::spawn`, task scopes, or the drain path. Parity is covered by
+  the C tests only.
+- **Bounded drain aborts the process.** A task that ignores cancellation for
+  more than `NX_UI_SHUTDOWN_DRAIN_TURNS` (50) turns panics at root exit. There
+  is no per-task timeout, and nothing can be recovered.
+- **No task de-duplication.** Each spawn creates a new task. The §7.4.5
+  generation-counter idiom is the recommended guard, and it is the app's job.
+- **Doctest gap in this environment.** The provisioned toolchain
+  (`arena-rust-toolchain` 1.97.0) omits `rustdoc` by design. The 28 doctest
+  targets therefore cannot execute here, and `cargo test --workspace` exits
+  nonzero. The non-doctest suite is unaffected.
+
+## Async fn lowering and `ui::spawn` emission (Phase 09 9B.5b)
+
+Implemented in 9B.5b (see `reports/PHASE_09_9B5B_REPORT.md` and ADR-0022). The
+subset the async state sample needs is lowered to C. The rest of async stays
+rejected with E0801.
+
+- **Supported.** `async fn` items with Copy or `take` (owned) parameters,
+  `.await` on an async fn, and `ui::spawn(future)` inside a component's `on
+  mount` or hook/handler bodies. Each spawn runs on the instance's task scope.
+- **`Handler::new_async` is not available (runtime/profile limitation, not a
+  9B.5b blocker).** The `move |e| async move { … }` handler form needs the
+  `nxr-async` runtime profile, which is not in the codegen profile set.
+  Diagnostic: E0801 "`Handler::new_async` requires `nxr-async`". Async handler
+  lifetime per OQ-UI-7 is therefore implemented only through `ui::spawn` in
+  hooks; the handler route stays open until `nxr-async` is provided.
+- **Async blocks are not lowered.** `async move { … }` as a value (outside an
+  `async fn` or a handler) is still E0801 (`nxr-async`).
+- **Borrow parameters of an async fn must be Copy or `take`.** A non-Copy or
+  mutable `borrow` parameter of an async fn is rejected in codegen with E0920
+  (unlowerable construct). Caller-owned storage cannot outlive the frame.
+- **`Future<T>` cannot be named in source (sema E0101).** An async fn is called
+  and awaited, but cannot be stored in a typed parameter or field.
+- **Cancellation drops the frame only through the scope's drain.** A cancelled
+  task is polled once with `cancelled = true`, which returns READY at once, and
+  its drop glue frees the frame and the initialized locals. Verified under
+  ASan+LSan: a task cancelled before its first poll (root exit before the first
+  tick, 9B.6b test `async_root_exit_before_first_poll_cancels_task_and_drops_slots`)
+  and a task cancelled while suspended at an await (C-level test
+  `suspended_frame_cancel_drops_awaited_child_once_under_asan_lsan`). The second
+  case uses a hand-built pending child, because no Nexa-source await can pend.
+  An end-to-end suspended cancel is not available until a Nexa-level pending
+  future exists (see 9B.6b).
+- **Node-holding `take` pin walk (documented limitation, not changed in 9B.5b).**
+  A `take` type that holds node handles beyond a direct `Vec<ui::Node>` is not
+  pinned. The 9B.6a-pin section above describes the open shapes. Async tasks
+  do not change this.
+- **The `ui::spawn` ctx capture depends on the HIR exception.** `ui::spawn` in
+  a component body lowers to `ui::__spawn(__ctx, f)` (ADR-0022). Only
+  `ui::spawn` is rewritten. Any other frozen-stage change needs its own record.
+
+## Async state end-to-end and the `State<T>` read fix (Phase 09 9B.6b)
+
+Verified in 9B.6b (see `reports/PHASE_09_9B6B_REPORT.md`): the Nexa-source
+async state sample under ASan+LSan covers loading→ready, loading→error with
+the Retry path, state consistency across a sequence of completions, unmount
+and remount, and root exit before the first poll. Each sample has a Compact
+and Pro twin with identical traces (STATE_MODEL §12, §17).
+
+- **No Nexa-level pending future (gap, documented; not added in 9B.6b).**
+  Every Nexa-source `await` completes on its first poll, because the language
+  has no builtin that returns PENDING. A suspended frame, and so the cancel of
+  an in-flight `await`, exists only in C. The C-level test
+  `suspended_frame_cancel_drops_awaited_child_once_under_asan_lsan` checks the
+  three facts directly: a cancelled poll returns READY without polling the
+  child, and the child drops once. An end-to-end suspended cancel waits on a
+  Nexa-level pending future. Adding one needs a builtin, and sema is frozen,
+  so it is a separate decision (not made here).
+- **`Future<T>` is not nameable in source (sema E0101).** Unchanged from 9B.5b.
+- **Task-turn order decides what "before the first poll" means.** Each input
+  tick runs event dispatch, then one task turn, then schedule execute, and the
+  instance is removed at schedule execute. A `ui::spawn` in `on mount` is
+  therefore polled on the first tick after mount, before any event-driven
+  removal can commit. The body runs, and its write lands in a slot that is
+  then retired. A task is cancelled before its first poll only when
+  `nx_ui_run` exits before any tick, which the root-exit e2e test covers.
+- **`Handler::new_async` stays gated behind `nxr-async` (unchanged).** The
+  `move |e| async move { … }` handler form still raises E0801. Its soundness
+  for `!Send` captures depends on Core Send classification (STATE_MODEL §18,
+  X-29), which is BLOCKED. OQ-UI-7 is served only by `ui::spawn` in hooks and
+  handlers. OQ-UI-20 and OQ-UI-21 stay OPEN.
+- **Node-holding `take` pin walk (unchanged; documented limitation).** The
+  9B.6a-pin section above describes it. Async tasks do not change it.
+- **`State<T>` read through a borrow argument (fixed in 9B.6b, MIR-only).** A
+  `State::get`, `get_clone`, or `replace` result passed to a `borrow` parameter
+  used to read at the pointer size, and the runtime panicked with "ui state read
+  with mismatched size". The defect predates 9B.6b: it reproduces at base
+  `742196b` with a synchronous `show(round.get())`. The fix changes the MIR
+  operand type to the payload `T`. It is a semantic change in MIR, covered by
+  the regression test `state_get_as_borrow_argument_reads_payload_value`.
+
 ## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
 
 **Status: temporary and partially scoped; this is not a Core enum fix.**
@@ -225,3 +338,67 @@ See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for the original declaration
 guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
 and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
 supported non-enum replace/with boundary.
+
+## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec, 9B.6a-pin)
+
+Fixed in 9B.6a-fix (see `reports/PHASE_09_9B6A_FIX_REPORT.md`): a composed
+child whose properties are scalars (by value or `borrow`), `borrow str` literals,
+or `take Handler<E>` is registered with the scheduler at each parent call. Its own
+state writes re-render only that child, a clean sibling and a clean parent are
+not rendered, and the child keeps its state across parent renders. A `borrow`
+scalar or `Copy` value is read through runtime-owned storage that the parent
+refreshes on each render, so no pointer into the parent's render frame is used
+for these shapes.
+
+Resolved in 9B.6a-spec (see `reports/PHASE_09_9B6A_SPEC_REPORT.md` and
+ADR-0021; normative text in UI_LANGUAGE §4.2, §4.3, §8.5, §9.6, V-13 and
+STATE_MODEL §5.4):
+
+- **Q1 — `borrow` across element sites.** A non-Copy `borrow` argument, a
+  forwarded `borrow` property, and a `str` view that is not a string literal are
+  rejected with **E0412** at the element call. The check runs in the
+  generated-C backend. The sema element-site check is the target and is a
+  follow-up, because sema is frozen for this step. A `Copy` value and a literal
+  `str` are stored by value and re-render alone. Consequence: forwarding a
+  non-Copy `borrow` to a child is rejected, and the outer component must take the
+  value.
+- **Q3 — empty pager.** The V-13 guard is corrected in both forms to
+  `page_count > 0 && page >= page_count`. At count 0 the Pager renders `No pages`
+  and performs no write. A test keeps the previous wording to pin the §8.5
+  diagnostic.
+
+Resolved in 9B.6a-pin (see `reports/PHASE_09_9B6A_PIN_REPORT.md`):
+
+- **Q2 — non-Copy `take` properties and `children` on a child-only render.** A
+  composed child that takes a `Vec<ui::Node>` (or `children`) keeps its node
+  handles in its env. Each handle is pinned at registration, and the pins are
+  released when the env is dropped. The detached-node sweep skips pinned nodes,
+  and parent re-delivery releases the old pins after the parent's commit. A child
+  -only render keeps its children. Other owned `take` values (for example `String`)
+  are cloned per render and dropped by the env.
+
+Still open:
+
+- **Node-holding `take` shapes keep the direct call.** A `take` type that holds
+  a node handle other than a direct `Vec<ui::Node>`, such as a struct with a
+  `Vec<ui::Node>` field or an `Option<ui::Node>`, is not registered. Its child
+  has no env. A write in that child re-renders through the parent, the
+  pre-9B.6a-fix behaviour, so §5.1 is not met for that shape. No runaway, leak,
+  or use-after-free was observed in the probe. Extending the pin to these types
+  needs a generated walk of their node fields. That is not in 9B.6a-pin.
+- **Moving a `String` into a builtin `str` prop leaks (pre-existing).** The
+  moved `String` is not freed at the root level either. The test
+  `composed_take_string_child_only_and_redelivery_keep_value` reads the value
+  without moving it. The owner is a later phase (9C/9D), not 9B.6a.
+- **Literal recognition is a MIR-level analysis.** A `str` is a literal only when
+  every definition is a string constant, through `Use` copies. A parameter, a call
+  result, or a local with several definitions is not. The check does not use
+  sema's knowledge of static lifetimes.
+- **Hook follow-up renders are applied at the next input tick.** `nx_ui_run`
+  performs one schedule tick per pump-served input; a write from an `on update`
+  hook is drained at the next input or when the pump ends. The pump API has no
+  input-free tick (OQ-UI-21 stays OPEN), so the follow-up render of a hook write
+  is delayed until the next input.
+- **Generated code does not abort-recover child props.** Component renders abort
+  on panic (ADR-0005); the runtime's failed-render path is exercised only by
+  harness closures.

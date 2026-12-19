@@ -579,7 +579,9 @@ render_fn, env_drop, env, env_size, pump, host)`:
 6. shuts down via `nx_ui_tree_shutdown`: unmount hooks parent-before-children
    (§8.1), then `nx_ui_hook_clear` ×3, state-slot drops in reverse
    declaration order, dependency-edge removal, render-closure unregister,
-   and node-record frees (releasing owned erased handler refs).
+   and node-record frees (releasing owned erased handler refs). Since 9B.5 the
+   sequence first cancels every task scope and drains tasks (see the 9B.5
+   section above); tasks run their drop glue on completion.
 
 `nx_ui_tree_shutdown()` is also callable directly (preview/test teardown).
 
@@ -643,6 +645,184 @@ functions are driven by the 9B.4 lifecycle loop: `nx_ui_run` fires `on
 mount` after the initial commit and `on update` after each re-render (via
 `nx_ui_schedule_execute`), and `nx_ui_tree_shutdown` invokes `on unmount`
 parent-first before `nx_ui_hook_clear` ×3.
+
+### Instance task scopes and `ui::spawn` (STATE_MODEL §§8, 13.1 / 9B.5)
+
+Spawned work is a C-ABI future owned by a component instance. The C contract
+below is the target of generated code: since 9B.5b, `ui::spawn(f)` in a
+component body is lowered to `ui::__spawn(__ctx, f)` and emitted as
+`nx_ui_spawn` (see "Async fn lowering" below and ADR-0022). The Rust `nexa-ui`
+mirror has no spawn API yet.
+
+```c
+#define NX_UI_TASK_PENDING 0
+#define NX_UI_TASK_READY 1
+#define NX_UI_SHUTDOWN_DRAIN_TURNS 50
+typedef int (*nx_ui_task_poll_fn)(void *env, bool cancelled);
+void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
+                 const void *env, size_t env_size);
+size_t nx_ui_task_poll_turn(void);
+size_t nx_ui_task_live_count(void);
+size_t nx_ui_task_draining_count(void);
+```
+
+- **Executor ABI.** `poll(env, cancelled)` returns `NX_UI_TASK_PENDING` at an
+  await point or `NX_UI_TASK_READY` on completion. `cancelled` reports whether
+  the owning scope has been cancelled. `env` (`env_size` bytes) is copied into
+  runtime-owned storage at spawn. `drop` (may be NULL) runs exactly once with
+  that copy. A zero-size env has no storage, so `poll` and `drop` receive NULL
+  and the drop glue is never invoked with NULL.
+- **Scope.** Each instance owns one task scope, created lazily by its first
+  spawn from a live hook or handler body (`ctx` is the spawning component).
+  Spawns from the instance's own on-unmount hook, or into a cancelled scope,
+  are no-ops: the future is dropped unpolled (§7.4.2). Tasks are not serialized
+  or de-duplicated (the §7.4.5 generation-counter idiom is recommended).
+- **Frame execution.** `nx_ui_run` calls `nx_ui_task_poll_turn` once per frame
+  tick, between event dispatch and schedule execution. Each live task is polled
+  once per turn, in spawn order. A task that completes is removed and its
+  `drop` runs.
+- **Unmount (§8).** When an instance is unmounted, its scope is cancelled
+  before the on-unmount hook runs. If the scope still has live tasks, the
+  instance's state slots are retired into the draining scope (`retired_scope`
+  tag): they stay readable and writable, but writes mark nothing dirty. A
+  re-mounted identity gets fresh slots and a new scope. Slot storage is dropped
+  in reverse declaration order only when the scope has drained; with no live
+  tasks, the slots are released immediately as before (9B.3c-2).
+- **Root exit (§8.1).** `nx_ui_tree_shutdown` (and therefore `nx_ui_run`'s
+  return) cancels every scope, runs the unmount sequence, then drains with at
+  most `NX_UI_SHUTDOWN_DRAIN_TURNS` (50) turns. A task still pending after that
+  is a contract violation: the runtime panics, naming the pending instance
+  (ADR-0005). It does not leak silently.
+- **Async state.** An async value is an ordinary `State<T>` enum slot
+  (`Loading` / `Ready(T)` / `Failed(E)`, §9). A task completes by writing the
+  slot (`nx_ui_state_write` or `nx_ui_state_write_drop` for owned payloads),
+  which schedules the owner's re-render through the normal dirty path. Errors
+  are values rendered through `match` / `if` (§10); there is no error
+  boundary and no first-class async syntax (OQ-UI-20 stays OPEN).
+- **Threading.** The executor is single-threaded on the UI thread. Futures need
+  not be `Send` here; worker offload and the X-29 / E0603 Send classification
+  are out of scope for 9B.5.
+
+The C tests (`tests/test_nxr_ui_spawn.c`, `tests/spawn_abi_smoke.rs`) use
+manual futures with worker and await gates to cover spawn-on-mount completion
+(Ready and Error), cancel-on-unmount with drain across frames, re-mount during
+drain, spawn-from-unmount no-op, root-exit drain, owned error-value drop, the
+zero-size env path, and the bounded-drain diagnostic.
+
+**9B.4 host runner update.** Step 6 of the host-runner sequence now cancels
+every instance scope, then drains tasks before the state-slot drops described
+above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
+
+### Async fn lowering and `ui::__spawn` emission (STATE_MODEL §§8, 13.1 / 9B.5b)
+
+9B.5b lowers the async subset that the Nexa-source async state sample needs.
+ADR-0022 records the decision and the narrow HIR exception. The C shape of each
+`async fn F` is:
+
+- **Environment (frame).** `struct nx_afr_K { uint32_t state; …; }` holds
+  `state`, every MIR local (`_lN`), each copied value parameter (`_vN`), and one
+  `nx_fut_X await_J` per await point. `state` is `0` before the first poll, `J+1`
+  when suspended at await `J`, `returned` after the output is written, and
+  `taken` once a caller has consumed a returned frame.
+- **Constructor.** `nx_fut_N F(args)` allocates the frame (`nx_alloc`), zeroes
+  it, and moves the arguments in. A Copy parameter is copied into `_vN`, and
+  `_lN` points at `&fr->_vN`. An owned (`take`) parameter is moved into `_lN`
+  and its drop flag is set. It returns `{ poll, drop, frame, out, size }`.
+- **Poll.** `static int F__poll(void *env, bool cancelled)`. A cancelled poll
+  returns `NX_UI_TASK_READY` at once and changes no state. Otherwise it
+  re-points every copied-parameter `_lN` to `&fr->_vN` (the frame may have been
+  copied by spawn), switches on `state`, and runs the body. At an `.await` the
+  child future is stored in `fr->await_J` and `state` is set to `J+1`. The child
+  is polled; PENDING returns PENDING. READY reads the child output, marks the
+  child frame `taken`, and drops the child. Returning sets `state` to `returned`
+  and returns READY.
+- **Drop.** `static void F__drop(void *env)`. If `returned`, it drops the output
+  and returns. If `taken`, it returns. If suspended, it drops `await_J`. Then, in
+  reverse order, it drops each owned local whose per-local drop flag
+  (`if (fr->_lFLAG) nx_drop_T(&fr->_lN)`) is set. The drop glue
+  `nx_drop_N(nx_fut_N *p)` calls `p->drop(p->frame)` and frees `p->frame` once.
+- **Spawn.** `ui::__spawn(__ctx, f)` emits
+  `nx_ui_spawn(ctx, f.poll, f.drop, f.frame, f.size); nx_free(f.frame);`. The
+  runtime copies the `size` bytes into its task record (§ above), so the original
+  heap frame is freed without a drop. Ownership of owned locals moves to the
+  task.
+- **Cancel path.** A cancelled task is polled once with `cancelled = true`. That
+  poll returns READY, and the runtime then runs the drop glue once. Locals that
+  were not yet initialized are not dropped, because their flags are clear.
+
+Restrictions (E0920, unlowerable): a non-Copy or mutable `borrow` parameter of
+an async fn is rejected, because caller-owned storage cannot outlive the frame.
+Async handlers (`Handler::new_async`) and async blocks remain E0801
+(`nxr-async`). Verified under ASan+LSan by `compiler/nexa-codegen-c/tests/async_e2e.rs`.
+
+Task-turn order (9B.6b, verified). `nx_ui_run` runs, per input tick, event
+dispatch, then one `nx_ui_task_poll_turn`, then `nx_ui_schedule_execute`. A task
+spawned in `on mount` is polled on the first tick after mount. An instance is
+removed in `nx_ui_schedule_execute` (Phase 2), so a hide that is the next event
+runs the task's first poll before the removal commits. A task that is still
+unpolled when the pump ends is cancelled by the shutdown drain
+(`nxui_drain_at_shutdown`, called after the frame loop) with `cancelled = true`.
+Its body does not run, and its frame drop glue frees the locals.
+
+### Reactive sync verification and Handler clone (9B.6a)
+
+- `Handler::clone()` lowers to `RuntimeOp::UiHandlerClone` (MIR) and emits
+  `nx_ui_handler_retain(*(h))`. It adds one reference and returns the same handle
+  (ADR-0020). It is the only builtin `clone` lowered for `Handler` receivers.
+- Composed children (9B.6a-fix): generated code registers a child at each
+  parent call with `nx_ui_component_register` and renders it through its stored
+  env (`nx_ui_component_env`). The env holds scalar props by value, `borrow`
+  scalars as stored values read through a pointer into the env, and
+  `take Handler` fields as owned references. Each child render retains a handle
+  field; the env drop releases it. Re-registration replaces the env. Children of
+  other shapes keep the direct call (see `KNOWN_LIMITATIONS.md`).
+- Composed props (9B.6a-spec, ADR-0021): a `borrow str` prop is a literal view
+  stored by value (`nx_str`, static bytes) in the env. Non-literal `str` views,
+  non-Copy `borrow` values, and forwarded `borrow` props are rejected at the
+  element call with E0412 by the generated-C backend, so no pointer into a
+  caller frame reaches the env. A `Copy` aggregate `borrow` is stored by value
+  like a scalar.
+- Node pins (9B.6a-pin, UI_LANGUAGE §4.3, STATE_MODEL §5.4). A composed child
+  whose `take` property is a `Vec<ui::Node>` (or `children`) keeps its node
+  handles in its env. Generated code pins each handle with
+  `nx_ui_node_pin_many` before `nx_ui_component_register` replaces the previous
+  env. The env drop unpins them with `nx_ui_node_unpin`. Public functions added:
+  `nx_ui_node_pin`, `nx_ui_node_unpin`, `nx_ui_node_pin_many`,
+  `nx_ui_node_unpin_many`, `nx_ui_node_pin_count` (diagnostic), and
+  `nx_ui_node_deferred_unpin_count` (diagnostic). A pinned node is not swept
+  when detached. An unpin that reaches zero frees the node unless it is in the
+  committed tree or has a pinned ancestor. An unpin issued during a render is
+  deferred until the schedule has committed the parent and replaced its subtree.
+  Shutdown drains the deferred queue, and each component's env drop releases its
+  pins before the node records are freed. A `take` type that holds a node handle
+  in another form keeps the direct call (KNOWN_LIMITATIONS).
+- Inside `nx_ui_schedule_execute`, each composed child committed during a
+  render is bound to its own topmost node, not to the scheduled parent's root
+  (internal behavior; no public function).
+- Render counts (STATE_MODEL §11.6) are measured by the test harness, not by a
+  public API. Each count is one invocation of a root component's render closure
+  for one `nx_ui_run` tick, observed by a print in that closure. Composed child
+  render counts are not measurable yet. See the child-registration limitation in
+  `docs/release/KNOWN_LIMITATIONS.md`.
+- Tests: `compiler/nexa-codegen-c/tests/sync_reactive_e2e.rs` (V-01, V-12, V-13
+  roots through `nx_ui_run`, same-frame coalescing, the guarded Pager deviation).
+
+### Async state end-to-end and State read typing (9B.6b)
+
+- No ABI change. The C runtime and the generated-C surface are unchanged from
+  9B.5b. Async state samples run through `nx_ui_spawn`, `nx_ui_run`, and the
+  scripted pump under ASan+LSan.
+- `State<T>` read operands (MIR, semantic change). `State::get`, `get_clone`,
+  and `replace` now type the read operand as the payload `T` (helper
+  `state_value_ty` strips one reference from sema's `borrow T`). Before, a read
+  passed to a `borrow` parameter was emitted at pointer size
+  (`sizeof(const int32_t *)`) and panicked at runtime with "ui state read with
+  mismatched size". The fix is in MIR lowering only. Parser, sema, and HIR are
+  unchanged.
+- Tests: `compiler/nexa-codegen-c/tests/async_e2e.rs` (loading→ready, loading→error
+  with Retry, sequence consistency, hide after first poll, root exit before the
+  first poll, remount, the `State::get` regression, and Compact/Pro trace
+  equivalence for ready and error).
 
 ## Rust runtime core
 

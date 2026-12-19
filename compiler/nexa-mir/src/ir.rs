@@ -312,7 +312,9 @@ impl MirTypeArena {
                 | MirTy::Vec(_)
                 | MirTy::Box(_)
                 | MirTy::Shared(_)
-                | MirTy::LockGuard(_),
+                | MirTy::LockGuard(_)
+                // A future owns its heap frame and must be dropped or spawned.
+                | MirTy::Future(_),
             ) => true,
             Some(MirTy::Mutex(inner)) => self.needs_drop_inner(*inner, seen),
             Some(MirTy::Array(inner, len)) => *len > 0 && self.needs_drop_inner(*inner, seen),
@@ -520,18 +522,27 @@ pub enum Linkage {
 
 /// State-machine analysis summary for an `async fn` (ADR-0011).
 ///
-/// The Phase 05 backend compiles Core-2027 synchronous code; emitting native
-/// code for functions containing `Suspend` requires `nxr-async` (Phase 08) and
-/// is explicitly rejected with `E0801`.
+/// Generated C lowers an `async fn` to a heap frame plus a poll/drop pair
+/// (9B.5b; `docs/runtime/RUNTIME_API.md` "Async function lowering"). The frame
+/// holds every MIR local, so the summary below describes the shape the C
+/// backend uses. Profiles without UI and async support (`core`) still reject
+/// `Suspend` with `E0801`.
 #[derive(Clone, Debug)]
 pub struct AsyncFrameInfo {
-    /// Total state count (`0` = unstarted, `1..=suspend_count` = suspended,
-    /// `suspend_count + 1` = completed).
+    /// Total state count: `0` = unstarted, `1..=suspend_count` = suspended at
+    /// that `Suspend`, `suspend_count + 1` = returned (output valid),
+    /// `suspend_count + 2` = output taken by an awaiting caller.
     pub state_count: u32,
     /// Locals live across at least one `.await` suspension point.
     pub captured_locals: Vec<LocalId>,
     /// Output type of the future (`T` in `Future<T>`).
     pub output_ty: MirTyId,
+    /// The `Future<T>` type this function's call returns.
+    pub future_ty: MirTyId,
+    /// `(local, flag)` pairs for locals with a runtime drop flag. The flag is
+    /// `true` while the local is initialized; cancellation drops exactly the
+    /// flagged locals that are initialized at the suspension point.
+    pub drop_flags: Vec<(LocalId, LocalId)>,
 }
 
 /// Complete monomorphized MIR program ready for verification and codegen.
@@ -898,9 +909,15 @@ pub enum RuntimeOp {
     /// `handler.call(event)` invokes the erased adapter synchronously;
     /// args = `[&handler, event]`, with `event` identifying its concrete ABI type.
     UiHandlerCall { event: MirTyId },
+    /// `handler.clone()` adds one reference and yields the same handle (ADR-0020,
+    /// `nx_ui_handler_retain`); args = `[&handler]`, dest = `Handler<E>`.
+    UiHandlerClone,
     /// `ui::__hook_mount/update/unmount(ctx, closure)` → `nx_ui_hook_set_erased`;
     /// args = `[ctx, closure]`, `kind` is `NX_UI_HOOK_*`.
     UiHook { kind: u8 },
+    /// `ui::__spawn(ctx, future)` → `nx_ui_spawn` (9B.5b); args = `[ctx,
+    /// future]`, where `future` is a `Future<()>` consumed by the spawn.
+    UiSpawn,
 }
 
 /// Target of a [`TerminatorKind::Call`].

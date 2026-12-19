@@ -1050,6 +1050,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
         }
         let async_frame = if self.is_async {
+            let output_ty = self.locals[0].ty;
+            let future_ty = self.mono.program.types.intern(MirTy::Future(output_ty));
+            let mut drop_flags: Vec<(LocalId, LocalId)> =
+                self.drop_flags.iter().map(|(l, f)| (*l, *f)).collect();
+            drop_flags.sort_by_key(|(l, _)| l.0);
             Some(AsyncFrameInfo {
                 state_count: self.suspend_counter + 2,
                 captured_locals: self
@@ -1058,7 +1063,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     .filter(|l| l.id.0 > 0 && !l.ownership.is_temp)
                     .map(|l| l.id)
                     .collect(),
-                output_ty: self.locals[0].ty,
+                output_ty,
+                future_ty,
+                drop_flags,
             })
         } else {
             None
@@ -3995,6 +4002,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     ret_ty,
                 )
             }
+            // `ui::__spawn(__ctx, future)` (9B.5b): `ui::spawn(f)` inside a
+            // component body, rewritten by HIR lowering (UI_LANGUAGE §7.4).
+            "ui::__spawn" => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiSpawn, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
             // Builtin element call head `K(__cσ, props…)` (§4.7/§9.3.2).
             p if p.starts_with("ui::") && is_builtin_element(&p["ui::".len()..]) => {
                 let ops = self.lower_ui_args(args);
@@ -4289,6 +4305,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 );
                 (out, ret_ty)
             }
+            // `Handler::clone()` (builtin `.clone()`, owner `""`) → one retained
+            // reference to the same erased handle (ADR-0020). Other receivers keep
+            // the existing unsupported-profile path below.
+            ("", "clone") if self.is_handler_ty(receiver.ty, receiver.span) => {
+                let mono_recv = self.mono_ty(receiver.ty, receiver.span);
+                let handler_ty = self.unwrap_ref_ty(mono_recv);
+                let handler_ref_ty = self.mono.intern_ref(handler_ty, false);
+                let handler = self.lower_arg_for_param(receiver, handler_ref_ty);
+                let out = self.emit_rt_call(RuntimeOp::UiHandlerClone, vec![handler], ret_ty, span);
+                (out, ret_ty)
+            }
             // `Context::child(slot, key)` / `Context::keyed(key)` → frames (§9.3.3).
             ("Context", "child") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
@@ -4307,11 +4334,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 )
             }
             // `State::get()` → read; `State::set(v)` → write (§9.3.5).
+            // The read produces the payload `T`. When the call is itself a
+            // `borrow` argument, sema records the expression as `borrow T`;
+            // the read still yields `T`, and the argument is materialized and
+            // referenced at the call (9B.6b: this fixes `f(s.get())`).
             ("State", "get") => {
+                let value_ty = self.state_value_ty(ret_ty);
                 let ops = vec![self.lower_ui_operand(receiver)];
                 (
-                    self.emit_rt_call(RuntimeOp::UiStateGet, ops, ret_ty, span),
-                    ret_ty,
+                    self.emit_rt_call(RuntimeOp::UiStateGet, ops, value_ty, span),
+                    value_ty,
                 )
             }
             // `State::get_clone()` returns the payload type `T`, so the
@@ -4319,17 +4351,18 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             // destination type. Keep both in the op so codegen can check the
             // invariant instead of inferring it from an unrelated argument.
             ("State", "get_clone") => {
+                let value_ty = self.state_value_ty(ret_ty);
                 let ops = vec![self.lower_ui_operand(receiver)];
                 let out = self.emit_rt_call(
                     RuntimeOp::UiStateGetClone {
-                        slot: ret_ty,
-                        dest_type: ret_ty,
+                        slot: value_ty,
+                        dest_type: value_ty,
                     },
                     ops,
-                    ret_ty,
+                    value_ty,
                     span,
                 );
-                (out, ret_ty)
+                (out, value_ty)
             }
             ("State", "set") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
@@ -4341,10 +4374,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             // `T`; the argument is the new owned `T`). Copy-only in 9B.1a
             // (docs/ui/STATE_MODEL.md §3.1–3.2).
             ("State", "replace") => {
+                let value_ty = self.state_value_ty(ret_ty);
                 let mut ops = vec![self.lower_ui_operand(receiver)];
                 ops.extend(self.lower_ui_args(args));
-                let out = self.emit_rt_call(RuntimeOp::UiStateReplace, ops, ret_ty, span);
-                (out, ret_ty)
+                let out = self.emit_rt_call(RuntimeOp::UiStateReplace, ops, value_ty, span);
+                (out, value_ty)
             }
             // `State::with(f)` → a synchronous typed closure adapter.  The
             // closure value is materialized by `lower_ui_operand`, just like
@@ -4914,6 +4948,29 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 );
                 (out, ret_ty)
             }
+        }
+    }
+
+    /// True when `expr_ty` (through references) is the opaque `ui::Handler<E>`
+    /// ADT. Mirrors the codegen predicate `is_ui_handler_adt`.
+    fn is_handler_ty(&mut self, expr_ty: HirTyId, span: Span) -> bool {
+        let mono = self.mono_ty(expr_ty, span);
+        let base = self.unwrap_ref_ty(mono);
+        match self.mono.program.types.get(base) {
+            MirTy::Adt(aid) => {
+                let adt = self.mono.program.types.adt(*aid);
+                adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Handler")
+            }
+            _ => false,
+        }
+    }
+
+    /// The payload `T` of a `State<T>` read. A `State` read as a `borrow`
+    /// argument carries sema's `borrow T` type; the value itself is `T`.
+    fn state_value_ty(&self, ty: MirTyId) -> MirTyId {
+        match self.mono.program.types.get(ty) {
+            MirTy::Ref(inner) => *inner,
+            _ => ty,
         }
     }
 

@@ -56,6 +56,11 @@ struct LowerCtx<'a> {
     module_paths: BTreeMap<ModuleId, Vec<String>>,
     /// High-range ids reserved for closures synthesized by UI lowering.
     next_synthetic_closure: u32,
+    /// The hidden `__ctx` local of the component whose body is being lowered.
+    /// A resolved `ui::spawn(f)` inside that body lowers to
+    /// `ui::__spawn(__ctx, f)` (UI_LANGUAGE §7.4; 9B.5b approved exception).
+    /// `None` outside component bodies. Set and cleared around each component.
+    ui_component_ctx: Option<HirLocalId>,
     /// Generic parameter remap? Preserved as `ParamId.0` for monomorphization.
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -90,6 +95,7 @@ impl<'a> LowerCtx<'a> {
             local_const_exprs: BTreeMap::new(),
             module_paths,
             next_synthetic_closure: 0x8000_0000,
+            ui_component_ctx: None,
             _marker: std::marker::PhantomData,
         }
     }
@@ -340,7 +346,9 @@ impl<'a> LowerCtx<'a> {
                 if component.builtin {
                     None
                 } else {
-                    self.lower_component(&entry, component.clone())
+                    let lowered_component = self.lower_component(&entry, component.clone());
+                    self.ui_component_ctx = None;
+                    lowered_component
                 }
             } else if entry.body.is_some() {
                 self.lower_function(&entry)
@@ -437,6 +445,7 @@ impl<'a> LowerCtx<'a> {
             Some(ParamMode::Take),
             entry.span,
         );
+        self.ui_component_ctx = Some(context_local);
         let mut params = vec![HirParam {
             local: context_local,
             name: "__ctx".into(),
@@ -3554,8 +3563,19 @@ impl<'a> LowerCtx<'a> {
         match target {
             Some(CallTarget::Function { symbol, substs }) => {
                 let s = lower_substs(self, &substs);
-                let a = lowered_args(self);
+                let mut a: Vec<HirExpr> = lowered_args(self);
                 let kind = if let Some(path) = self.hir.builtin_fns.get(&symbol).cloned() {
+                    // `ui::spawn(f)` in a component body passes the hidden
+                    // context as the first argument (`ui::__spawn(__ctx, f)`).
+                    // Referencing `__ctx` here makes the enclosing hook or
+                    // handler closure capture it through `collect_captures`.
+                    let path = match (path.as_str(), self.ui_component_ctx) {
+                        ("ui::spawn", Some(ctx)) => {
+                            a.insert(0, self.local_expr(ctx, span));
+                            "ui::__spawn".to_string()
+                        }
+                        _ => path,
+                    };
                     HirCallKind::BuiltinFn { path, substs: s }
                 } else {
                     HirCallKind::Function { symbol, substs: s }

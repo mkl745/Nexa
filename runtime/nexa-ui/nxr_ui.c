@@ -27,6 +27,7 @@ typedef struct {
     bool is_render_owner; /* true iff built inside render_begin/commit */
     uint64_t parent;      /* parent node handle (0 if root or detached) */
     bool alive;           /* false once detached and freed */
+    uint32_t pins;        /* composed-env pins (9B.6a Q2); see nx_ui_node_pin */
     nx_ui_prop *props;
     size_t nprops;
     uint64_t *children;
@@ -66,6 +67,9 @@ typedef struct {
     bool updating;
     bool dropping;
     bool destroyed;
+    /* 9B.5: 0 for a live instance's slot; nonzero for a slot retired to the
+     * draining task scope with that id (kept alive, writes not dirty). */
+    uint64_t retired_scope;
 } nx_ui_state_rec;
 
 typedef struct {
@@ -393,6 +397,7 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
     }
     rec->parent = 0;
     rec->alive = true;
+    rec->pins = 0;
     rec->nprops = nprops;
     rec->props = NULL;
     rec->children = NULL;
@@ -438,7 +443,8 @@ static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
                                          size_t size, nx_ui_drop_fn drop_fn) {
     for (size_t i = 0; i < nxui_states.len; i++) {
         nx_ui_state_rec *rec = &nxui_states.items[i];
-        if (!rec->destroyed && rec->ctx == ctx && rec->ordinal == ordinal) {
+        if (!rec->destroyed && rec->retired_scope == 0 && rec->ctx == ctx &&
+            rec->ordinal == ordinal) {
             if (rec->size != size) {
                 nx_panic_cstr("ui state slot re-created with a different size",
                               "<nxr-ui>", 0);
@@ -470,6 +476,7 @@ static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
     rec->updating = false;
     rec->dropping = false;
     rec->destroyed = false;
+    rec->retired_scope = 0;
     return (uint64_t)nxui_states.len;
 }
 
@@ -594,7 +601,9 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
         memcpy(rec->bytes, value, size);
     }
     rec->initialized = true;
-    nxui_dirty_mark(rec->ctx);
+    if (rec->retired_scope == 0) {
+        nxui_dirty_mark(rec->ctx);
+    }
 }
 
 void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
@@ -624,7 +633,9 @@ void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
         memcpy(rec->bytes, value, size);
     }
     rec->initialized = true;
-    nxui_dirty_mark(rec->ctx);
+    if (rec->retired_scope == 0) {
+        nxui_dirty_mark(rec->ctx);
+    }
 }
 
 int64_t nx_ui_state_with(uint64_t state, size_t size,
@@ -982,6 +993,11 @@ void nx_ui_component_register(nx_ui_component_id ctx,
     nxui_render_closure_release(old);
 }
 
+void *nx_ui_component_env(nx_ui_component_id ctx) {
+    nx_ui_comp_rec *rec = nxui_comp_find_live(ctx);
+    return rec != NULL ? rec->closure->env : NULL;
+}
+
 void nx_ui_component_unregister(nx_ui_component_id ctx) {
     nx_ui_comp_rec *rec = nxui_comp_find(ctx);
     if (rec == NULL || rec->closure == NULL) {
@@ -1092,6 +1108,21 @@ static bool nxui_is_proper_ancestor(nx_ui_component_id ancestor,
     return false;
 }
 
+/* A node is built by its owner's render, but a parent may pass it down as a
+ * `take children` value (9B.6a Q2). Walking the child's subtree then meets a
+ * node owned by the parent. That owner is a member of the walked subtree only
+ * if it is the walk's entry, is unbound, or is bound to this very node. A
+ * foreign owner is neither bound to the node nor listed as a member, so its
+ * root binding and its mount state are left alone. */
+static bool nxui_walk_owner_is_member(nx_ui_component_id owner, uint64_t node,
+                                      nx_ui_component_id entry) {
+    if (owner == entry) {
+        return true;
+    }
+    uint64_t bound = nxui_comp_node_get(owner);
+    return bound == 0 || bound == node || !nxui_node_alive(bound);
+}
+
 /* Walk a subtree pre-order, optionally refreshing parent links, collecting
  * all unique node handles, and collecting/binding component roots (without
  * letting a passed-down child element built by an ancestor overwrite that
@@ -1131,7 +1162,8 @@ static void nxui_walk_subtree(uint64_t node, uint64_t expected_parent,
     uint64_t own = rec->owner_ctx;
     bool own_is_comp =
         own != 0 && (rec->is_render_owner || nxui_is_component_ctx(own));
-    if (own_is_comp && !nxui_id_set_contains(active_stack, own)) {
+    if (own_is_comp && !nxui_id_set_contains(active_stack, own) &&
+        nxui_walk_owner_is_member(own, node, root_ctx_override)) {
         nxui_id_set_add(active_stack, own);
         pushed_owner = true;
         if (out_comps != NULL) {
@@ -1272,11 +1304,14 @@ static int nxui_state_drop_cmp(const void *a, const void *b) {
     return 0;
 }
 
-static void nxui_state_destroy_for_ctx(nx_ui_component_id ctx) {
+/* Destroys the slots of `ctx` whose retirement tag equals `tag` (0 = live
+ * slots).  Retired slots of a draining earlier instance are untouched. */
+static void nxui_state_destroy_tagged(nx_ui_component_id ctx, uint64_t tag) {
     size_t count = 0;
     for (size_t i = 0; i < nxui_states.len; i++) {
         if (!nxui_states.items[i].destroyed &&
-            nxui_states.items[i].ctx == ctx) {
+            nxui_states.items[i].ctx == ctx &&
+            nxui_states.items[i].retired_scope == tag) {
             count++;
         }
     }
@@ -1288,7 +1323,8 @@ static void nxui_state_destroy_for_ctx(nx_ui_component_id ctx) {
     size_t pos = 0;
     for (size_t i = 0; i < nxui_states.len; i++) {
         if (!nxui_states.items[i].destroyed &&
-            nxui_states.items[i].ctx == ctx) {
+            nxui_states.items[i].ctx == ctx &&
+            nxui_states.items[i].retired_scope == tag) {
             entries[pos].state_id = (uint64_t)(i + 1);
             entries[pos].ordinal = nxui_states.items[i].ordinal;
             pos++;
@@ -1332,6 +1368,352 @@ static void nxui_state_destroy_for_ctx(nx_ui_component_id ctx) {
     nx_free(entries);
 }
 
+/* -- spawned task scopes and the UI executor (ui::spawn; 9B.5) ----------- */
+
+typedef struct {
+    uint64_t id;              /* serial, never reused; 0 means no scope */
+    nx_ui_component_id ctx;   /* owning component instance */
+    bool cancelled;           /* cancellation requested: no further spawns */
+    bool dead;                /* drained and finished; compacted later */
+} nx_ui_scope_rec;
+
+typedef struct {
+    uint64_t scope;           /* owning scope id */
+    nx_ui_task_poll_fn poll;  /* NULL once the task has completed */
+    nx_ui_erased_drop drop;
+    void *env;                /* runtime-owned copy of the future */
+    size_t env_size;
+} nx_ui_task_rec;
+
+static struct {
+    nx_ui_scope_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_scopes;
+
+static struct {
+    nx_ui_task_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_tasks;
+
+static uint64_t nxui_scope_serial;
+/* Scope of the task segment currently being polled; 0 outside a segment. */
+static uint64_t nxui_current_scope;
+static bool nxui_polling;
+/* Instance whose on-unmount hook is running; spawns from it are no-ops. */
+static nx_ui_component_id nxui_unmounting_ctx;
+
+#define NXUI_NO_INDEX ((size_t)-1)
+
+static size_t nxui_scope_index(uint64_t id) {
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        if (nxui_scopes.items[i].id == id) {
+            return i;
+        }
+    }
+    return NXUI_NO_INDEX;
+}
+
+static bool nxui_scope_is_cancelled(uint64_t id) {
+    size_t idx = nxui_scope_index(id);
+    return idx != NXUI_NO_INDEX && nxui_scopes.items[idx].cancelled;
+}
+
+static size_t nxui_scope_live_tasks(uint64_t id) {
+    size_t n = 0;
+    for (size_t i = 0; i < nxui_tasks.len; i++) {
+        if (nxui_tasks.items[i].poll != NULL && nxui_tasks.items[i].scope == id) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static uint64_t nxui_scope_create(nx_ui_component_id ctx) {
+    nxui_scopes.items = nxui_grow(nxui_scopes.items, &nxui_scopes.cap,
+                                  nxui_scopes.len, sizeof(nx_ui_scope_rec));
+    nx_ui_scope_rec *s = &nxui_scopes.items[nxui_scopes.len++];
+    s->id = ++nxui_scope_serial;
+    s->ctx = ctx;
+    s->cancelled = false;
+    s->dead = false;
+    return s->id;
+}
+
+/* Cancellation request for an unmounting instance (§7.4.2 / §8.1): its live
+ * scope stops accepting spawns.  Returns the scope id, or 0 when the instance
+ * never spawned. */
+static uint64_t nxui_scope_cancel_ctx(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        nx_ui_scope_rec *s = &nxui_scopes.items[i];
+        if (!s->dead && !s->cancelled && s->ctx == ctx) {
+            s->cancelled = true;
+            return s->id;
+        }
+    }
+    return 0;
+}
+
+static void nxui_scope_mark_dead(uint64_t id) {
+    size_t idx = nxui_scope_index(id);
+    if (idx != NXUI_NO_INDEX) {
+        nxui_scopes.items[idx].dead = true;
+    }
+}
+
+/* Retire a detaching instance's live slots into a draining scope (§7.4.2):
+ * they remain readable and writable with no visible effect until the scope
+ * drains, and a re-mounted identity never observes them. */
+static void nxui_state_retire(nx_ui_component_id ctx, uint64_t scope) {
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        nx_ui_state_rec *rec = &nxui_states.items[i];
+        if (!rec->destroyed && rec->ctx == ctx && rec->retired_scope == 0) {
+            rec->retired_scope = scope;
+        }
+    }
+}
+
+/* Storage of an unmounted instance (§8.1): dropped now when no task of its
+ * scope is still live; otherwise retired and dropped when the scope drains. */
+static void nxui_instance_release_storage(nx_ui_component_id ctx,
+                                          uint64_t scope) {
+    if (scope != 0 && nxui_scope_live_tasks(scope) > 0) {
+        nxui_state_retire(ctx, scope);
+        return;
+    }
+    nxui_state_destroy_tagged(ctx, 0);
+    nxui_scope_mark_dead(scope);
+}
+
+/* A cancelled scope with no live tasks has drained: drop its retired slots
+ * (reverse declaration order) and finish it. */
+static void nxui_scopes_settle(void) {
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        nx_ui_scope_rec *s = &nxui_scopes.items[i];
+        if (s->dead || !s->cancelled || nxui_scope_live_tasks(s->id) > 0) {
+            continue;
+        }
+        uint64_t id = s->id;
+        nx_ui_component_id ctx = s->ctx;
+        nxui_state_destroy_tagged(ctx, id);
+        nxui_scope_mark_dead(id);
+    }
+}
+
+static void nxui_scopes_compact(void) {
+    size_t w = 0;
+    for (size_t r = 0; r < nxui_scopes.len; r++) {
+        if (!nxui_scopes.items[r].dead) {
+            if (w != r) {
+                nxui_scopes.items[w] = nxui_scopes.items[r];
+            }
+            w++;
+        }
+    }
+    nxui_scopes.len = w;
+}
+
+static void nxui_tasks_compact(void) {
+    size_t w = 0;
+    for (size_t r = 0; r < nxui_tasks.len; r++) {
+        if (nxui_tasks.items[r].poll != NULL) {
+            if (w != r) {
+                nxui_tasks.items[w] = nxui_tasks.items[r];
+            }
+            w++;
+        }
+    }
+    nxui_tasks.len = w;
+}
+
+/* Resolves the scope a spawn for `ctx` attaches to, or 0 for a no-op. */
+static uint64_t nxui_spawn_target(nx_ui_component_id ctx) {
+    if (nxui_render_stack.len > 0) {
+        nx_panic_cstr("ui::spawn during render (renders must not start work)",
+                      "<nxr-ui>", 0);
+    }
+    if (ctx == 0) {
+        nx_panic_cstr("ui::spawn without a component context", "<nxr-ui>", 0);
+    }
+    if (nxui_polling && nxui_current_scope != 0) {
+        /* A task segment spawns into its own scope; a cross-instance target
+         * is not a supported spawn. */
+        size_t idx = nxui_scope_index(nxui_current_scope);
+        if (idx == NXUI_NO_INDEX) {
+            return 0;
+        }
+        if (nxui_scopes.items[idx].ctx != ctx) {
+            nx_panic_cstr("ui::spawn from a task must target its own instance",
+                          "<nxr-ui>", 0);
+        }
+        return nxui_scopes.items[idx].cancelled ? 0 : nxui_current_scope;
+    }
+    if (ctx == nxui_unmounting_ctx) {
+        /* Cancellation was requested before on-unmount runs (§7.4.2). */
+        return 0;
+    }
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        const nx_ui_scope_rec *s = &nxui_scopes.items[i];
+        if (!s->dead && !s->cancelled && s->ctx == ctx) {
+            return s->id;
+        }
+    }
+    return nxui_scope_create(ctx);
+}
+
+static void nxui_spawn_future(nx_ui_component_id ctx, nx_ui_task_poll_fn poll,
+                              nx_ui_erased_drop drop, const void *env,
+                              size_t env_size) {
+    if (poll == NULL) {
+        nx_panic_cstr("ui::spawn of a future without a poll function",
+                      "<nxr-ui>", 0);
+    }
+    if (env_size > 0 && env == NULL) {
+        nx_panic_cstr("ui::spawn with a null future environment and a nonzero size",
+                      "<nxr-ui>", 0);
+    }
+    /* The runtime takes its own copy first, so the caller's storage may be a
+     * stack local (the same rule as erased closures, STATE_MODEL §14.1). */
+    void *copy = NULL;
+    if (env_size > 0) {
+        copy = nx_alloc(env_size);
+        memcpy(copy, env, env_size);
+    }
+    uint64_t sid = nxui_spawn_target(ctx);
+    if (sid == 0) {
+        /* Detached instance: the future is dropped unpolled (§7.4.2). */
+        /* A zero-size environment owns no captures, so there is no glue to
+         * run and the glue is never called with a NULL environment. */
+        if (drop != NULL && copy != NULL) {
+            drop(copy);
+        }
+        nx_free(copy);
+        return;
+    }
+    nxui_tasks.items = nxui_grow(nxui_tasks.items, &nxui_tasks.cap,
+                                 nxui_tasks.len, sizeof(nx_ui_task_rec));
+    nx_ui_task_rec *t = &nxui_tasks.items[nxui_tasks.len++];
+    t->scope = sid;
+    t->poll = poll;
+    t->drop = drop;
+    t->env = copy;
+    t->env_size = env_size;
+}
+
+void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
+                 const void *env, size_t env_size) {
+    nxui_spawn_future(ctx, poll, drop, env, env_size);
+}
+
+size_t nx_ui_task_live_count(void) {
+    size_t n = 0;
+    for (size_t i = 0; i < nxui_tasks.len; i++) {
+        if (nxui_tasks.items[i].poll != NULL) {
+            n++;
+        }
+    }
+    return n;
+}
+
+size_t nx_ui_task_draining_count(void) {
+    size_t n = 0;
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        if (!nxui_scopes.items[i].dead && nxui_scopes.items[i].cancelled) {
+            n++;
+        }
+    }
+    return n;
+}
+
+size_t nx_ui_task_poll_turn(void) {
+    if (nxui_render_stack.len > 0) {
+        nx_panic_cstr("ui task segment polled during render", "<nxr-ui>", 0);
+    }
+    if (nxui_executing) {
+        nx_panic_cstr("ui task segment polled during schedule execution",
+                      "<nxr-ui>", 0);
+    }
+    if (nxui_polling) {
+        nx_panic_cstr("reentrant ui task turn", "<nxr-ui>", 0);
+    }
+    nxui_polling = true;
+    /* Spawns made by these segments append past the snapshot and first run in
+     * the next turn; indices stay valid because compaction happens below. */
+    size_t snapshot = nxui_tasks.len;
+    size_t polls = 0;
+    for (size_t i = 0; i < snapshot; i++) {
+        if (nxui_tasks.items[i].poll == NULL) {
+            continue;
+        }
+        nx_ui_task_poll_fn poll = nxui_tasks.items[i].poll;
+        void *env = nxui_tasks.items[i].env;
+        uint64_t sid = nxui_tasks.items[i].scope;
+        uint64_t saved = nxui_current_scope;
+        nxui_current_scope = sid;
+        int status = poll(env, nxui_scope_is_cancelled(sid));
+        nxui_current_scope = saved;
+        polls++;
+        if (status == NX_UI_TASK_READY) {
+            /* Reacquire by index: the segment may have grown the table. */
+            nx_ui_task_rec *t = &nxui_tasks.items[i];
+            nx_ui_erased_drop drop = t->drop;
+            t->poll = NULL;
+            t->drop = NULL;
+            t->env = NULL;
+            t->env_size = 0;
+            if (drop != NULL && env != NULL) {
+                drop(env);
+            }
+            nx_free(env);
+        }
+    }
+    nxui_polling = false;
+    nxui_tasks_compact();
+    nxui_scopes_settle();
+    nxui_scopes_compact();
+    return polls;
+}
+
+/* Unmount hooks run with their instance marked as detaching, so a spawn from
+ * on-unmount is a no-op. */
+static void nxui_invoke_unmount(nx_ui_component_id ctx) {
+    nx_ui_component_id saved = nxui_unmounting_ctx;
+    nxui_unmounting_ctx = ctx;
+    nx_ui_hook_invoke(ctx, NX_UI_HOOK_UNMOUNT);
+    nxui_unmounting_ctx = saved;
+}
+
+/* Root exit: drain every scope.  A task that stays pending past the bounded
+ * turn count ignored cancellation; that is a contract violation (ADR-0005). */
+static void nxui_drain_at_shutdown(void) {
+    size_t turns = 0;
+    while (nx_ui_task_live_count() > 0) {
+        if (turns >= NX_UI_SHUTDOWN_DRAIN_TURNS) {
+            uint64_t culprit = 0;
+            for (size_t i = 0; i < nxui_tasks.len && culprit == 0; i++) {
+                if (nxui_tasks.items[i].poll != NULL) {
+                    size_t idx = nxui_scope_index(nxui_tasks.items[i].scope);
+                    if (idx != NXUI_NO_INDEX) {
+                        culprit = nxui_scopes.items[idx].ctx;
+                    }
+                }
+            }
+            char msg[192];
+            (void)snprintf(msg, sizeof msg,
+                           "ui task did not drain within %d shutdown turns after "
+                           "cancellation; pending instance ctx %llu",
+                           NX_UI_SHUTDOWN_DRAIN_TURNS,
+                           (unsigned long long)culprit);
+            nx_panic_cstr(msg, "<nxr-ui>", 0);
+        }
+        (void)nx_ui_task_poll_turn();
+        turns++;
+    }
+    nxui_scopes_settle();
+    nxui_scopes_compact();
+}
+
 static void nxui_node_free_single(uint64_t node) {
     if (!nxui_node_alive(node)) {
         return;
@@ -1340,6 +1722,7 @@ static void nxui_node_free_single(uint64_t node) {
     nx_ui_prop *props = rec->props;
     size_t nprops = rec->nprops;
     uint64_t *children = rec->children;
+    size_t nchildren = rec->nchildren;
     rec->alive = false;
     rec->parent = 0;
     rec->kind = NULL;
@@ -1351,6 +1734,15 @@ static void nxui_node_free_single(uint64_t node) {
     rec->children = NULL;
     rec->nchildren = 0;
 
+    /* A child that outlives this node (pinned, 9B.6a Q2) becomes a detached
+     * root so no parent link refers to a dead record. */
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = children[i];
+        if (nxui_node_alive(child) && nxui_nodes.items[child - 1].parent == node) {
+            nxui_nodes.items[child - 1].parent = 0;
+        }
+    }
+
     for (size_t i = 0; i < nprops; i++) {
         if (props[i].kind == NX_UIV_HANDLER &&
             nx_ui_href_unpack(props[i].v.handle).gen != 0) {
@@ -1359,6 +1751,124 @@ static void nxui_node_free_single(uint64_t node) {
     }
     nx_free(props);
     nx_free(children);
+}
+
+/* -- node pins (9B.6a Q2) -------------------------------------------------
+ *
+ * A composed child's env owns one pin per retained node handle (`take
+ * Vec<ui::Node>` / `children`). The rules:
+ *  - A pinned node is never swept while detached, and neither is any node
+ *    beneath it (its detached descendants are retained with it).
+ *  - An unpin that reaches zero frees the node and its unretained detached
+ *    descendants, unless the node is in the committed tree or has a pinned
+ *    ancestor.
+ *  - An unpin issued while a render is open is queued. The queue drains at
+ *    the end of the schedule's phase 1, after the parent has committed and
+ *    its subtree has been replaced, so the old tree is never freed under a
+ *    live render.
+ * A pin on a dead or null handle is a no-op; the matching unpin is then a
+ * no-op too, because a dead handle never revives. */
+
+static uint64_t *nxui_pin_deferred;
+static size_t nxui_pin_deferred_len;
+static size_t nxui_pin_deferred_cap;
+
+static bool nxui_node_in_tree(uint64_t node);
+
+/* True if `node` or one of its ancestors holds a pin. */
+static bool nxui_node_retained(uint64_t node) {
+    uint64_t n = node;
+    size_t guard = 0;
+    while (nxui_node_alive(n) && guard <= nxui_nodes.len) {
+        if (nxui_nodes.items[n - 1].pins > 0) {
+            return true;
+        }
+        n = nxui_nodes.items[n - 1].parent;
+        guard++;
+    }
+    return false;
+}
+
+/* Frees `node` and every descendant still owned by it. A pinned child
+ * survives as a detached root (its parent link is cleared). The caller has
+ * verified that `node` is unpinned, not in the tree, and not retained. */
+static void nxui_free_unretained_subtree(uint64_t node) {
+    size_t nchildren = nxui_nodes.items[node - 1].nchildren;
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = nxui_nodes.items[node - 1].children[i];
+        if (!nxui_node_alive(child) || nxui_nodes.items[child - 1].parent != node) {
+            continue;
+        }
+        if (nxui_nodes.items[child - 1].pins > 0) {
+            nxui_nodes.items[child - 1].parent = 0;
+        } else {
+            nxui_free_unretained_subtree(child);
+        }
+    }
+    nxui_node_free_single(node);
+}
+
+static void nxui_node_unpin_now(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    nx_ui_node_rec *rec = &nxui_nodes.items[node - 1];
+    if (rec->pins == 0) {
+        nx_panic_cstr("ui node unpin without a matching pin", "<nxr-ui>", 0);
+    }
+    rec->pins -= 1;
+    if (rec->pins == 0 && !nxui_node_in_tree(node) && !nxui_node_retained(node)) {
+        nxui_free_unretained_subtree(node);
+    }
+}
+
+/* Applies every queued unpin. Freeing a node cannot queue another unpin
+ * because no render is open while the queue drains. */
+static void nxui_drain_deferred_unpins(void) {
+    while (nxui_pin_deferred_len > 0) {
+        uint64_t node = nxui_pin_deferred[--nxui_pin_deferred_len];
+        nxui_node_unpin_now(node);
+    }
+}
+
+void nx_ui_node_pin(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    nxui_nodes.items[node - 1].pins += 1;
+}
+
+void nx_ui_node_unpin(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    if (nxui_render_stack.len > 0) {
+        nxui_pin_deferred = nxui_grow(nxui_pin_deferred, &nxui_pin_deferred_cap,
+                                      nxui_pin_deferred_len, sizeof(uint64_t));
+        nxui_pin_deferred[nxui_pin_deferred_len++] = node;
+        return;
+    }
+    nxui_node_unpin_now(node);
+}
+
+void nx_ui_node_pin_many(const uint64_t *nodes, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        nx_ui_node_pin(nodes[i]);
+    }
+}
+
+void nx_ui_node_unpin_many(const uint64_t *nodes, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        nx_ui_node_unpin(nodes[i]);
+    }
+}
+
+size_t nx_ui_node_pin_count(uint64_t node) {
+    return nxui_node_alive(node) ? nxui_nodes.items[node - 1].pins : 0;
+}
+
+size_t nx_ui_node_deferred_unpin_count(void) {
+    return nxui_pin_deferred_len;
 }
 
 static int nxui_depth_desc_cmp(const void *a, const void *b) {
@@ -1473,6 +1983,7 @@ size_t nx_ui_schedule_execute(void) {
 
     size_t sched_len = nx_ui_schedule_compute(NULL, 0);
     if (sched_len == 0) {
+        nxui_drain_deferred_unpins();
         return 0;
     }
     nx_ui_component_id *sched =
@@ -1600,6 +2111,21 @@ size_t nx_ui_schedule_execute(void) {
         for (size_t t = saved_trace; t < nxui_commit_trace.len; t++) {
             nx_ui_component_id c = nxui_commit_trace.items[t];
             nxui_id_set_add(&new_comps, c);
+            if (c == entry) {
+                continue;
+            }
+            /* A composed child committed inside this render owns its own
+             * subtree root (the topmost node it built), not the parent's
+             * root.  Bind to that node; fall back to the scheduled root only
+             * when the child built no node of its own (wrapper case). */
+            nx_ui_id_set visited;
+            memset(&visited, 0, sizeof visited);
+            uint64_t own_node = nxui_find_node_by_ctx(new_node, c, &visited);
+            nxui_id_set_free(&visited);
+            if (own_node != 0) {
+                nxui_comp_node_set(c, own_node);
+                continue;
+            }
             uint64_t bound = nxui_comp_node_get(c);
             if (bound == 0 || nxui_id_set_contains(&old_nodes, bound)) {
                 nxui_comp_node_set(c, new_node);
@@ -1646,6 +2172,10 @@ size_t nx_ui_schedule_execute(void) {
 
     nxui_trace_active = false;
 
+    /* 9B.6a Q2: releases queued during the renders above take effect only now,
+     * after every parent has committed and its subtree has been replaced. */
+    nxui_drain_deferred_unpins();
+
     /* Remove any node that survived in another committed branch from
      * detached_nodes before freeing. */
     for (size_t i = 0; i < detached_nodes.len;) {
@@ -1660,21 +2190,35 @@ size_t nx_ui_schedule_execute(void) {
      * children per UI_LANGUAGE §8.1), then tear down their hooks, state
      * slots (reverse declaration order), dependency edges, and closures,
      * and free detached node records (releasing retained handler refs). */
+    /* §7.4.2 / §8.1: cancellation is requested for each unmounting instance's
+     * task scope before its on-unmount hook runs; storage drops only after the
+     * scope drains (9B.5). */
+    uint64_t *unmount_scopes = NULL;
+    if (unmounts.len > 0) {
+        unmount_scopes = nx_alloc(unmounts.len * sizeof(uint64_t));
+    }
     for (size_t i = 0; i < unmounts.len; i++) {
-        nx_ui_hook_invoke(unmounts.items[i], NX_UI_HOOK_UNMOUNT);
+        unmount_scopes[i] = nxui_scope_cancel_ctx(unmounts.items[i]);
+    }
+    for (size_t i = 0; i < unmounts.len; i++) {
+        nxui_invoke_unmount(unmounts.items[i]);
     }
     for (size_t i = 0; i < unmounts.len; i++) {
         nx_ui_component_id u = unmounts.items[i];
         nx_ui_hook_clear(u, NX_UI_HOOK_MOUNT);
         nx_ui_hook_clear(u, NX_UI_HOOK_UPDATE);
         nx_ui_hook_clear(u, NX_UI_HOOK_UNMOUNT);
-        nxui_state_destroy_for_ctx(u);
+        nxui_instance_release_storage(u, unmount_scopes[i]);
         nx_ui_dependency_remove_component(u);
         nx_ui_component_unregister(u);
         nxui_comp_node_remove(u);
     }
+    nx_free(unmount_scopes);
+    /* Sweep: a pinned node, and any node beneath one, is retained (9B.6a Q2). */
     for (size_t i = 0; i < detached_nodes.len; i++) {
-        nxui_node_free_single(detached_nodes.items[i]);
+        if (!nxui_node_retained(detached_nodes.items[i])) {
+            nxui_node_free_single(detached_nodes.items[i]);
+        }
     }
 
     /* Phase 3: fire `on mount` / `on update` hooks in §8.1 post-order
@@ -1832,12 +2376,10 @@ void nx_ui_tree_shutdown(void) {
         nx_panic_cstr("ui tree shutdown during schedule execution",
                       "<nxr-ui>", 0);
     }
-    if (!nxui_node_alive(nxui_tree_root_node)) {
-        nxui_tree_root_node = 0;
-        nxui_tree_root_ctx = 0;
-        nxui_comp_nodes.len = 0;
-        return;
+    if (nxui_polling) {
+        nx_panic_cstr("ui tree shutdown during a task segment", "<nxr-ui>", 0);
     }
+    nxui_drain_deferred_unpins();
 
     /* Collect committed nodes and component instances (pre-order). */
     nx_ui_id_set active;
@@ -1846,16 +2388,26 @@ void nx_ui_tree_shutdown(void) {
     memset(&active, 0, sizeof active);
     memset(&nodes, 0, sizeof nodes);
     memset(&comps, 0, sizeof comps);
-    nxui_walk_subtree(nxui_tree_root_node, 0, nxui_tree_root_ctx, true, true,
-                      &active, &nodes, &comps);
-    nxui_id_set_free(&active);
-
-    /* Include component bindings mapped to collected nodes (e.g. wrapper
-     * `view { D() }` sharing a node handle). */
-    for (size_t k = 0; k < nxui_comp_nodes.len; k++) {
-        if (nxui_id_set_contains(&nodes, nxui_comp_nodes.items[k].node) &&
-            !nxui_id_set_contains(&comps, nxui_comp_nodes.items[k].ctx)) {
-            nxui_id_set_add(&comps, nxui_comp_nodes.items[k].ctx);
+    if (nxui_node_alive(nxui_tree_root_node)) {
+        nxui_walk_subtree(nxui_tree_root_node, 0, nxui_tree_root_ctx, true,
+                          true, &active, &nodes, &comps);
+        nxui_id_set_free(&active);
+        /* Include component bindings mapped to collected nodes (e.g. wrapper
+         * `view { D() }` sharing a node handle). */
+        for (size_t k = 0; k < nxui_comp_nodes.len; k++) {
+            if (nxui_id_set_contains(&nodes, nxui_comp_nodes.items[k].node) &&
+                !nxui_id_set_contains(&comps, nxui_comp_nodes.items[k].ctx)) {
+                nxui_id_set_add(&comps, nxui_comp_nodes.items[k].ctx);
+            }
+        }
+    }
+    /* Root exit also detaches live instance scopes outside the committed
+     * tree, so no task outlives the runner (ADR-0011). */
+    for (size_t i = 0; i < nxui_scopes.len; i++) {
+        const nx_ui_scope_rec *s = &nxui_scopes.items[i];
+        if (!s->dead && !s->cancelled &&
+            !nxui_id_set_contains(&comps, s->ctx)) {
+            nxui_id_set_add(&comps, s->ctx);
         }
     }
     /* §8.1: unmount runs parent before children. */
@@ -1863,18 +2415,29 @@ void nx_ui_tree_shutdown(void) {
         qsort(comps.items, comps.len, sizeof(uint64_t), nxui_depth_asc_cmp);
     }
 
+    /* Cancellation is requested for every instance before any on-unmount hook
+     * runs (§7.4.2). */
+    uint64_t *scope_ids = NULL;
+    if (comps.len > 0) {
+        scope_ids = nx_alloc(comps.len * sizeof(uint64_t));
+    }
+    for (size_t i = 0; i < comps.len; i++) {
+        scope_ids[i] = nxui_scope_cancel_ctx(comps.items[i]);
+    }
+
     /* Phase 1: invoke `on unmount` parent-before-children. */
     for (size_t i = 0; i < comps.len; i++) {
-        nx_ui_hook_invoke(comps.items[i], NX_UI_HOOK_UNMOUNT);
+        nxui_invoke_unmount(comps.items[i]);
     }
-    /* Phase 2: clear hooks, drop state slots (reverse declaration order),
-     * remove dependency edges, and unregister render closures. */
+    /* Phase 2: clear hooks, drop or retire state slots (reverse declaration
+     * order when dropped), remove dependency edges, and unregister render
+     * closures. */
     for (size_t i = 0; i < comps.len; i++) {
         nx_ui_component_id c = comps.items[i];
         nx_ui_hook_clear(c, NX_UI_HOOK_MOUNT);
         nx_ui_hook_clear(c, NX_UI_HOOK_UPDATE);
         nx_ui_hook_clear(c, NX_UI_HOOK_UNMOUNT);
-        nxui_state_destroy_for_ctx(c);
+        nxui_instance_release_storage(c, scope_ids[i]);
         nx_ui_dependency_remove_component(c);
         nx_ui_component_unregister(c);
         nxui_comp_node_remove(c);
@@ -1883,12 +2446,17 @@ void nx_ui_tree_shutdown(void) {
     for (size_t i = 0; i < nodes.len; i++) {
         nxui_node_free_single(nodes.items[i]);
     }
+    nx_free(scope_ids);
     nxui_id_set_free(&nodes);
     nxui_id_set_free(&comps);
 
     nxui_tree_root_node = 0;
     nxui_tree_root_ctx = 0;
     nxui_comp_nodes.len = 0;
+
+    /* Phase 4: drain every task scope (cancelled tasks complete at their await
+     * points; retired slots drop as their scopes drain). */
+    nxui_drain_at_shutdown();
 }
 
 /* Fire `on mount` for every component instance of a freshly committed tree
@@ -2003,6 +2571,8 @@ int nx_ui_run(nx_ui_component_id root_ctx, nx_ui_render_fn render_fn,
             break;
         }
         (void)nx_ui_event_dispatch(ev);
+        /* Executor turn: spawned tasks run their next segment (9B.5). */
+        (void)nx_ui_task_poll_turn();
         (void)nx_ui_schedule_execute();
     }
 
@@ -2027,9 +2597,9 @@ int nx_ui_run(nx_ui_component_id root_ctx, nx_ui_render_fn render_fn,
     }
 
     /* Shutdown (provisional §13.2: shutdown = program exit / host
-     * termination): unmount the root tree, clearing hooks and dropping
-     * handler handles and state slots (§8.1 ordering).  Spawned tasks would
-     * cancel here (none exist before 9B.5). */
+     * termination): unmount the root tree, cancelling task scopes, clearing
+     * hooks, and dropping handler handles and state slots (§8.1 ordering);
+     * then drain every task scope (9B.5). */
     nx_ui_tree_shutdown();
     nxui_running = false;
     return ret;

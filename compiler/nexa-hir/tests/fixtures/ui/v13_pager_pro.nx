@@ -4,7 +4,7 @@ use ui::{State, Handler, ClickEvent};
 pub component Pager(borrow page_count: I32, take on_page: Handler<I32>) {
     state page: I32 = 0;
     let notify: Handler<I32> = on_page.clone();
-    on update { if page.get() >= page_count { page.set(0); } }
+    on update { if page_count > 0 && page.get() >= page_count { page.set(0); } }
     view {
         if page_count == 0 {
             Text(text: "No pages");

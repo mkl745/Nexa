@@ -179,6 +179,17 @@ An implementation must detect runaway hook-driven self-invalidation; UI_LANGUAGE
 **Valid:** two `set`s to one slot before a frame tick, then one render; a parent and its preserved child reconcile in parent-before-child order in one tick.
 **Invalid:** enqueue the same component twice for the same pending tick; render a chain over multiple ticks solely because it is a dependency chain; drop the final update because a write happened while processing an earlier dirty item.
 
+### 5.4 Composed props and child-owned storage (normative; 9B.6a-spec)
+
+This subsection resolves the composed-prop questions Q1–Q3 raised by 9B.6a-fix. It is normative for the scheduler and for generated composition.
+
+1. **Borrowed scalars and Copy values.** A `borrow` property of a child that is passed at an element site is stored in the child instance's runtime-owned storage by value, and each parent render refreshes it. The child's render and its hooks read the stored value, never the caller's frame (UI_LANGUAGE §4.2, §8.2, §8.3).
+2. **Borrowed `str` views.** A `borrow str` property may receive only a string literal (static bytes) or a local whose every definition is a literal, passed at an element site. Its `nx_str` value is then stored by value. Any other view is rejected with E0412 at the element call: a view of a caller temporary or local, a forwarded `borrow` property, or a non-Copy borrowed value.
+3. **Non-Copy `take` values and children (normative; implemented in 9B.6a-pin).** A non-Copy `take` property or `children` vector is moved into child-instance storage at parent delivery. The storage is retained across child-only renders and replaced by the next parent delivery. It is dropped when the instance unmounts, after its task scope drains (UI_LANGUAGE §4.3, §8.1). Node handles it holds are pinned until released. A child-only render of a composed component with such a value keeps its children and does not report the §5.3 runaway. Pins are `nx_ui_node_pin_many` at registration and `nx_ui_node_unpin` on the env drop (RUNTIME_API). Shapes that the generated code does not register (a `take` type that holds a node handle other than a direct `Vec<ui::Node>`, such as a struct with a `Vec<ui::Node>` field) keep the direct call and are not covered by this item.
+4. **Termination of hook writes.** A hook write that clamps state from a collection must be guarded so that it is false when no valid write is needed (UI_LANGUAGE §8.5). An empty collection performs no write, and the state keeps its value until the collection is non-empty.
+
+The scheduler rules of §§5.1–5.3 and §11 are unchanged. Composed children are registered (9B.6a-fix), so a child-only write renders only that child, and a clean sibling receives zero renders. Item 3 is implemented for the composed `take` shapes that the generated code registers. Its gap is listed in KNOWN_LIMITATIONS.
+
 ## 6. Derived values
 
 A plain `let` initialized from state is already a derived *calculation*: it runs each time its containing render executes, in source order, and is not itself a slot, state handle, dependency node, or independently invalidatable value. It is correct but may repeat work. Existing examples use this meaning (`UI_LANGUAGE.md` §6.5).
@@ -317,7 +328,7 @@ The formal eligibility rules are:
 
 These are practical bounds, not a promise of minimal work across all platform/layout systems. A scheduler may combine dirty causes but MUST preserve immediate values, handler replacement on commit, and lifecycle order.
 
-Valid: two writes then one frame produces one owner render; a clean unrelated subtree receives zero render calls.
+Valid: two writes then one frame produces one owner render; a clean unrelated subtree receives zero render calls. Composed props follow §5.4: a literal `borrow str` or a `Copy` `borrow` child re-renders alone on its own write.
 Invalid: count two renders for two writes to one slot before one tick; skip a child render solely because old/new props compare equal when the parent commit requires that child to update.
 
 ## 12. State consistency testing
