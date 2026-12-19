@@ -329,7 +329,7 @@ fn scroll_clipping_and_hit_test_exclusion() {
 
     let pipeline = make_pipeline();
     let mut m = LayoutMeasurements::default();
-    let _ = m.set_scroll_offset(
+    m.set_scroll_offset(
         NodeId::from_context(&root.child(1, Key::none())),
         Lu::from_dp(200.0).unwrap(),
     );

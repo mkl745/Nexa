@@ -195,7 +195,7 @@ impl TypographyTable {
                     return Err(TypographyError::LineHeightInvariant {
                         role,
                         face: face.slot.as_str(),
-                        required_lu: required as i32,
+                        required_lu: required,
                         line_height_lu: line_height,
                     });
                 }

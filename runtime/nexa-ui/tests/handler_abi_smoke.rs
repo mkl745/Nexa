@@ -19,7 +19,7 @@
 //! existing `c_abi_smoke.rs` uses for the state reentrancy rules.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn find_cc() -> PathBuf {
@@ -41,7 +41,7 @@ fn find_cc() -> PathBuf {
 /// Builds the handler ABI driver, or returns `None` when this toolchain has no
 /// sanitizer runtime (the test then still runs without ASan/LSan rather than
 /// silently vanishing).
-fn build(dir: &PathBuf) -> (PathBuf, bool) {
+fn build(dir: &Path) -> (PathBuf, bool) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let core = manifest.join("../nxr-core");
     let bin = dir.join("nxr_ui_handlers");
@@ -88,7 +88,7 @@ fn build(dir: &PathBuf) -> (PathBuf, bool) {
     (bin, false)
 }
 
-fn run(bin: &PathBuf, sanitized: bool, args: &[&str]) -> Output {
+fn run(bin: &Path, sanitized: bool, args: &[&str]) -> Output {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     if sanitized {

@@ -370,7 +370,7 @@ pub component EnumLocal() {
 ";
     let diagnostics = emit_source("owned_enum_clone", source)
         .err()
-        .expect("owned enum payload must stay rejected by the existing gate");
+        .unwrap_or_else(|| panic!("owned enum payload must stay rejected by the existing gate"));
     assert!(
         diagnostics
             .as_slice()

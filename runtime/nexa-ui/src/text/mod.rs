@@ -669,7 +669,7 @@ fn end_of(chars: &[char], offsets: &[usize], index: usize) -> usize {
 }
 
 /// The paragraph containing `offset` (paragraph ranges include their `\n`).
-fn find_paragraph<'a>(paragraphs: &'a [ParagraphInfo], offset: usize) -> &'a ParagraphInfo {
+fn find_paragraph(paragraphs: &[ParagraphInfo], offset: usize) -> &ParagraphInfo {
     paragraphs
         .iter()
         .find(|para| para.range.contains(&offset))

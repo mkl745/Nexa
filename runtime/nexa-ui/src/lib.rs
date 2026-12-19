@@ -174,16 +174,23 @@ impl Key {
     /// `ui::Key::from(v)` for integer keys.
     #[must_use]
     pub fn from_i64(value: i64) -> Self {
-        let mut h: u64 = 146_959_810_393_466_5603;
+        // FNV-1a-style seed; digit groups are cosmetic — the value must stay
+        // bit-identical to the C surface's `nx_ui_key_from_i64` constant.
+        let mut h: u64 = 1_469_598_103_934_665_603;
         h ^= value as u64;
         h = h.wrapping_mul(1_099_511_628_211);
         Self(nonzero(h))
     }
 
     /// `ui::Key::from(v)` for string keys (FNV-1a over the bytes).
+    // Clippy `should_implement_trait`: kept as an inherent constructor because
+    // its name mirrors the C ABI (`nx_ui_key_from_str`) and it cannot fail;
+    // `std::str::FromStr` would force a `Result` at every call site. Renaming or
+    // trait-ifying is deferred (hygiene F-04 extension, documented allow).
+    #[allow(clippy::should_implement_trait)]
     #[must_use]
     pub fn from_str(value: &str) -> Self {
-        let mut h: u64 = 146_959_810_393_466_5603;
+        let mut h: u64 = 1_469_598_103_934_665_603;
         for byte in value.as_bytes() {
             h ^= u64::from(*byte);
             h = h.wrapping_mul(1_099_511_628_211);
@@ -1683,7 +1690,7 @@ impl UiRuntime {
                 i += 1;
             }
         }
-        doomed.sort_by(|a, b| b.ordinal.cmp(&a.ordinal));
+        doomed.sort_by_key(|slot| std::cmp::Reverse(slot.ordinal));
         for mut slot in doomed {
             let id = StateId::new(ctx.clone(), slot.ordinal);
             self.dependencies.remove_state(&id);

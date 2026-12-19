@@ -728,28 +728,28 @@ impl<'a> CEmitter<'a> {
         } else {
             expr.to_string()
         };
-        if let MirTy::Adt(aid) = *self.types().get(base) {
-            if self.types().adt(aid).role == AdtRole::Option {
-                let Some(payload_ty) = self
-                    .types()
-                    .adt(aid)
-                    .variants
-                    .get(1)
-                    .and_then(|v| v.fields.first().copied())
-                else {
-                    self.err(
-                        E_CODEGEN,
-                        span,
-                        "option prop has no payload type".to_string(),
-                    );
-                    return None;
-                };
-                let payload_expr = format!("({ve}).data.v1.f0");
-                let (kind, init) = self.ui_val_init(&payload_expr, payload_ty, span)?;
-                return Some(format!(
-                    "(({ve}).tag != 0u ? (nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }} : (nx_ui_prop){{ \"{pname}\", NX_UIV_NONE, {{ {{0}} }} }})"
-                ));
-            }
+        if let MirTy::Adt(aid) = *self.types().get(base)
+            && self.types().adt(aid).role == AdtRole::Option
+        {
+            let Some(payload_ty) = self
+                .types()
+                .adt(aid)
+                .variants
+                .get(1)
+                .and_then(|v| v.fields.first().copied())
+            else {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "option prop has no payload type".to_string(),
+                );
+                return None;
+            };
+            let payload_expr = format!("({ve}).data.v1.f0");
+            let (kind, init) = self.ui_val_init(&payload_expr, payload_ty, span)?;
+            return Some(format!(
+                "(({ve}).tag != 0u ? (nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }} : (nx_ui_prop){{ \"{pname}\", NX_UIV_NONE, {{ {{0}} }} }})"
+            ));
         }
         let (kind, init) = self.ui_val_init(expr, ty, span)?;
         Some(format!(
@@ -1988,10 +1988,10 @@ impl<'a> CEmitter<'a> {
                     defs.entry(place.local).or_default().push(entry);
                 }
             }
-            if let Some(term) = &bb.terminator {
-                if let TerminatorKind::Call { destination, .. } = &term.kind {
-                    defs.entry(destination.local).or_default().push(None);
-                }
+            if let Some(term) = &bb.terminator
+                && let TerminatorKind::Call { destination, .. } = &term.kind
+            {
+                defs.entry(destination.local).or_default().push(None);
             }
         }
         let single = |l: LocalId| -> Option<&Rvalue> {

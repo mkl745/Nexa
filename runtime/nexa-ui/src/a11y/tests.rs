@@ -28,10 +28,6 @@ fn node(kind: &str, ctx: Context, props: Vec<(&str, PropValue)>, children: Vec<N
     }
 }
 
-fn pipeline() -> TextPipeline {
-    TextPipeline::bundled(FontScale::One).expect("bundled pipeline")
-}
-
 /// The T-A11Y-DUMP fixture: button (a11y label), heading, disabled button,
 /// text field, labelled + unlabelled image, scroll region with empty text
 /// and a plain button, an empty-label button, and pruned Column/Spacer
@@ -188,10 +184,10 @@ fn semantics_of(tree: &Node, focus: Option<&NodeId>) -> SemanticsIr {
     build_semantics(tree, &ir, Direction::Ltr, focus, pipeline.metrics_id())
 }
 
-fn find_role<'a>(
-    node: &'a crate::a11y::SemanticNode,
+fn find_role(
+    node: &crate::a11y::SemanticNode,
     role: SemanticRole,
-) -> Vec<&'a crate::a11y::SemanticNode> {
+) -> Vec<&crate::a11y::SemanticNode> {
     let mut found = Vec::new();
     if node.role == role {
         found.push(node);
@@ -284,7 +280,6 @@ fn t_a11y_order_preorder_and_focus_indices() {
 
     // focus_order: save=0, query=1, more=2, ghost=3 (delete is disabled).
     let order = focus_order(&ir);
-    let root_ctx = root_ctx;
     let want: Vec<NodeId> = vec![
         NodeId::from_context(&root_ctx.child(3, Key::from_str("save"))),
         NodeId::from_context(&root_ctx.child(5, Key::from_str("query"))),

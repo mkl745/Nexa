@@ -798,9 +798,9 @@ pub component Host() {
     );
     let f = frames(&stdout);
     assert_eq!(f.len(), 5, "{stdout}");
-    for k in 0..5 {
+    for (k, frame) in f.iter().enumerate() {
         assert!(
-            f[k].iter().any(|l| l == "DIRTY 0"),
+            frame.iter().any(|l| l == "DIRTY 0"),
             "no pending dirty work at input boundary {k}\n{stdout}"
         );
     }
@@ -1185,9 +1185,9 @@ pub component Host() {
     assert_eq!(prelude(&stdout), vec!["R:host", "R:Wrap"], "{stdout}");
     let f = frames(&stdout);
     assert_eq!(f.len(), 4, "{stdout}");
-    for k in 0..4 {
+    for (k, frame) in f.iter().enumerate() {
         assert!(
-            f[k].iter().any(|l| l == "DIRTY 0"),
+            frame.iter().any(|l| l == "DIRTY 0"),
             "dirty at {k}\n{stdout}"
         );
     }
@@ -1241,9 +1241,9 @@ pub component Host() {
     assert_eq!(prelude(&stdout), vec!["R:host", "R:Toggle"], "{stdout}");
     let f = frames(&stdout);
     assert_eq!(f.len(), 7, "{stdout}");
-    for k in 0..7 {
+    for (k, frame) in f.iter().enumerate() {
         assert!(
-            f[k].iter().any(|l| l == "DIRTY 0"),
+            frame.iter().any(|l| l == "DIRTY 0"),
             "dirty at {k}\n{stdout}"
         );
     }
