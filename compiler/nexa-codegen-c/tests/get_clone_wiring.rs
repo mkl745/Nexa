@@ -742,7 +742,10 @@ pub component Marker() {
 pub fn ordinary() -> I32 { 1 }
 "#;
     let (c, _) = emit_source("render_markers", source).expect("marker fixture must emit");
-    assert!(c.contains("nx_u_ordinary"), "ordinary function was retained");
+    assert!(
+        c.contains("nx_u_ordinary"),
+        "ordinary function was retained"
+    );
     assert_eq!(
         c.matches("    nx_ui_render_begin(_l").count(),
         1,
@@ -769,8 +772,8 @@ pub component DependencyComponent() {
     }
 }
 "#;
-    let (c, _) = emit_source("dependency_component", source)
-        .expect("dependency component must emit");
+    let (c, _) =
+        emit_source("dependency_component", source).expect("dependency component must emit");
     let harness = r#"
 #include <assert.h>
 int main(void) {

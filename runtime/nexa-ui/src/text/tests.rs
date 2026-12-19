@@ -53,7 +53,10 @@ fn t_txt_eq_measure_equals_shape_metrics() {
         ("", TextDirection::Ltr),
         ("line one\nline two", TextDirection::Ltr),
         ("a\tb", TextDirection::Ltr),
-        ("pneumonoultramicroscopicsilicovolcanoconiosis", TextDirection::Ltr),
+        (
+            "pneumonoultramicroscopicsilicovolcanoconiosis",
+            TextDirection::Ltr,
+        ),
         ("hello שלום مرحبا", TextDirection::Ltr),
     ];
     for (text, direction) in corpus {
@@ -152,10 +155,17 @@ fn t_txt_rtl_runs_are_visual_with_descending_clusters() {
     assert_eq!(runs.len(), 1, "single script/level run");
     assert_eq!(runs[0].level, 1);
     let clusters: Vec<u32> = runs[0].glyphs.iter().map(|g| g.cluster).collect();
-    assert_eq!(clusters, vec![6, 4, 2, 0], "visual order = descending clusters");
+    assert_eq!(
+        clusters,
+        vec![6, 4, 2, 0],
+        "visual order = descending clusters"
+    );
     // Positions increase left-to-right (drawing order).
     let xs: Vec<i32> = runs[0].glyphs.iter().map(|g| g.x.raw()).collect();
-    assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "monotone x: {xs:?}");
+    assert!(
+        xs.windows(2).all(|pair| pair[0] < pair[1]),
+        "monotone x: {xs:?}"
+    );
     assert!(runs[0].advance.raw() > 0);
 }
 
@@ -211,7 +221,10 @@ fn t_txt_wrap_greedy_and_overwide_word() {
         ))
         .expect("wrapped");
     assert_eq!(shaped.line_count, 2, "two lines");
-    assert!(shaped.width.raw() <= tight, "width ≤ max_width (clamp contract)");
+    assert!(
+        shaped.width.raw() <= tight,
+        "width ≤ max_width (clamp contract)"
+    );
     assert_eq!(shaped.lines[0].advance, shaped.lines[0].advance);
     assert!(shaped.lines[0].advance.raw() <= tight);
 

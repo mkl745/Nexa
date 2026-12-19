@@ -13,13 +13,10 @@
 pub mod lifecycle;
 pub mod project;
 
-pub use lifecycle::{
-    ActivityEvent, AndroidLifecycleAction, map_activity_event,
-};
+pub use lifecycle::{ActivityEvent, AndroidLifecycleAction, map_activity_event};
 pub use project::{
-    AndroidAbi, AndroidPermission, AndroidProjectConfig,
-    generate_android_manifest, generate_app_build_gradle,
-    generate_settings_gradle,
+    AndroidAbi, AndroidPermission, AndroidProjectConfig, generate_android_manifest,
+    generate_app_build_gradle, generate_settings_gradle,
 };
 
 #[cfg(test)]

@@ -199,8 +199,8 @@ pub fn dispatch_input(
     };
 
     // Resolve exact committed Context (preferring live committed tree).
-    let Some(target_ctx) = find_context_in_committed(runtime, &target_id)
-        .or_else(|| context_from_node_id(&target_id))
+    let Some(target_ctx) =
+        find_context_in_committed(runtime, &target_id).or_else(|| context_from_node_id(&target_id))
     else {
         return DispatchOutcome::NoOp;
     };

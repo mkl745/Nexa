@@ -104,7 +104,10 @@ fn ui_run_abi_runs_clean_under_asan_and_lsan() {
     // §5.3 runaway-update guard: aborts with a diagnostic naming the loop.
     let res = run(&bin, sanitized, &["--runaway-update-loop"]);
     let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(!res.status.success(), "runaway probe unexpectedly succeeded");
+    assert!(
+        !res.status.success(),
+        "runaway probe unexpectedly succeeded"
+    );
     assert!(
         stderr.contains("runaway update loop"),
         "runaway probe: expected diagnostic in stderr, got:\n{stderr}"

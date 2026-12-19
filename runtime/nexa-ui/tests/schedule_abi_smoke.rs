@@ -65,7 +65,10 @@ fn build(dir: &PathBuf) -> (PathBuf, bool) {
         .arg(&bin)
         .status()
         .expect("failed to spawn cc");
-    assert!(plain.success(), "schedule execution driver must compile clean");
+    assert!(
+        plain.success(),
+        "schedule execution driver must compile clean"
+    );
     (bin, false)
 }
 
@@ -76,7 +79,8 @@ fn run(bin: &PathBuf, sanitized: bool, args: &[&str]) -> Output {
         cmd.env("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=0")
             .env("LSAN_OPTIONS", "exitcode=23");
     }
-    cmd.output().expect("failed to run schedule execution driver")
+    cmd.output()
+        .expect("failed to run schedule execution driver")
 }
 
 #[test]
@@ -105,7 +109,10 @@ fn schedule_exec_abi_runs_clean_under_asan_and_lsan() {
             "handler call after replace/drop (stale handle)",
         ),
         ("--stale-detached-state", "invalid ui state handle"),
-        ("--execute-during-render", "ui schedule executed during render"),
+        (
+            "--execute-during-render",
+            "ui schedule executed during render",
+        ),
     ];
     for (mode, needle) in cases {
         let res = run(&bin, sanitized, &[mode]);

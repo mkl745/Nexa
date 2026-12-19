@@ -369,7 +369,10 @@ impl DependencyTable {
     pub fn render_commit(&self, ctx: &Context) {
         let mut inner = self.inner.borrow_mut();
         assert!(
-            inner.render_stack.last().is_some_and(|frame| &frame.ctx == ctx),
+            inner
+                .render_stack
+                .last()
+                .is_some_and(|frame| &frame.ctx == ctx),
             "render commit without matching begin"
         );
         let frame = inner.render_stack.pop().expect("checked render frame");
@@ -404,7 +407,10 @@ impl DependencyTable {
     pub fn render_abort(&self, ctx: &Context) {
         let mut inner = self.inner.borrow_mut();
         assert!(
-            inner.render_stack.last().is_some_and(|frame| &frame.ctx == ctx),
+            inner
+                .render_stack
+                .last()
+                .is_some_and(|frame| &frame.ctx == ctx),
             "render abort without matching begin"
         );
         inner.render_stack.pop();
@@ -531,9 +537,7 @@ impl DependencyTable {
                 // Dirty owners always appear; a reader candidate appears
                 // only when parent reconciliation does not already reach it.
                 inner.dirty.contains(*ctx)
-                    || !relevant
-                        .iter()
-                        .any(|ancestor| ancestor.is_ancestor_of(ctx))
+                    || !relevant.iter().any(|ancestor| ancestor.is_ancestor_of(ctx))
             })
             .cloned()
             .collect();
@@ -619,16 +623,12 @@ impl<T> StateCell<T> {
 
     fn get_ref(&self) -> &T {
         self.assert_alive();
-        self.value
-            .as_ref()
-            .expect("live state slot holds a value")
+        self.value.as_ref().expect("live state slot holds a value")
     }
 
     fn get_mut(&mut self) -> &mut T {
         self.assert_alive();
-        self.value
-            .as_mut()
-            .expect("live state slot holds a value")
+        self.value.as_mut().expect("live state slot holds a value")
     }
 }
 
@@ -1821,7 +1821,8 @@ impl UiRuntime {
         );
         assert!(!self.executing, "tree_shutdown called reentrantly");
         self.executing = true;
-        let mut comps: Vec<ComponentInstanceId> = std::mem::take(&mut self.mounted).into_iter().collect();
+        let mut comps: Vec<ComponentInstanceId> =
+            std::mem::take(&mut self.mounted).into_iter().collect();
         // §8.1: unmount runs parent before children.
         comps.sort_by(|a, b| a.depth().cmp(&b.depth()).then_with(|| a.cmp(b)));
         for ctx in &comps {
@@ -2146,9 +2147,14 @@ mod tests {
             other.set(*v);
         });
         assert_eq!(other.get(), 11);
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            state.update(|_| { let _ = state.get(); });
-        })).is_err());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                state.update(|_| {
+                    let _ = state.get();
+                });
+            }))
+            .is_err()
+        );
         assert_eq!(state.get(), 11);
     }
 
@@ -2922,10 +2928,7 @@ mod tests {
         // I — owner first, then both uncovered readers in deterministic
         // (path) order.
         state.set(1);
-        assert_eq!(
-            rt.schedule_compute(),
-            vec![owner, reader1, reader2]
-        );
+        assert_eq!(rt.schedule_compute(), vec![owner, reader1, reader2]);
     }
 
     #[test]
@@ -3127,7 +3130,10 @@ mod tests {
         let initial = rt.element(
             &root.child(0, Key::none()),
             "Text",
-            vec![("text".into(), PropValue::Str(format!("count={}", count.get())))],
+            vec![(
+                "text".into(),
+                PropValue::Str(format!("count={}", count.get())),
+            )],
         );
         rt.render_commit(&root);
 
@@ -3151,7 +3157,10 @@ mod tests {
         assert_eq!(rt.dirty_count(), 1);
         assert_eq!(rt.schedule_execute(), 1);
         assert_eq!(rt.dirty_count(), 0);
-        assert_eq!(rt.tree_root().unwrap().render(), "Text(text: \"count=42\")\n");
+        assert_eq!(
+            rt.tree_root().unwrap().render(),
+            "Text(text: \"count=42\")\n"
+        );
         assert_eq!(*log.borrow(), vec!["update"]);
     }
 
@@ -3175,7 +3184,10 @@ mod tests {
                 let n = rt.element(
                     &child_ctx.child(0, Key::none()),
                     "Text",
-                    vec![("text".into(), PropValue::Str(format!("c={}", c_state.get())))],
+                    vec![(
+                        "text".into(),
+                        PropValue::Str(format!("c={}", c_state.get())),
+                    )],
                 );
                 rt.render_commit(&child_ctx);
                 n

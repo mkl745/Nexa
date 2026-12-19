@@ -24,21 +24,16 @@ pub mod input;
 pub mod renderer;
 pub mod scene;
 
-pub use display_list::{
-    Command, DisplayList, LIST_VERSION, emit_display_list,
-};
+pub use display_list::{Command, DisplayList, LIST_VERSION, emit_display_list};
 pub use input::{
-    DispatchOutcome, HitOutcome, NormalizedInput, dispatch_input, hit_test,
-    hit_test_px,
+    DispatchOutcome, HitOutcome, NormalizedInput, dispatch_input, hit_test, hit_test_px,
 };
 pub use renderer::{
-    Capabilities, DensityRatio, DeviceRect, RenderError, Renderer,
-    frame_to_px, lu_to_px, px_to_lu,
+    Capabilities, DensityRatio, DeviceRect, RenderError, Renderer, frame_to_px, lu_to_px, px_to_lu,
 };
 pub use scene::{
-    Content, Interaction, LeafPresentation, NativeSlotKind, SCENE_VERSION,
-    Scene, SceneDiagnostic, SceneError, SceneKind, SceneNode, SceneViewport,
-    TextBinding, build_scene,
+    Content, Interaction, LeafPresentation, NativeSlotKind, SCENE_VERSION, Scene, SceneDiagnostic,
+    SceneError, SceneKind, SceneNode, SceneViewport, TextBinding, build_scene,
 };
 
 #[cfg(test)]

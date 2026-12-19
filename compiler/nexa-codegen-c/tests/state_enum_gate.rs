@@ -255,8 +255,14 @@ pub component PartialMove() {{
     let diagnostic = &diagnostics.as_slice()[0];
     assert_eq!(diagnostic.code, E_CODEGEN);
     assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert!(diagnostic.message.contains("partial move"), "{diagnostic:?}");
-    assert!(diagnostic.message.contains("Core drop-flag limitation"), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains("partial move"),
+        "{diagnostic:?}"
+    );
+    assert!(
+        diagnostic.message.contains("Core drop-flag limitation"),
+        "{diagnostic:?}"
+    );
     assert!(diagnostic.primary_span.is_some(), "{diagnostic:?}");
     assert!(matches!(method, "set" | "replace"));
 }
@@ -274,7 +280,11 @@ fn mutex_state_payload_is_rejected_without_changing_enum_gate() {
     let diagnostic = &diagnostics.as_slice()[0];
     assert_eq!(diagnostic.code, E_CODEGEN);
     assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert!(diagnostic.message.contains("interior-mutable type cannot be a State payload"));
+    assert!(
+        diagnostic
+            .message
+            .contains("interior-mutable type cannot be a State payload")
+    );
     assert!(diagnostic.message.contains("OQ-UI-18"));
 }
 

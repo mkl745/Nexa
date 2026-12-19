@@ -409,12 +409,25 @@ impl<'a> CEmitter<'a> {
     /// A State handle can occur in a signature without any slot or operation.
     /// Check retained State instantiations as a final backstop as well.
     fn check_state_handle_types(&mut self) {
-        let handles: Vec<_> = self.program.types.adts.iter()
+        let handles: Vec<_> = self
+            .program
+            .types
+            .adts
+            .iter()
             .filter(|adt| adt.source_def == Some(DEF_UI_STATE))
-            .filter_map(|adt| adt.type_args.first().copied().map(|payload| (adt.id, payload, adt.span)))
+            .filter_map(|adt| {
+                adt.type_args
+                    .first()
+                    .copied()
+                    .map(|payload| (adt.id, payload, adt.span))
+            })
             .collect();
         for (id, payload, fallback) in handles {
-            let span = self.program.functions.iter().flat_map(|f| f.locals.iter())
+            let span = self
+                .program
+                .functions
+                .iter()
+                .flat_map(|f| f.locals.iter())
                 .find(|local| matches!(self.types().get(local.ty), MirTy::Adt(aid) if *aid == id))
                 .map_or(fallback, |local| local.span);
             self.check_state_interior_payload(payload, span);
@@ -510,8 +523,7 @@ impl<'a> CEmitter<'a> {
         match self.types().get(tid) {
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(*aid);
-                adt.role == AdtRole::Opaque
-                    && adt.display_name.split('<').next() == Some("Node")
+                adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Node")
             }
             _ => false,
         }
@@ -539,10 +551,13 @@ impl<'a> CEmitter<'a> {
             MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => true,
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(aid).clone();
-                adt.fields.iter().any(|f| self.contains_ui_handle(f.ty, seen))
-                    || adt.variants.iter().any(|v| {
-                        v.fields.iter().any(|&f| self.contains_ui_handle(f, seen))
-                    })
+                adt.fields
+                    .iter()
+                    .any(|f| self.contains_ui_handle(f.ty, seen))
+                    || adt
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|&f| self.contains_ui_handle(f, seen)))
             }
             _ => false,
         }
@@ -550,8 +565,7 @@ impl<'a> CEmitter<'a> {
 
     fn is_ui_handler_adt(&self, aid: AdtId) -> bool {
         let adt = self.types().adt(aid);
-        adt.role == AdtRole::Opaque
-            && adt.display_name.split('<').next() == Some("Handler")
+        adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Handler")
     }
 
     /// [`Self::is_ui_handle_adt`] for a type id.
@@ -746,11 +760,7 @@ impl<'a> CEmitter<'a> {
     /// Emits an escaping handler's per-closure erase adapter and returns the
     /// adapter name plus optional generated env-drop callback. The runtime
     /// copies the stack-local env passed at the create site.
-    fn ui_handler_glue(
-        &mut self,
-        closure_ty: MirTyId,
-        span: Span,
-    ) -> Option<(String, String)> {
+    fn ui_handler_glue(&mut self, closure_ty: MirTyId, span: Span) -> Option<(String, String)> {
         let cid = match *self.types().get(closure_ty) {
             MirTy::Closure(cid) => cid,
             _ => {
@@ -2423,7 +2433,11 @@ impl<'a> CEmitter<'a> {
                 };
                 let out_c = self.c_ty(out_ty);
                 let Some(af) = f.async_frame.as_ref() else {
-                    self.err(E_CODEGEN, term.span, "`await` outside an async fn".to_string());
+                    self.err(
+                        E_CODEGEN,
+                        term.span,
+                        "`await` outside an async fn".to_string(),
+                    );
                     return;
                 };
                 let taken = af.state_count;
@@ -2436,10 +2450,7 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "    if (fr->await_{state}.poll(fr->await_{state}.frame, false) == NX_UI_TASK_PENDING) return NX_UI_TASK_PENDING;"
                 );
-                let _ = writeln!(
-                    self.out,
-                    "    {dst} = *({out_c} *)fr->await_{state}.out;"
-                );
+                let _ = writeln!(self.out, "    {dst} = *({out_c} *)fr->await_{state}.out;");
                 // The output is moved out; mark the callee frame TAKEN so its
                 // drop glue frees the frame without dropping the output again.
                 let _ = writeln!(
@@ -2552,10 +2563,7 @@ impl<'a> CEmitter<'a> {
         }
         self.out.push_str("};\n");
 
-        let _ = writeln!(
-            self.out,
-            "static int {poll}(void *env, bool cancelled);"
-        );
+        let _ = writeln!(self.out, "static int {poll}(void *env, bool cancelled);");
         let _ = writeln!(self.out, "static void {drop_name}(void *env);");
 
         // Poll: entry dispatch on the saved state.

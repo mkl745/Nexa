@@ -861,12 +861,11 @@ fn get_clone_on_non_copy_payload_uses_clone_glue() {
              let x: String = s.get_clone()",
         "Text(text: \"x\")",
     );
-    let (c, verified) = emit_source("get_clone_string", &source)
-        .expect("State::get_clone on String must emit");
+    let (c, verified) =
+        emit_source("get_clone_string", &source).expect("State::get_clone on String must emit");
     let id = id_for(&verified, MirTy::String);
     assert!(
-        c.contains("nx_ui_state_read(")
-            && c.contains(&format!("nx_clone_{id}(&_sc")),
+        c.contains("nx_ui_state_read(") && c.contains(&format!("nx_clone_{id}(&_sc")),
         "non-Copy get_clone must read the slot and call its deep-clone fn:\n{c}"
     );
 }

@@ -21,12 +21,10 @@ use nexa_ui::layout::{
     Direction, LayoutMeasurements, Lu, NodeId, Size, TextMetrics, Viewport, layout_committed,
 };
 use nexa_ui::nav::{
-    Animation, AnimationClock, Easing, NavOutcome, NavStack, RouteParams,
-    TransitionKind, TransitionState, transition_transforms,
+    Animation, AnimationClock, Easing, NavOutcome, NavStack, RouteParams, TransitionKind,
+    TransitionState, transition_transforms,
 };
-use nexa_ui::render::{
-    NormalizedInput, build_scene, dispatch_input, emit_display_list,
-};
+use nexa_ui::render::{NormalizedInput, build_scene, dispatch_input, emit_display_list};
 use nexa_ui::text::{FontScale, TextPipeline};
 use nexa_ui::{Context, Key, Node, PropValue, UiRuntime};
 

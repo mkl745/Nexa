@@ -2,8 +2,7 @@
 //! `ACCESSIBILITY.md` §11.2 plus the A11Y-INV-* invariants.
 
 use crate::a11y::{
-    build_semantics, focus_order, next_focus, prev_focus, resolve_focus, SemanticsIr,
-    SemanticRole,
+    SemanticRole, SemanticsIr, build_semantics, focus_order, next_focus, prev_focus, resolve_focus,
 };
 use crate::layout::{
     Direction, LayoutIr, LayoutMeasurements, NodeId, TextMetrics, Viewport, layout_committed,
@@ -70,7 +69,10 @@ fn fixture() -> Node {
             node(
                 "Button",
                 root_ctx.child(4, Key::from_str("delete")),
-                vec![("label", str_prop("Delete")), ("enabled", PropValue::Bool(false))],
+                vec![
+                    ("label", str_prop("Delete")),
+                    ("enabled", PropValue::Bool(false)),
+                ],
                 vec![],
             ),
             node(
@@ -82,7 +84,10 @@ fn fixture() -> Node {
             node(
                 "Image",
                 root_ctx.child(6, Key::from_str("hero")),
-                vec![("a11y_label", str_prop("Hero photo")), ("source", str_prop("hero.png"))],
+                vec![
+                    ("a11y_label", str_prop("Hero photo")),
+                    ("source", str_prop("hero.png")),
+                ],
                 vec![],
             ),
             node(
@@ -142,7 +147,8 @@ fn measurements_for(tree: &Node) -> LayoutMeasurements {
     fn walk(node: &Node, measurements: &mut LayoutMeasurements) {
         if node.kind == "Scroll" {
             // Scroll offsets are explicit inputs too (no engine-side state).
-            measurements.set_scroll_offset(NodeId::from_context(&node.ctx), crate::layout::Lu::ZERO);
+            measurements
+                .set_scroll_offset(NodeId::from_context(&node.ctx), crate::layout::Lu::ZERO);
         }
         if matches!(node.kind.as_str(), "TextField" | "Image") {
             measurements
@@ -179,16 +185,13 @@ fn layout_of(tree: &Node, scale: FontScale) -> (LayoutIr, TextPipeline) {
 
 fn semantics_of(tree: &Node, focus: Option<&NodeId>) -> SemanticsIr {
     let (ir, pipeline) = layout_of(tree, FontScale::One);
-    build_semantics(
-        tree,
-        &ir,
-        Direction::Ltr,
-        focus,
-        pipeline.metrics_id(),
-    )
+    build_semantics(tree, &ir, Direction::Ltr, focus, pipeline.metrics_id())
 }
 
-fn find_role<'a>(node: &'a crate::a11y::SemanticNode, role: SemanticRole) -> Vec<&'a crate::a11y::SemanticNode> {
+fn find_role<'a>(
+    node: &'a crate::a11y::SemanticNode,
+    role: SemanticRole,
+) -> Vec<&'a crate::a11y::SemanticNode> {
     let mut found = Vec::new();
     if node.role == role {
         found.push(node);
@@ -240,7 +243,10 @@ fn t_a11y_dump_golden_and_determinism() {
     );
     // Provenance envelope (§3.1).
     assert_eq!(first.version, 1);
-    assert_eq!(first.layout_version, 1, "accompanies LayoutIr model_version 1");
+    assert_eq!(
+        first.layout_version, 1,
+        "accompanies LayoutIr model_version 1"
+    );
     assert_eq!(first.viewport_dir, Direction::Ltr);
 }
 
@@ -426,7 +432,11 @@ fn t_a11y_focus_traversal_wrap_and_loss() {
             != NodeId::from_context(&root_ctx.child(3, Key::from_str("save")))
     });
     let rebuilt_ir = semantics_of(&rebuilt, None);
-    assert_eq!(resolve_focus(&rebuilt_ir, Some(&save)), None, "cleared to none");
+    assert_eq!(
+        resolve_focus(&rebuilt_ir, Some(&save)),
+        None,
+        "cleared to none"
+    );
     // While still mounted, resolve keeps it.
     assert_eq!(resolve_focus(&ir, Some(&save)), Some(save.clone()));
     assert_eq!(resolve_focus(&ir, Some(&delete)), None, "never focusable");
@@ -453,12 +463,22 @@ fn t_a11y_nogeo_focus_changes_no_geometry() {
     let tree = fixture();
     let (ir_a, pipeline) = layout_of(&tree, FontScale::One);
     let (ir_b, _) = layout_of(&tree, FontScale::One);
-    assert_eq!(ir_a.to_json(), ir_b.to_json(), "layout bytes are focus-free");
+    assert_eq!(
+        ir_a.to_json(),
+        ir_b.to_json(),
+        "layout bytes are focus-free"
+    );
 
     let root_ctx = Context::root().child(1, Key::from_str("app"));
     let save = NodeId::from_context(&root_ctx.child(3, Key::from_str("save")));
     let none = build_semantics(&tree, &ir_a, Direction::Ltr, None, pipeline.metrics_id());
-    let focused = build_semantics(&tree, &ir_a, Direction::Ltr, Some(&save), pipeline.metrics_id());
+    let focused = build_semantics(
+        &tree,
+        &ir_a,
+        Direction::Ltr,
+        Some(&save),
+        pipeline.metrics_id(),
+    );
     assert_ne!(
         none.to_json(),
         focused.to_json(),
@@ -508,20 +528,16 @@ fn t_a11y_scale_ladder_relayouts_without_clipping() {
     // relayout (taller frames), the §8.2 line-height invariant holds at
     // every step, and §7.4 — the engine never clips text to fit; overflow is
     // reported instead.
-    let ids: Vec<String> = [
-        FontScale::One,
-        FontScale::OneAndAHalf,
-        FontScale::Two,
-    ]
-    .iter()
-    .map(|scale| {
-        TextPipeline::bundled(*scale)
-            .expect("pipeline")
-            .metrics_id()
-            .0
-            .clone()
-    })
-    .collect();
+    let ids: Vec<String> = [FontScale::One, FontScale::OneAndAHalf, FontScale::Two]
+        .iter()
+        .map(|scale| {
+            TextPipeline::bundled(*scale)
+                .expect("pipeline")
+                .metrics_id()
+                .0
+                .clone()
+        })
+        .collect();
     assert_ne!(ids[0], ids[1]);
     assert_ne!(ids[1], ids[2]);
     assert_ne!(ids[0], ids[2]);
@@ -533,7 +549,10 @@ fn t_a11y_scale_ladder_relayouts_without_clipping() {
     // line heights are asserted through the relayout below.
     for scale in [FontScale::One, FontScale::OneAndAHalf, FontScale::Two] {
         let pipeline = TextPipeline::bundled(scale).expect("pipeline");
-        let lh = pipeline.typography().role(crate::layout::TextRole::Body).line_height_lu();
+        let lh = pipeline
+            .typography()
+            .role(crate::layout::TextRole::Body)
+            .line_height_lu();
         assert!(lh.raw() > 0, "{scale:?} has a positive line height");
     }
 
@@ -557,9 +576,7 @@ fn t_a11y_scale_ladder_relayouts_without_clipping() {
     }
     let heights: Vec<i32> = [FontScale::One, FontScale::OneAndAHalf, FontScale::Two]
         .iter()
-        .map(|scale| {
-            box_height(&layout_of(&tree, *scale).0, &welcome).expect("welcome box")
-        })
+        .map(|scale| box_height(&layout_of(&tree, *scale).0, &welcome).expect("welcome box"))
         .collect();
     assert!(
         heights[1] > heights[0] && heights[2] > heights[1],
@@ -640,8 +657,12 @@ fn t_a11y_high_contrast_is_a_host_input() {
         dark.color(&token).expect("same token names");
     }
     // Focus ring meets the high-contrast >=4.5:1 target against the surface.
-    let ring = light.color(&TokenId::new(color_tokens::FOCUS_RING)).expect("ring");
-    let surface = light.color(&TokenId::new(color_tokens::SURFACE)).expect("surface");
+    let ring = light
+        .color(&TokenId::new(color_tokens::FOCUS_RING))
+        .expect("ring");
+    let surface = light
+        .color(&TokenId::new(color_tokens::SURFACE))
+        .expect("surface");
     assert!(contrast_ratio(ring, surface) >= 4.5);
 }
 
@@ -682,15 +703,27 @@ fn t_a11y_root_anchor_column_wrapper_exception() {
     let tree = fixture();
     let ir = semantics_of(&tree, None);
     let root_ctx = Context::root().child(1, Key::from_str("app"));
-    assert_eq!(ir.root.id, NodeId::from_context(&root_ctx), "committed root id");
-    assert_eq!(ir.root.role, SemanticRole::Container, "reserved role, wrapper only");
+    assert_eq!(
+        ir.root.id,
+        NodeId::from_context(&root_ctx),
+        "committed root id"
+    );
+    assert_eq!(
+        ir.root.role,
+        SemanticRole::Container,
+        "reserved role, wrapper only"
+    );
     assert!(ir.root.label.is_none());
     assert!(!ir.root.focusable);
     assert!(ir.root.focus_order.is_none());
     // Surviving descendants attach under it in committed order: Welcome,
     // Secrets, save, delete, query, hero, deco, Scroll, ghost (Spacer and
     // the Column body inside Scroll are pruned; blank/more nest there).
-    assert_eq!(ir.root.children.len(), 9, "top-level survivors under the wrapper");
+    assert_eq!(
+        ir.root.children.len(),
+        9,
+        "top-level survivors under the wrapper"
+    );
     assert_eq!(
         ir.root.children[0].id,
         NodeId::from_context(&root_ctx.child(1, Key::from_str("welcome")))

@@ -16,10 +16,10 @@ mod sha256;
 mod shaped;
 mod typography;
 
-pub use fonts::{BundledFace, FontLoadError, FontSlot, FontStack, FONT_COUNT};
+pub use fonts::{BundledFace, FONT_COUNT, FontLoadError, FontSlot, FontStack};
 pub use shaped::{Glyph, GlyphRun, ScriptId, ShapedLine, ShapedText};
 pub use typography::{
-    FontScale, RoleMetrics, TypographyError, TypographyTable, LINE_HEIGHT_DEN, LINE_HEIGHT_NUM,
+    FontScale, LINE_HEIGHT_DEN, LINE_HEIGHT_NUM, RoleMetrics, TypographyError, TypographyTable,
 };
 
 use std::cell::RefCell;
@@ -29,12 +29,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use unicode_bidi::{BidiInfo, Level, ParagraphInfo};
-use unicode_linebreak::{linebreaks, BreakOpportunity};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_script::UnicodeScript;
 
 use crate::layout::{
-    Lu, MetricsId, TextDirection, TextMeasureError, TextMetrics, TextRequest, TextResult,
-    TextRole,
+    Lu, MetricsId, TextDirection, TextMeasureError, TextMetrics, TextRequest, TextResult, TextRole,
 };
 
 /// Documented cache capacity (§11): bounded, clearable, output-identical.
@@ -311,22 +310,23 @@ impl TextPipeline {
         let bidi = BidiInfo::new(request.utf8, Some(base_level));
         let itemised = self.itemise(request.utf8, &bidi, role_metrics.weight);
 
-        let line_ranges = plan_lines(
-            request.utf8,
-            request.max_width,
-            &mut |candidate: Range<usize>| -> Result<i64, TextShapeError> {
-                Ok(self
-                    .shape_line(request.utf8, candidate, &bidi, &itemised, size)?
-                    .advance_true)
-            },
-        )?;
+        let line_ranges = plan_lines(request.utf8, request.max_width, &mut |candidate: Range<
+            usize,
+        >|
+         -> Result<
+            i64,
+            TextShapeError,
+        > {
+            Ok(self
+                .shape_line(request.utf8, candidate, &bidi, &itemised, size)?
+                .advance_true)
+        })?;
 
         // §8.2 metrics.
         let primary = self.stack.primary_face(role_metrics.weight);
         let upem = i64::from(primary.ttf.units_per_em());
-        let first_baseline = Lu::from_raw(
-            (i64::from(primary.ttf.ascender()) * i64::from(size.raw()) / upem) as i32,
-        );
+        let first_baseline =
+            Lu::from_raw((i64::from(primary.ttf.ascender()) * i64::from(size.raw()) / upem) as i32);
         let line_count = u32::try_from(line_ranges.len()).map_err(|_| TextShapeError::Overflow)?;
         let height_raw = i64::from(line_count) * i64::from(line_height.raw());
         let height = i32::try_from(height_raw).map_err(|_| TextShapeError::Overflow)?;
@@ -343,8 +343,8 @@ impl TextPipeline {
             }
             widest = widest.max(i64::from(line.advance.raw()));
             let offset = i64::try_from(index).map_err(|_| TextShapeError::Overflow)?;
-            let baseline_y = i64::from(first_baseline.raw())
-                + offset * i64::from(line_height.raw());
+            let baseline_y =
+                i64::from(first_baseline.raw()) + offset * i64::from(line_height.raw());
             lines.push(ShapedLine {
                 baseline_y: Lu::from_raw(
                     i32::try_from(baseline_y).map_err(|_| TextShapeError::Overflow)?,
@@ -520,8 +520,8 @@ impl TextPipeline {
             }
 
             for piece in pieces {
-                let piece_range = piece.range.start.max(visual_run.start)
-                    ..piece.range.end.min(visual_run.end);
+                let piece_range =
+                    piece.range.start.max(visual_run.start)..piece.range.end.min(visual_run.end);
                 if piece_range.start >= piece_range.end {
                     continue;
                 }
@@ -604,9 +604,7 @@ impl TextPipeline {
             let x_offset = scale(position.x_offset);
             let y_offset = scale(position.y_offset);
             let x_advance = scale(position.x_advance);
-            let glyph_x = origin_x
-                + i64::from(local_pen)
-                + i64::from(x_offset);
+            let glyph_x = origin_x + i64::from(local_pen) + i64::from(x_offset);
             glyphs.push(Glyph {
                 id: u16::try_from(info.glyph_id).expect("glyph ids fit u16"),
                 x: Lu::from_raw(i32::try_from(glyph_x).map_err(|_| TextShapeError::Overflow)?),

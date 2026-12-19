@@ -1,21 +1,39 @@
-use crate::android::lifecycle::{
-    ActivityEvent, AndroidLifecycleAction, map_activity_event,
-};
+use crate::android::lifecycle::{ActivityEvent, AndroidLifecycleAction, map_activity_event};
 use crate::android::project::{
-    AndroidAbi, AndroidPermission, AndroidProjectConfig,
-    generate_android_manifest, generate_app_build_gradle,
-    generate_settings_gradle,
+    AndroidAbi, AndroidPermission, AndroidProjectConfig, generate_android_manifest,
+    generate_app_build_gradle, generate_settings_gradle,
 };
 
 #[test]
 fn activity_lifecycle_maps_to_nexa_actions() {
-    assert_eq!(map_activity_event(ActivityEvent::Create), AndroidLifecycleAction::MountRoot);
-    assert_eq!(map_activity_event(ActivityEvent::Start), AndroidLifecycleAction::SurfaceStart);
-    assert_eq!(map_activity_event(ActivityEvent::Resume), AndroidLifecycleAction::ResumeFrames);
-    assert_eq!(map_activity_event(ActivityEvent::Pause), AndroidLifecycleAction::PauseFrames);
-    assert_eq!(map_activity_event(ActivityEvent::Stop), AndroidLifecycleAction::SuspendPresentation);
-    assert_eq!(map_activity_event(ActivityEvent::Destroy), AndroidLifecycleAction::ShutdownTree);
-    assert_eq!(map_activity_event(ActivityEvent::BackPressed), AndroidLifecycleAction::NavigateBack);
+    assert_eq!(
+        map_activity_event(ActivityEvent::Create),
+        AndroidLifecycleAction::MountRoot
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::Start),
+        AndroidLifecycleAction::SurfaceStart
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::Resume),
+        AndroidLifecycleAction::ResumeFrames
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::Pause),
+        AndroidLifecycleAction::PauseFrames
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::Stop),
+        AndroidLifecycleAction::SuspendPresentation
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::Destroy),
+        AndroidLifecycleAction::ShutdownTree
+    );
+    assert_eq!(
+        map_activity_event(ActivityEvent::BackPressed),
+        AndroidLifecycleAction::NavigateBack
+    );
 }
 
 #[test]

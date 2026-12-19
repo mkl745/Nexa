@@ -1186,15 +1186,25 @@ pub component Host() {
     let f = frames(&stdout);
     assert_eq!(f.len(), 4, "{stdout}");
     for k in 0..4 {
-        assert!(f[k].iter().any(|l| l == "DIRTY 0"), "dirty at {k}\n{stdout}");
+        assert!(
+            f[k].iter().any(|l| l == "DIRTY 0"),
+            "dirty at {k}\n{stdout}"
+        );
     }
-    assert_eq!(markers(&f[0]), vec!["R:Wrap"], "child-only render\n{stdout}");
+    assert_eq!(
+        markers(&f[0]),
+        vec!["R:Wrap"],
+        "child-only render\n{stdout}"
+    );
     assert!(tree_at(&f, 1).contains("inner"), "children kept\n{stdout}");
     assert!(tree_at(&f, 1).contains("Text(text: 1"), "{stdout}");
     assert_eq!(markers(&f[1]), vec!["R:Wrap"], "{stdout}");
     assert!(tree_at(&f, 2).contains("inner"), "children kept\n{stdout}");
     assert!(tree_at(&f, 2).contains("Text(text: 2"), "{stdout}");
-    assert!(markers(&f[2]).is_empty(), "no-op frame renders nothing\n{stdout}");
+    assert!(
+        markers(&f[2]).is_empty(),
+        "no-op frame renders nothing\n{stdout}"
+    );
     assert_eq!(tree_at(&f, 2), tree_at(&f, 3), "{stdout}");
 }
 
@@ -1232,7 +1242,10 @@ pub component Host() {
     let f = frames(&stdout);
     assert_eq!(f.len(), 7, "{stdout}");
     for k in 0..7 {
-        assert!(f[k].iter().any(|l| l == "DIRTY 0"), "dirty at {k}\n{stdout}");
+        assert!(
+            f[k].iter().any(|l| l == "DIRTY 0"),
+            "dirty at {k}\n{stdout}"
+        );
     }
     assert!(tree_at(&f, 1).contains("Text(text: 100"), "{stdout}");
     assert_eq!(markers(&f[1]), vec!["R:host", "R:Toggle"], "{stdout}");
@@ -1241,7 +1254,10 @@ pub component Host() {
     assert_eq!(markers(&f[2]), vec!["R:Toggle"], "{stdout}");
     assert!(!tree_at(&f, 3).contains("Text(text: 101"), "{stdout}");
     assert_eq!(markers(&f[3]), vec!["R:host", "R:Toggle"], "{stdout}");
-    assert!(!tree_at(&f, 4).contains("Text(text: 10"), "closed: nothing shown\n{stdout}");
+    assert!(
+        !tree_at(&f, 4).contains("Text(text: 10"),
+        "closed: nothing shown\n{stdout}"
+    );
     assert_eq!(markers(&f[4]), vec!["R:Toggle"], "{stdout}");
     assert!(tree_at(&f, 5).contains("Text(text: 102"), "{stdout}");
     assert!(!tree_at(&f, 5).contains("Text(text: 101"), "{stdout}");
@@ -1315,7 +1331,10 @@ pub component Host() {
     assert!(tree_at(&f, 1).contains("inner"), "{stdout}");
     assert!(!tree_at(&f, 2).contains("inner"), "unmounted\n{stdout}");
     assert!(!tree_at(&f, 2).contains("toggle"), "unmounted\n{stdout}");
-    assert!(!tree_at(&f, 3).contains("inner"), "remount starts closed\n{stdout}");
+    assert!(
+        !tree_at(&f, 3).contains("inner"),
+        "remount starts closed\n{stdout}"
+    );
     assert!(tree_at(&f, 3).contains("toggle"), "{stdout}");
 }
 

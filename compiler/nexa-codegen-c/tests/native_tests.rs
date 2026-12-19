@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput,
-    E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec,
-    discover_toolchain,
+    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, CodegenOutput, E_CODEGEN,
+    E_UNSUPPORTED_PROFILE, OverflowMode, RuntimeProfile, Sanitizer, TargetSpec, discover_toolchain,
     sha256,
 };
 use nexa_codegen_c::C11Backend;
@@ -754,7 +753,10 @@ fn ui_component_in_server_profile_builds_object() {
         !c.contains("nx_ui_handler_new((nx_ui_thunk)"),
         "generated Handler::new must not use the legacy thunk ABI"
     );
-    assert!(c.contains("_nx_handler_adapter_"), "per-closure adapter emitted");
+    assert!(
+        c.contains("_nx_handler_adapter_"),
+        "per-closure adapter emitted"
+    );
     assert!(
         c.lines().any(|line| {
             line.contains("nx_ui_handler_new_erased(_nx_handler_adapter_")
@@ -762,7 +764,10 @@ fn ui_component_in_server_profile_builds_object() {
         }),
         "all-Copy captured env must use NULL drop glue"
     );
-    assert!(c.contains("nx_ui_handler_drop(*p)"), "Handler drop helper emitted");
+    assert!(
+        c.contains("nx_ui_handler_drop(*p)"),
+        "Handler drop helper emitted"
+    );
     assert!(c.contains("nx_ui_element(_"), "element call");
     assert!(c.contains("nx_ui_context_child(_"), "context child call");
     let _ = fs::remove_dir_all(&dir);
@@ -818,13 +823,19 @@ fn erased_handler_adapter_call_and_owned_env_drop_end_to_end() {
         }),
         "non-Copy String environment must register generated drop glue"
     );
-    assert!(c.contains("nx_ui_handler_call("), "Handler::call reaches handle ABI");
+    assert!(
+        c.contains("nx_ui_handler_call("),
+        "Handler::call reaches handle ABI"
+    );
     assert!(
         c.lines()
             .any(|line| line.contains("nx_ui_handler_call_with_drop(*(")),
         "drop-needing event calls use call_with_drop"
     );
-    assert!(c.contains("nx_ui_handler_drop(*p)"), "Handler scope-drop helper");
+    assert!(
+        c.contains("nx_ui_handler_drop(*p)"),
+        "Handler scope-drop helper"
+    );
     assert!(!c.contains("nx_ui_handler_new((nx_ui_thunk)"));
     c.push_str(
         r#"
@@ -844,9 +855,17 @@ int main(void) {
     let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
     let comp = Command::new(&tc.cc)
         .args([
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-            "-Wno-unused-label", "-Wno-unused-but-set-variable", "-Wno-unused-variable",
-            "-Wno-unused-parameter", "-fsanitize=address", "-fno-omit-frame-pointer",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fsanitize=address",
+            "-fno-omit-frame-pointer",
         ])
         .arg(&c_path)
         .arg("-o")
@@ -1119,8 +1138,7 @@ fn state_replace_emits_read_then_write_for_copy_types() {
     let pair_count = lines
         .windows(2)
         .filter(|w| {
-            w[0].contains("nx_ui_state_read_untracked(_a")
-                && w[1].contains("nx_ui_state_write(_a")
+            w[0].contains("nx_ui_state_read_untracked(_a") && w[1].contains("nx_ui_state_write(_a")
         })
         .count();
     assert!(
@@ -1508,7 +1526,10 @@ fn assert_state_non_copy_rejected(
         "expected E0920 with {expected_message:?}, got {:?}",
         err
     );
-    assert!(!obj.exists(), "rejected state operation produced an artifact");
+    assert!(
+        !obj.exists(),
+        "rejected state operation produced an artifact"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1694,10 +1715,22 @@ fn state_with_emits_typed_adapters_for_copy_types() {
         c.matches("static void _ui_with_adapter_").count() >= 5,
         "expected one typed adapter per with call:\n{c}"
     );
-    assert!(c.contains("nx_ui_state_with("), "missing runtime call:\n{c}");
-    assert!(c.contains("(const int32_t *)slot"), "missing I32 adapter cast");
-    assert!(c.contains("(const bool *)slot"), "missing Bool adapter cast");
-    assert!(c.contains("(const float *)slot"), "missing F32 adapter cast");
+    assert!(
+        c.contains("nx_ui_state_with("),
+        "missing runtime call:\n{c}"
+    );
+    assert!(
+        c.contains("(const int32_t *)slot"),
+        "missing I32 adapter cast"
+    );
+    assert!(
+        c.contains("(const bool *)slot"),
+        "missing Bool adapter cast"
+    );
+    assert!(
+        c.contains("(const float *)slot"),
+        "missing F32 adapter cast"
+    );
     assert!(c.contains("*(nx_unit *)out"), "missing unit result adapter");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1787,8 +1820,10 @@ fn state_with_borrowed_result_rejected_at_codegen() {
     )
     .expect_err("a with result borrowing the slot must be rejected");
     assert!(
-        err.as_slice().iter().any(|d| d.code == E_CODEGEN
-            && d.message.contains("result must not borrow from the slot")),
+        err.as_slice()
+            .iter()
+            .any(|d| d.code == E_CODEGEN
+                && d.message.contains("result must not borrow from the slot")),
         "expected the with escape guard, got {:?}",
         err
     );
@@ -1825,8 +1860,11 @@ fn state_with_owned_result_end_to_end() {
 
 #[test]
 fn state_with_same_slot_write_panics_end_to_end() {
-    check_state_panic("state_with_reentrant_write", "n.with(|v| n.set(*v))",
-        "reentrant ui state write during with");
+    check_state_panic(
+        "state_with_reentrant_write",
+        "n.with(|v| n.set(*v))",
+        "reentrant ui state write during with",
+    );
 }
 
 #[test]
@@ -1838,12 +1876,17 @@ fn state_update_reentrancy_end_to_end() {
         ("replace", "n.replace(2)"),
         ("update", "n.update(|x| ())"),
     ] {
-        check_state_panic(&format!("update_{name}"),
+        check_state_panic(
+            &format!("update_{name}"),
             &format!("n.update(|v| {{ let ignored = {nested}; }})"),
-            "reentrant ui state access during update");
+            "reentrant ui state access during update",
+        );
     }
-    check_state_panic("with_update", "n.with(|v| n.update(|x| ()))",
-        "reentrant ui state write during with");
+    check_state_panic(
+        "with_update",
+        "n.with(|v| n.update(|x| ()))",
+        "reentrant ui state write during with",
+    );
 }
 
 fn check_state_panic(name: &str, expr: &str, diagnostic: &str) {
@@ -1917,10 +1960,12 @@ int main(void) {
         String::from_utf8_lossy(&comp.stderr)
     );
     let run = Command::new(&bin).output().expect("exec failed");
-    assert!(!run.status.success(), "same-slot write unexpectedly succeeded");
     assert!(
-        String::from_utf8_lossy(&run.stderr)
-            .contains(diagnostic),
+        !run.status.success(),
+        "same-slot write unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains(diagnostic),
         "unexpected reentrancy diagnostic: {}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -1929,7 +1974,10 @@ int main(void) {
 
 #[test]
 fn state_with_captures_borrow_property_end_to_end() {
-    check_property_capture("state_with_property", "let result: Bool = current.with(|v| !*v && *flag)");
+    check_property_capture(
+        "state_with_property",
+        "let result: Bool = current.with(|v| !*v && *flag)",
+    );
 }
 
 #[test]
@@ -1957,7 +2005,8 @@ fn check_property_capture(name: &str, body: &str) {
             "        }\n",
             "    }\n",
             "}\n",
-        ).replace("BODY", body),
+        )
+        .replace("BODY", body),
     )
     .unwrap();
     let obj = dir.join("with-property.o");
@@ -2064,6 +2113,13 @@ pub component UpdateCopy() {
 
 #[test]
 fn state_update_non_copy_rejected() {
-    assert_state_non_copy_rejected("update_string", "BadUpdate", "String",
-        "String::from(\"a\")", "let result = value.update(|v| ())", "update", "String");
+    assert_state_non_copy_rejected(
+        "update_string",
+        "BadUpdate",
+        "String",
+        "String::from(\"a\")",
+        "let result = value.update(|v| ())",
+        "update",
+        "String",
+    );
 }

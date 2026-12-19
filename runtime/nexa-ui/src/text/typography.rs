@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::layout::{Lu, MetricsId, TextRole};
-use crate::text::fonts::{FontStack, FontSlot};
+use crate::text::fonts::{FontSlot, FontStack};
 
 /// Font-scale ladder from `ACCESSIBILITY.md` §7 (host input, integer-exact).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -258,16 +258,14 @@ impl TypographyTable {
         // (5) font scale.
         canonical.push_str(&format!("font_scale={}\n", self.font_scale.as_str()));
 
-        let digest = crate::text::sha256::hex(&crate::text::sha256::sha256(
-            canonical.as_bytes(),
-        ));
+        let digest = crate::text::sha256::hex(&crate::text::sha256::sha256(canonical.as_bytes()));
         MetricsId::new(format!("nexa-hb/1:{digest}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FontScale, TypographyTable, LINE_HEIGHT_DEN, LINE_HEIGHT_NUM};
+    use super::{FontScale, LINE_HEIGHT_DEN, LINE_HEIGHT_NUM, TypographyTable};
     use crate::layout::TextRole;
     use crate::text::fonts::FontStack;
 
@@ -288,10 +286,13 @@ mod tests {
         let naskh = &stack.faces()[2];
         let upem = i64::from(naskh.ttf.units_per_em());
         let required = (i64::from(naskh.ttf.ascender()) * i64::from(size.raw()) / upem
-            + i64::from(-naskh.ttf.descender()) * i64::from(size.raw())
-                / upem) as i32;
+            + i64::from(-naskh.ttf.descender()) * i64::from(size.raw()) / upem)
+            as i32;
         let three_halves = (i64::from(size.raw()) * 3 / 2) as i32;
-        assert!(required > three_halves, "expected violation, got {required}");
+        assert!(
+            required > three_halves,
+            "expected violation, got {required}"
+        );
         let seven_quarters = (i64::from(size.raw()) * i64::from(LINE_HEIGHT_NUM)
             / i64::from(LINE_HEIGHT_DEN)) as i32;
         assert!(seven_quarters >= required);
@@ -303,7 +304,11 @@ mod tests {
         let one = TypographyTable::built(FontScale::One, &stack).expect("table");
         let id_one = one.metrics_id(&stack);
         assert!(id_one.0.starts_with("nexa-hb/1:"), "{}", id_one.0);
-        assert_eq!(id_one, one.metrics_id(&stack), "stable for identical inputs");
+        assert_eq!(
+            id_one,
+            one.metrics_id(&stack),
+            "stable for identical inputs"
+        );
 
         let scaled = TypographyTable::built(FontScale::OneAndAHalf, &stack).expect("table");
         assert_ne!(id_one, scaled.metrics_id(&stack), "font scale is identity");
@@ -312,7 +317,11 @@ mod tests {
         let mut other = one.clone();
         other.body.line_height_num = 2;
         other.body.line_height_den = 1;
-        assert_ne!(id_one, other.metrics_id(&stack), "line-height rational is identity");
+        assert_ne!(
+            id_one,
+            other.metrics_id(&stack),
+            "line-height rational is identity"
+        );
 
         // Role lookup sanity.
         assert_eq!(one.role(TextRole::Heading).weight, 600);

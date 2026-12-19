@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 use crate::graphics::{TokenId, color_tokens, focus_ring_rect};
 use crate::layout::{Direction, NodeId, Rect};
 use crate::render::scene::{
-    Content, LeafPresentation, NativeSlotKind, Scene, SceneDiagnostic, SceneNode,
-    escape_json, node_id_str,
+    Content, LeafPresentation, NativeSlotKind, Scene, SceneDiagnostic, SceneNode, escape_json,
+    node_id_str,
 };
 use crate::text::ShapedText;
 
