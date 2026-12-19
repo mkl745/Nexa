@@ -10,12 +10,14 @@
 //! `FRAME n` marker and a tree dump before every input, so each test asserts the
 //! exact per-frame trace.
 //!
-//! Scope and findings (see `reports/PHASE_09_9B6A_REPORT.md`): the samples are
-//! exercised verbatim as root components. Composed child components are NOT
-//! registered with the scheduler by generated code, and borrowed props of a
-//! child are stored as pointers into the parent's render frame. Tests that
-//! need either are `#[ignore]`d with the exact reason. The guarded Pager
-//! variant is a documented test-only deviation that shows the runaway fix.
+//! Scope (9B.6a and 9B.6a-fix; see `reports/PHASE_09_9B6A_REPORT.md` and
+//! `reports/PHASE_09_9B6A_FIX_REPORT.md`): the samples are exercised verbatim as
+//! root components. Composed children with scalar or `take Handler` props are
+//! registered per parent call, re-render alone on their own writes, and read
+//! `borrow` scalars from runtime-owned storage. The composed shapes that are
+//! still blocked (non-Copy borrow props, non-Copy take props and children) are
+//! `#[ignore]`d with the exact reason. The guarded Pager variant is a
+//! documented test-only deviation.
 
 use std::fs;
 use std::path::PathBuf;
@@ -231,6 +233,7 @@ static int pump(void *host, nx_ui_event *out) {
     (void)host;
     printf("FRAME %zu\n", g_frame);
     nx_ui_dump(nx_ui_tree_root());
+    printf("DIRTY %zu\n", nx_ui_dirty_count());
     if (g_frame >= g_nsteps) return 0;
     const step_t *s = &g_steps[g_frame++];
     if (s->set_count >= 0) g_page_count = s->set_count;
@@ -348,6 +351,7 @@ fn tree_at(f: &[Vec<String>], k: usize) -> String {
                 || s.starts_with("M:")
                 || s.starts_with("R:")
                 || s.starts_with("P:"))
+                && !s.starts_with("DIRTY ")
                 && s.as_str() != "DRIVER_OK"
         })
         .cloned()
@@ -702,32 +706,51 @@ static uint64_t find_on_click(uint64_t node, const char *label) {
 }
 
 // ---------------------------------------------------------------------------
-// Composition — recorded gaps (ignored, not failures of the sample).
+// Composition (9B.6a-fix): child components are registered with the scheduler,
+// re-render alone on their own writes, and keep state across parent renders.
 // ---------------------------------------------------------------------------
 
-const TALLY_SRC: &str = r#"
-pub component Tally() {
+/// A named child with a scalar state and a render-count print (`let` runs
+/// once per render of the instance, §11.6). Its button label is `label`.
+fn tally_component(name: &str, label: &str) -> String {
+    format!(
+        r#"
+pub component {name}() {{
     state count: I32 = 0
-    view {
-        Row(gap: 2.0) {
-            Button(label: "tally", on_click: move |_| count.set(count.get() + 1))
+    let ignored = std::console::write("R:{name}\n")
+    view {{
+        Row(gap: 2.0) {{
+            Button(label: "{label}", on_click: move |_| count.set(count.get() + 1))
             Text(text: count.get())
-        }
-    }
+        }}
+    }}
+}}
+"#
+    )
+}
+
+/// Root render for a `Host` root that counts its own renders.
+const HOST_ROOT_RENDER: &str = r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    printf("R:host\n");
+    return nx_u_Host(ctx);
 }
 "#;
 
-/// Host with a `Tally` child: the child's own write must re-render the child.
-/// Ignored. Observed: the first `tally` click dirties the child, and the
-/// frame loop then reports `runaway update loop; pending component ctx 4`.
-/// Cause (code-verified): generated code registers only the root
-/// (`nx_ui_component_register` at nx_ui_run), and `nx_ui_schedule_execute`
-/// skips a dirty entry with no live component record without clearing its
-/// dirty flag, so the child stays pending. Re-enable when child components are
-/// registered in codegen.
+fn compile_composed(tag: &str, nx: &str) -> String {
+    let src_nx = format!("use ui::{{State, Handler, ClickEvent}};\n{nx}");
+    emit_server_c(tag, &src_nx)
+}
+
+/// Host with a `Tally` child. (1) The child's own write re-renders only the
+/// child: the parent prints no `R:host`, the child prints `R:Tally` once, and
+/// the tree shows the new value. (2) A parent write re-renders the parent and
+/// the child (child of a dirty parent, §6.6); the child keeps its state
+/// (identity preserved, §4.6). (3) A no-op frame renders nothing. The dirty
+/// count is zero at every input boundary (no runaway).
 #[test]
-#[ignore = "9B.6a gap: child components are not registered; a dirty child is skipped without clearing its dirty flag"]
-fn composed_child_state_write_rerenders_child() {
+fn composed_child_self_write_rerenders_only_the_child_and_keeps_state() {
     let host = r#"
 pub component Host() {
     state flag: I32 = 0
@@ -739,62 +762,184 @@ pub component Host() {
     }
 }
 "#;
-    let src_nx = format!("use ui::{{State, Handler, ClickEvent}};\n{TALLY_SRC}\n{host}");
-    let c = emit_server_c("child_rerender", &src_nx);
-    let root = r#"
-static uint64_t render_root(nx_ui_component_id ctx, void *env) {
-    (void)env;
-    printf("R:host\n");
-    return nx_u_Host(ctx);
+    let nx = format!("{}\n{host}", tally_component("Tally", "tally"));
+    let c = compile_composed("child_self", &nx);
+    let steps: [Step; 4] = [
+        ("tally", false, -1),
+        ("tally", false, -1),
+        ("host", false, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("child_self", &src);
+
+    assert_eq!(
+        prelude(&stdout),
+        vec!["R:host", "R:Tally"],
+        "mount: parent then child\n{stdout}"
+    );
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    for k in 0..5 {
+        assert!(
+            f[k].iter().any(|l| l == "DIRTY 0"),
+            "no pending dirty work at input boundary {k}\n{stdout}"
+        );
+    }
+    // Step 0: child write only.
+    assert_eq!(
+        markers(&f[0]),
+        vec!["R:Tally"],
+        "child renders once, parent does not\n{stdout}"
+    );
+    assert!(tree_at(&f, 1).contains("Text(text: 1"), "{stdout}");
+    // Step 1: child write only again.
+    assert_eq!(markers(&f[1]), vec!["R:Tally"], "{stdout}");
+    assert!(tree_at(&f, 2).contains("Text(text: 2"), "{stdout}");
+    // Step 2: parent write re-renders the parent and the child; child keeps 2.
+    assert_eq!(markers(&f[2]), vec!["R:host", "R:Tally"], "{stdout}");
+    assert!(
+        tree_at(&f, 3).contains("Text(text: 2"),
+        "child state preserved across parent render\n{stdout}"
+    );
+    // Step 3: no-op frame renders nothing.
+    assert!(markers(&f[3]).is_empty(), "{stdout}");
+    assert_eq!(tree_at(&f, 3), tree_at(&f, 4), "{stdout}");
+}
+
+/// Two clean siblings under a clean parent. Writing one child re-renders that
+/// child alone: the clean sibling gets zero renders and the clean parent is
+/// not rendered (§11.3, §11.4). Distinct labels select the child to click.
+#[test]
+fn composed_clean_sibling_gets_zero_renders() {
+    let host = r#"
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            TallyA()
+            TallyB()
+        }
+    }
 }
 "#;
-    let steps: [Step; 2] = [("tally", false, -1), ("", true, -1)];
-    let src = driver(&c, "", &steps, root, RUN_NX_UI_RUN);
-    let stdout = run_ok("child_rerender", &src);
+    let nx = format!(
+        "{}\n{}\n{host}",
+        tally_component("TallyA", "a"),
+        tally_component("TallyB", "b")
+    );
+    let c = compile_composed("clean_sibling", &nx);
+    let steps: [Step; 2] = [("a", false, -1), ("", true, -1)];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("clean_sibling", &src);
+
     let f = frames(&stdout);
+    assert_eq!(f.len(), 3, "{stdout}");
+    assert_eq!(
+        markers(&f[0]),
+        vec!["R:TallyA"],
+        "only the written child renders\n{stdout}"
+    );
+    assert!(markers(&f[1]).is_empty(), "{stdout}");
     assert!(
-        tree_at(&f, 1).contains("Text(text: 1"),
-        "child re-rendered with count 1\n{stdout}"
+        f.iter().all(|fr| fr.iter().any(|l| l == "DIRTY 0")),
+        "{stdout}"
     );
 }
 
-/// Host with a `Pager` child; the parent's `count` drives `page_count`. This
-/// shape settles: one `more` click, the Pager shows page 1 and the count change
-/// is reflected. Caveat (not verified): the child's `page_count` argument is a
-/// pointer into the parent's render frame (`const int32_t *`), and the Pager
-/// update hook reads it after that frame returns. No sanitizer run catches a
-/// use-after-return here (gcc 12 lacks the detector), so this is a latent hazard,
-/// recorded in the 9B.6a report and not claimed as fixed.
+/// Host with a `Pager` child (scalar `borrow` prop + `take Handler`). `next`
+/// re-renders only the Pager. `less` shrinks `page_count` to the current page
+/// count, so the Pager's `on update` hook must read the current `borrow` prop
+/// and clamp the page. The runtime runs one schedule tick per pump-served input
+/// (OQ-UI-21 keeps that contract open), so the hook's follow-up render is
+/// applied at the next input tick: pending at the `less` frame and applied at
+/// the following no-op frame. A stale or dangling prop would leave page 3
+/// displayed; ASan covers any read of a freed env.
 #[test]
-fn composed_pager_under_host_survives_parent_count_change() {
+fn composed_pager_under_host_reads_current_borrowed_prop_in_update_hook() {
     let host = r#"
 pub component Host() {
     state count: I32 = 3
     view {
         Column(gap: 2.0) {
             Button(label: "more", on_click: move |_| count.set(count.get() + 1))
+            Button(label: "less", on_click: move |_| count.set(count.get() - 1))
             Pager(page_count: count.get(), on_page: Handler::new(move |p: I32| { }))
         }
     }
 }
 "#;
-    let src_nx = format!("{}\n{host}", fixture("v13_pager_compact.nx"));
-    let c = emit_server_c("host_pager", &src_nx);
-    let root = r#"
-static uint64_t render_root(nx_ui_component_id ctx, void *env) {
-    (void)env;
-    printf("R:host\n");
-    return nx_u_Host(ctx);
+    let nx = format!("{}\n{host}", fixture("v13_pager_compact.nx"));
+    let c = compile_composed("host_pager", &nx);
+    let steps: [Step; 4] = [
+        ("next", false, -1),
+        ("next", false, -1),
+        ("less", false, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("host_pager", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    // Child-only renders: no R:host on the two `next` clicks.
+    assert!(!markers(&f[0]).contains(&"R:host"), "{stdout}");
+    assert!(!markers(&f[1]).contains(&"R:host"), "{stdout}");
+    assert!(tree_at(&f, 2).contains("Text(text: 3,"), "{stdout}");
+    // Parent write: the parent renders, the Pager re-renders with count 2 and
+    // its hook schedules the clamp (page 2 >= 2) for the next tick.
+    assert!(markers(&f[2]).contains(&"R:host"), "{stdout}");
+    assert!(
+        f[3].iter().any(|l| l == "DIRTY 1"),
+        "the update-hook clamp is pending at the less frame\n{stdout}"
+    );
+    assert!(
+        tree_at(&f, 3).contains("Text(text: 3,"),
+        "pre-clamp display\n{stdout}"
+    );
+    // Next tick applies the clamp: page 0, label 1, no pending work left.
+    assert!(f[4].iter().any(|l| l == "DIRTY 0"), "{stdout}");
+    assert!(
+        tree_at(&f, 4).contains("Text(text: 1,"),
+        "update hook read the current borrowed count and clamped\n{stdout}"
+    );
+    assert!(
+        tree_at(&f, 4).contains("Button(label: \"next\", on_click: <handler>, enabled: true"),
+        "{stdout}"
+    );
+}
+
+/// Ignored. A composed child with a non-Copy `borrow str` property is not a
+/// registrable shape in this step, so it keeps the direct call and is not
+/// re-renderable. Expected behavior once the spec question is answered: the
+/// child re-renders alone on its own write. Observed: the runaway diagnostic.
+#[test]
+#[ignore = "9B.6a-fix BLOCKED: composed child with a non-Copy borrow (str) prop is not registrable; spec decision required"]
+fn composed_child_with_borrow_str_prop_rerenders_on_self_write() {
+    let child = r#"
+pub component Labeled(label: borrow str) {
+    state count: I32 = 0
+    view {
+        Row(gap: 2.0) {
+            Button(label: "lab", on_click: move |_| count.set(count.get() + 1))
+            Text(text: count.get())
+        }
+    }
 }
 "#;
-    let steps: [Step; 2] = [("more", false, -1), ("", true, -1)];
-    let src = driver(&c, "", &steps, root, RUN_NX_UI_RUN);
-    let out = compile_and_run("host_pager", &src);
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        out.status.success(),
-        "composed Host->Pager must settle\n{stdout}"
-    );
+    let host = r#"
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Labeled(label: "x")
+        }
+    }
+}
+"#;
+    let nx = format!("{child}\n{host}");
+    let c = compile_composed("borrow_str_child", &nx);
+    let steps: [Step; 1] = [("lab", false, -1)];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("borrow_str_child", &src);
     let f = frames(&stdout);
-    assert!(tree_at(&f, 1).contains("Text(text: 1,"), "{stdout}");
+    assert!(tree_at(&f, 1).contains("Text(text: 1"), "{stdout}");
 }

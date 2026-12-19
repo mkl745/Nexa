@@ -260,29 +260,43 @@ guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
 and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
 supported non-enum replace/with boundary.
 
-## Reactive composition: child components and borrowed props (Phase 09 9B.6a)
+## Reactive composition: composed children (Phase 09 9B.6a-fix)
 
-- **Child components are not registered with the scheduler.** Generated code
-  registers only the root component (`nx_ui_component_register` inside
-  `nx_ui_run`). When a child component (for example `Tally()` inside a `Host`)
-  writes its own state, the child is dirtied, but `nx_ui_schedule_execute`
-  skips a dirty entry that has no live component record and does not clear its
-  dirty flag. The frame loop then reports `ui frame loop exceeded 50
-  consecutive input-free frames (runaway update loop)`. Consequences: child-owned
-  re-renders (STATE_MODEL §5.2, §11.6) and clean-subtree zero-render guarantees
-  (§11) cannot be claimed for composed trees yet. The composed test
-  `composed_child_state_write_rerenders_child` in
-  `compiler/nexa-codegen-c/tests/sync_reactive_e2e.rs` is `#[ignore]`d with this
-  cause. Fix: register child instances in codegen. This is not a 9B.6a change.
-- **Borrowed child props are passed as pointers into the parent's render
-  frame.** A child component's `borrow` prop (for example V-13 Pager's
-  `page_count`) is emitted as `const int32_t *`, pointing at a parent render
-  local. The child's update hook reads it after the parent render returns. The
-  one composed test with this shape (`Host` with `Pager`) settles, but no
-  sanitizer run detects use-after-return here (the available gcc 12 lacks the
-  detector), so the lifetime is unverified and must be fixed or checked before
-  composed borrowed props are relied on.
-- **The V-13 Pager callback payload is the 0-based page index.** The source
-  calls `on_page.call(page.get())` after updating `page`, and the label shows
-  `page + 1`. Callers therefore see one less than the displayed page. This follows the verbatim
-  sample and is recorded here so it is not mistaken for a codegen defect.
+Fixed in 9B.6a-fix (see `reports/PHASE_09_9B6A_FIX_REPORT.md`): a composed
+child whose properties are scalars (by value or `borrow`) or `take Handler<E>`
+is registered with the scheduler at each parent call. Its own state writes
+re-render only that child, a clean sibling and a clean parent are not rendered,
+and the child keeps its state across parent renders. A `borrow` scalar is read
+through runtime-owned storage that the parent refreshes on each render, so no
+pointer into the parent's render frame is used for these shapes.
+
+Still open (the composed child keeps the direct call and is not re-renderable
+by its own writes; a self-write reports `ui frame loop exceeded 50 consecutive
+input-free frames (runaway update loop)`):
+
+- **Non-Copy `borrow` properties** (for example `borrow str`, `borrow Vec<T>`).
+  A child's `borrow` of a non-Copy value would have to be stored by value
+  (copying bytes) or by pointer; the spec states both §4.2 (borrow lives for the
+  call) and §8.2 (hooks read borrow props directly). The choice is a spec
+  decision, and the pointer form would leave a dangling read. Test
+  `composed_child_with_borrow_str_prop_rerenders_on_self_write` is ignored with
+  this cause. Blocked on a spec decision.
+- **Non-Copy `take` properties and `children`.** A child-only re-render must
+  re-supply its props, but a `take Vec<…>` or `children` value is consumed by
+  the render and cannot be re-delivered without a clone or re-attach rule. The
+  spec does not define one. Blocked on a spec decision.
+- **V-13 `Pager` verbatim at `page_count == 0` does not terminate.** The update
+  guard `page >= page_count` is `0 >= 0` and `set` always marks dirty (§3.2),
+  so the hook writes forever. §8.5 and the V-13 text claim the loop terminates,
+  which holds only for `page_count >= 1`. The runtime reports this with the §5.3
+  runaway diagnostic, which is the spec's required behavior for a non-terminating
+  hook. Blocked on a spec decision (amend the V-13 sample, or accept the
+  diagnostic). The guarded variant remains a test-only deviation.
+- **Hook follow-up renders are applied at the next input tick.** `nx_ui_run`
+  performs one schedule tick per pump-served input; a write from an `on update`
+  hook is drained at the next input or when the pump ends. The pump API has no
+  input-free tick (OQ-UI-21 stays OPEN), so the follow-up render of a hook write
+  is delayed until the next input.
+- **Generated code does not abort-recover child props.** Component renders abort
+  on panic (ADR-0005); the runtime's failed-render path is exercised only by
+  harness closures.

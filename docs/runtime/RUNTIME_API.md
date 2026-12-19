@@ -717,6 +717,16 @@ above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
 - `Handler::clone()` lowers to `RuntimeOp::UiHandlerClone` (MIR) and emits
   `nx_ui_handler_retain(*(h))`. It adds one reference and returns the same handle
   (ADR-0020). It is the only builtin `clone` lowered for `Handler` receivers.
+- Composed children (9B.6a-fix): generated code registers a child at each
+  parent call with `nx_ui_component_register` and renders it through its stored
+  env (`nx_ui_component_env`). The env holds scalar props by value, `borrow`
+  scalars as stored values read through a pointer into the env, and
+  `take Handler` fields as owned references. Each child render retains a handle
+  field; the env drop releases it. Re-registration replaces the env. Children of
+  other shapes keep the direct call (see `KNOWN_LIMITATIONS.md`).
+- Inside `nx_ui_schedule_execute`, each composed child committed during a
+  render is bound to its own topmost node, not to the scheduled parent's root
+  (internal behavior; no public function).
 - Render counts (STATE_MODEL §11.6) are measured by the test harness, not by a
   public API. Each count is one invocation of a root component's render closure
   for one `nx_ui_run` tick, observed by a print in that closure. Composed child

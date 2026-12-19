@@ -53,6 +53,7 @@ pub fn emit_c11(
         diagnostics: Diagnostics::new(),
         tmp_counter: 0,
         state_interior_diagnostics: BTreeSet::new(),
+        composed: BTreeMap::new(),
     };
     emitter.check_supported();
     if emitter.diagnostics.has_errors() {
@@ -91,6 +92,28 @@ struct CEmitter<'a> {
     diagnostics: Diagnostics,
     tmp_counter: u32,
     state_interior_diagnostics: BTreeSet<MirTyId>,
+    /// Composed component functions called from a component body whose
+    /// properties can be re-delivered by the runtime (see `composed_shape`).
+    composed: BTreeMap<u32, ComposedShape>,
+}
+
+/// How a composed component's property reaches its render function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropPass {
+    /// `borrow` of a scalar: the env stores the value; the render gets a
+    /// pointer into the env (runtime-owned, stable until re-registration).
+    Pointer,
+    /// Scalar taken by value (`Copy`).
+    Value,
+    /// `take Handler<E>`: the env owns one reference; each render retains.
+    Handler,
+}
+
+#[derive(Clone)]
+struct ComposedShape {
+    /// Property passing mode and the C type of the stored field, in
+    /// declaration order (the hidden `__ctx` is excluded).
+    props: Vec<(PropPass, String)>,
 }
 
 impl<'a> CEmitter<'a> {
@@ -1003,6 +1026,8 @@ impl<'a> CEmitter<'a> {
             self.out.push_str(";\n");
         }
 
+        self.emit_composed_glue();
+
         self.out
             .push_str("\n/* === Drop helper forward declarations === */\n");
         let drop_tys: Vec<MirTyId> = self.collect_drop_types();
@@ -1817,6 +1842,147 @@ impl<'a> CEmitter<'a> {
         self.out.push(')');
     }
 
+    /// Scalar types that a composed component property may carry.
+    fn is_scalar_ty(&self, tid: MirTyId) -> bool {
+        matches!(
+            self.types().get(tid),
+            MirTy::Bool
+                | MirTy::I8
+                | MirTy::I16
+                | MirTy::I32
+                | MirTy::I64
+                | MirTy::I128
+                | MirTy::Isize
+                | MirTy::U8
+                | MirTy::U16
+                | MirTy::U32
+                | MirTy::U64
+                | MirTy::U128
+                | MirTy::Usize
+                | MirTy::F32
+                | MirTy::F64
+                | MirTy::Char
+        )
+    }
+
+    /// Shape of a component function that can be registered as a composed
+    /// child: every property is a scalar (by value or `borrow`) or a
+    /// `take Handler<E>`. Other property kinds keep the direct call and are
+    /// not re-renderable by the runtime (documented limitation).
+    fn composed_shape(&mut self, fid: u32) -> Option<ComposedShape> {
+        let f = self.program.functions.get(fid as usize)?;
+        self.component_context(f)?;
+        if f.arg_count == 0 {
+            return None;
+        }
+        let ret_ty = f.locals[0].ty;
+        if self.c_ty(ret_ty) != "uint64_t" {
+            return None;
+        }
+        let prop_tys: Vec<MirTyId> = (1..f.arg_count).map(|i| f.locals[1 + i].ty).collect();
+        let mut props = Vec::with_capacity(prop_tys.len());
+        for ty in prop_tys {
+            let mirty = self.types().get(ty).clone();
+            let entry = match mirty {
+                MirTy::Ref(inner) if self.is_scalar_ty(inner) => {
+                    (PropPass::Pointer, self.c_ty(inner))
+                }
+                MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
+                    (PropPass::Handler, "uint64_t".to_string())
+                }
+                _ if self.is_scalar_ty(ty) => (PropPass::Value, self.c_ty(ty)),
+                _ => return None,
+            };
+            props.push(entry);
+        }
+        Some(ComposedShape { props })
+    }
+
+    /// Find every composed component reached by a direct call, once.
+    fn collect_composed(&mut self) {
+        let mut found: BTreeMap<u32, ComposedShape> = BTreeMap::new();
+        for f in &self.program.functions {
+            for bb in &f.blocks {
+                let Some(term) = &bb.terminator else { continue };
+                let TerminatorKind::Call {
+                    func: Callee::Direct(fid),
+                    args,
+                    ..
+                } = &term.kind
+                else {
+                    continue;
+                };
+                if found.contains_key(&fid.0) {
+                    continue;
+                }
+                let Some(shape) = self.composed_shape(fid.0) else {
+                    continue;
+                };
+                if args.len() == 1 + shape.props.len() {
+                    found.insert(fid.0, shape);
+                }
+            }
+        }
+        self.composed = found;
+    }
+
+    /// Env struct, render thunk, and drop glue for each composed component.
+    /// The thunk unpacks the env and calls the component function; a
+    /// `take Handler` field is retained per call so the env keeps its own
+    /// reference.
+    fn emit_composed_glue(&mut self) {
+        self.collect_composed();
+        if self.composed.is_empty() {
+            return;
+        }
+        self.out
+            .push_str("\n/* === Composed component env, render thunks, drop glue === */\n");
+        let entries: Vec<(u32, ComposedShape)> =
+            self.composed.iter().map(|(k, v)| (*k, v.clone())).collect();
+        for (fid, shape) in entries {
+            let mangled = self.program.functions[fid as usize].mangled_name.clone();
+            let _ = writeln!(self.out, "typedef struct nx_cenv_{fid} {{");
+            if shape.props.is_empty() {
+                // A C struct needs a member; the 1-byte pad keeps the env
+                // non-null so `nx_ui_component_env` is always valid.
+                self.out.push_str("    uint8_t _unused;\n");
+            }
+            for (i, (_, ct)) in shape.props.iter().enumerate() {
+                let _ = writeln!(self.out, "    {ct} f{i};");
+            }
+            let _ = writeln!(self.out, "}} nx_cenv_{fid};");
+            let _ = writeln!(
+                self.out,
+                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env);"
+            );
+            let _ = writeln!(self.out, "static void nx_cd_{fid}(void *_env);");
+
+            let mut call_args = vec!["_c".to_string()];
+            for (i, (pass, _)) in shape.props.iter().enumerate() {
+                call_args.push(match pass {
+                    PropPass::Pointer => format!("&_e->f{i}"),
+                    PropPass::Value => format!("_e->f{i}"),
+                    PropPass::Handler => format!("nx_ui_handler_retain(_e->f{i})"),
+                });
+            }
+            let _ = writeln!(
+                self.out,
+                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n    return {mangled}({});\n}}",
+                call_args.join(", ")
+            );
+            let mut drops = String::new();
+            for (i, (pass, _)) in shape.props.iter().enumerate() {
+                if *pass == PropPass::Handler {
+                    let _ = writeln!(drops, "    nx_ui_handler_drop(_e->f{i});");
+                }
+            }
+            let _ = writeln!(
+                self.out,
+                "static void nx_cd_{fid}(void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n{drops}}}"
+            );
+        }
+    }
+
     /// Component functions are lowered as ordinary MIR functions with a
     /// hidden, first `__ctx: ui::Context` parameter.  Recognize that exact
     /// hidden parameter rather than changing the frozen HIR/MIR schemas.
@@ -2107,6 +2273,44 @@ impl<'a> CEmitter<'a> {
         }
         let arg_list: Vec<String> = arg_vars.iter().map(|(n, _)| n.clone()).collect();
         match func {
+            Callee::Direct(fid) if self.composed.contains_key(&fid.0) => {
+                let shape = self.composed[&fid.0].clone();
+                let tid = self.next_tmp();
+                let fid = fid.0;
+                let ctx = arg_vars[0].0.clone();
+                let inits: Vec<String> = if shape.props.is_empty() {
+                    vec!["0".to_string()]
+                } else {
+                    shape
+                        .props
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (pass, _))| {
+                            let av = &arg_vars[1 + i].0;
+                            match pass {
+                                PropPass::Pointer => format!("*({av})"),
+                                _ => av.clone(),
+                            }
+                        })
+                        .collect()
+                };
+                // The env takes ownership of moved (`take`) operands; the
+                // thunk retains handles per render. The child renders through
+                // its stored env, so `borrow` props point at runtime storage.
+                let _ = writeln!(
+                    self.out,
+                    "    {{ nx_cenv_{fid} _ce{tid} = {{ {} }};",
+                    inits.join(", ")
+                );
+                let _ = writeln!(
+                    self.out,
+                    "      nx_ui_component_register({ctx}, nx_cr_{fid}, nx_cd_{fid}, &_ce{tid}, sizeof _ce{tid});"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "      {dst} = nx_cr_{fid}({ctx}, nx_ui_component_env({ctx})); }}"
+                );
+            }
             Callee::Direct(fid) => {
                 let callee_name = self.program.functions[fid.0 as usize].mangled_name.clone();
                 let _ = writeln!(

@@ -991,6 +991,11 @@ void nx_ui_component_register(nx_ui_component_id ctx,
     nxui_render_closure_release(old);
 }
 
+void *nx_ui_component_env(nx_ui_component_id ctx) {
+    nx_ui_comp_rec *rec = nxui_comp_find_live(ctx);
+    return rec != NULL ? rec->closure->env : NULL;
+}
+
 void nx_ui_component_unregister(nx_ui_component_id ctx) {
     nx_ui_comp_rec *rec = nxui_comp_find(ctx);
     if (rec == NULL || rec->closure == NULL) {
@@ -1959,6 +1964,21 @@ size_t nx_ui_schedule_execute(void) {
         for (size_t t = saved_trace; t < nxui_commit_trace.len; t++) {
             nx_ui_component_id c = nxui_commit_trace.items[t];
             nxui_id_set_add(&new_comps, c);
+            if (c == entry) {
+                continue;
+            }
+            /* A composed child committed inside this render owns its own
+             * subtree root (the topmost node it built), not the parent's
+             * root.  Bind to that node; fall back to the scheduled root only
+             * when the child built no node of its own (wrapper case). */
+            nx_ui_id_set visited;
+            memset(&visited, 0, sizeof visited);
+            uint64_t own_node = nxui_find_node_by_ctx(new_node, c, &visited);
+            nxui_id_set_free(&visited);
+            if (own_node != 0) {
+                nxui_comp_node_set(c, own_node);
+                continue;
+            }
             uint64_t bound = nxui_comp_node_get(c);
             if (bound == 0 || nxui_id_set_contains(&old_nodes, bound)) {
                 nxui_comp_node_set(c, new_node);

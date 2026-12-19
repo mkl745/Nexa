@@ -407,6 +407,12 @@ void nx_ui_component_register(nx_ui_component_id ctx,
 /* Remove `ctx`'s registered render closure and release its env.  No-op if
  * absent. */
 void nx_ui_component_unregister(nx_ui_component_id ctx);
+/* Stable address of `ctx`'s registered env copy (NULL if unregistered).  The
+ * generated caller of a composed child reads props through this pointer, so
+ * `borrow` props refer to runtime-owned storage that outlives the parent's
+ * render frame.  The address is valid until `ctx` is registered again or
+ * unregistered. */
+void *nx_ui_component_env(nx_ui_component_id ctx);
 
 /* Install `root_node` as the committed tree root belonging to `root_ctx`,
  * recording parent links and component subtree bindings. */
