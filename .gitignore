@@ -2,3 +2,6 @@
 # Phase 07 interop example build outputs
 examples/interop/mathkit/build/
 **/__pycache__/
+
+# Phase 09 9E-followup: OQ-TXT-02 measurement harness build output
+tools/oq-txt-02/target/

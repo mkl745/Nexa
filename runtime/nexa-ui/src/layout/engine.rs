@@ -5,7 +5,7 @@ use super::ir::{
     LayoutMeasurements, LayoutNode, LayoutNodeKind, NodeId, Rect, Size, Viewport,
     checked_coordinate,
 };
-use super::{Lu, TextMetrics, TextRequest, TextResult, TextRole};
+use super::{Lu, MeasuredText, TextMeasureLog, TextMetrics, TextRequest, TextResult, TextRole};
 use crate::Node;
 use std::collections::BTreeSet;
 
@@ -52,12 +52,37 @@ struct MeasuredNode {
     overflow: bool,
     layout: MeasuredLayout,
     children: Vec<MeasuredNode>,
+    /// Text measurement provenance for `Text`/`Button` leaves. Set from the measurement
+    /// whose result became this node's size, so the log cannot disagree with the
+    /// arranged frame even if a future pass measures a box repeatedly.
+    text: Option<MeasuredText>,
 }
 
 struct MeasurePass<'a> {
     direction: Direction,
     text_metrics: &'a dyn TextMetrics,
     measurements: &'a LayoutMeasurements,
+    /// Counts provider calls so the log can report repeat measurements without
+    /// changing any result.
+    text_calls: std::cell::Cell<usize>,
+}
+
+/// Layout result plus the text-measurement provenance of the pass that produced it.
+#[derive(Clone, Debug)]
+pub struct LayoutOutput {
+    /// The canonical version-1 Layout IR (unchanged by this addition).
+    pub ir: LayoutIr,
+    /// Every text measurement behind `ir`, in layout preorder.
+    pub text: TextMeasureLog,
+}
+
+/// Constrained unit-level result plus its text-measurement provenance.
+#[derive(Clone, Debug)]
+pub struct ConstrainedLayoutOutput {
+    /// The arranged box at origin `(0, 0)`.
+    pub root: LayoutBox,
+    /// Every text measurement behind `root`, in layout preorder.
+    pub text: TextMeasureLog,
 }
 
 /// Lays out a committed list of typed nodes against the tight root viewport.
@@ -71,6 +96,20 @@ pub fn layout(
     text_metrics: &dyn TextMetrics,
     measurements: &LayoutMeasurements,
 ) -> Result<LayoutIr, LayoutError> {
+    layout_with_text_log(roots, viewport, text_metrics, measurements).map(|output| output.ir)
+}
+
+/// Lays out committed nodes and returns the Layout IR **plus** its text-measurement log.
+///
+/// The IR is byte-identical to what [`layout`] returns for the same inputs; the log is
+/// additive provenance (`docs/ui/GRAPHICS_TYPOGRAPHY.md` §8.4). Callers that do not need
+/// provenance should keep using [`layout`].
+pub fn layout_with_text_log(
+    roots: &[LayoutNode],
+    viewport: Viewport,
+    text_metrics: &dyn TextMetrics,
+    measurements: &LayoutMeasurements,
+) -> Result<LayoutOutput, LayoutError> {
     validate_non_negative(viewport.width, None, "viewport width")?;
     validate_non_negative(viewport.height, None, "viewport height")?;
     if viewport.metrics != *text_metrics.metrics_id() {
@@ -85,6 +124,7 @@ pub fn layout(
         direction: viewport.direction,
         text_metrics,
         measurements,
+        text_calls: std::cell::Cell::new(0),
     };
     let roots = flatten_nodes(roots);
     let constraints = Constraints::tight(Size::new(viewport.width, viewport.height));
@@ -103,18 +143,23 @@ pub fn layout(
             constraints,
         })?
     };
+    let mut entries = Vec::new();
     let root = pass.arrange(
         &measured,
         Point {
             x: Lu::ZERO,
             y: Lu::ZERO,
         },
+        &mut entries,
     )?;
-    Ok(LayoutIr {
-        model_version: super::ir::LAYOUT_MODEL_VERSION,
-        viewport: viewport.clone(),
-        metrics: viewport.metrics,
-        root,
+    Ok(LayoutOutput {
+        ir: LayoutIr {
+            model_version: super::ir::LAYOUT_MODEL_VERSION,
+            viewport: viewport.clone(),
+            metrics: viewport.metrics.clone(),
+            root,
+        },
+        text: TextMeasureLog::new(viewport.metrics, pass.text_calls.get(), entries),
     })
 }
 
@@ -125,8 +170,19 @@ pub fn layout_committed(
     text_metrics: &dyn TextMetrics,
     measurements: &LayoutMeasurements,
 ) -> Result<LayoutIr, LayoutError> {
+    layout_committed_with_text_log(root, viewport, text_metrics, measurements)
+        .map(|output| output.ir)
+}
+
+/// Adapts the committed runtime tree and returns the Layout IR plus its text log.
+pub fn layout_committed_with_text_log(
+    root: &Node,
+    viewport: Viewport,
+    text_metrics: &dyn TextMetrics,
+    measurements: &LayoutMeasurements,
+) -> Result<LayoutOutput, LayoutError> {
     let root = LayoutNode::from_committed(root)?;
-    layout(&[root], viewport, text_metrics, measurements)
+    layout_with_text_log(&[root], viewport, text_metrics, measurements)
 }
 
 /// Measures and arranges one node under an explicit constraint.
@@ -141,12 +197,26 @@ pub fn layout_under_constraints(
     text_metrics: &dyn TextMetrics,
     measurements: &LayoutMeasurements,
 ) -> Result<LayoutBox, LayoutError> {
+    layout_under_constraints_with_text_log(root, constraints, direction, text_metrics, measurements)
+        .map(|output| output.root)
+}
+
+/// Measures and arranges one node under an explicit constraint, returning the box and
+/// its text-measurement log.
+pub fn layout_under_constraints_with_text_log(
+    root: &LayoutNode,
+    constraints: Constraints,
+    direction: Direction,
+    text_metrics: &dyn TextMetrics,
+    measurements: &LayoutMeasurements,
+) -> Result<ConstrainedLayoutOutput, LayoutError> {
     validate_constraints(constraints)?;
     ensure_unique_ids(std::slice::from_ref(root))?;
     let pass = MeasurePass {
         direction,
         text_metrics,
         measurements,
+        text_calls: std::cell::Cell::new(0),
     };
     let roots = flatten_nodes(std::slice::from_ref(root));
     let measured = if let [root] = roots.as_slice() {
@@ -164,13 +234,23 @@ pub fn layout_under_constraints(
             constraints,
         })?
     };
-    pass.arrange(
+    let mut entries = Vec::new();
+    let root = pass.arrange(
         &measured,
         Point {
             x: Lu::ZERO,
             y: Lu::ZERO,
         },
-    )
+        &mut entries,
+    )?;
+    Ok(ConstrainedLayoutOutput {
+        root,
+        text: TextMeasureLog::new(
+            text_metrics.metrics_id().clone(),
+            pass.text_calls.get(),
+            entries,
+        ),
+    })
 }
 
 impl MeasurePass<'_> {
@@ -321,6 +401,7 @@ impl MeasurePass<'_> {
                 align,
             },
             children: measured_children,
+            text: None,
         })
     }
 
@@ -370,6 +451,7 @@ impl MeasurePass<'_> {
             overflow: overflow_w || overflow_h,
             layout: MeasuredLayout::Stack { padding },
             children,
+            text: None,
         })
     }
 
@@ -435,6 +517,7 @@ impl MeasurePass<'_> {
             overflow: overflow_w || overflow_main,
             layout: MeasuredLayout::Scroll { axis, offset },
             children: child.into_iter().collect(),
+            text: None,
         })
     }
 
@@ -481,6 +564,7 @@ impl MeasurePass<'_> {
             overflow: overflow_w || overflow_h,
             layout: MeasuredLayout::Leaf,
             children: Vec::new(),
+            text: None,
         })
     }
 
@@ -504,6 +588,7 @@ impl MeasurePass<'_> {
             direction: self.direction.as_text_direction(),
             metrics: self.text_metrics.metrics_id(),
         };
+        self.text_calls.set(self.text_calls.get() + 1);
         let result =
             self.text_metrics
                 .measure_text(request)
@@ -512,11 +597,20 @@ impl MeasurePass<'_> {
                     source,
                 })?;
         validate_text_result(&node.id, result, constraints.max_width)?;
+        let provenance = MeasuredText {
+            node: node.id.clone(),
+            text: text.to_string(),
+            role,
+            max_width: constraints.max_width,
+            direction: request.direction,
+            result,
+        };
         self.measured_leaf(
             node.id.clone(),
             node.kind.element_kind().expect("text/button is a box"),
             Size::new(result.width, result.height),
             constraints,
+            Some(provenance),
         )
     }
 
@@ -538,7 +632,7 @@ impl MeasurePass<'_> {
                 kind,
             }
         })?;
-        self.measured_leaf(node.id.clone(), kind, intrinsic, constraints)
+        self.measured_leaf(node.id.clone(), kind, intrinsic, constraints, None)
     }
 
     fn measured_leaf(
@@ -547,6 +641,7 @@ impl MeasurePass<'_> {
         kind: LayoutElementKind,
         intrinsic: Size,
         constraints: Constraints,
+        text: Option<MeasuredText>,
     ) -> Result<MeasuredNode, LayoutError> {
         validate_size(intrinsic, Some(&id))?;
         let (width, overflow_w) = clamp_extent(
@@ -568,10 +663,16 @@ impl MeasurePass<'_> {
             overflow: overflow_w || overflow_h,
             layout: MeasuredLayout::Leaf,
             children: Vec::new(),
+            text,
         })
     }
 
-    fn arrange(&self, measured: &MeasuredNode, origin: Point) -> Result<LayoutBox, LayoutError> {
+    fn arrange(
+        &self,
+        measured: &MeasuredNode,
+        origin: Point,
+        text_log: &mut Vec<MeasuredText>,
+    ) -> Result<LayoutBox, LayoutError> {
         let frame = Rect::new(
             origin.x,
             origin.y,
@@ -579,17 +680,23 @@ impl MeasurePass<'_> {
             measured.size.height,
         )?;
         let mut clip = None;
+        if let Some(entry) = &measured.text {
+            // Preorder: a node's own provenance precedes its children's.
+            text_log.push(entry.clone());
+        }
         let children = match measured.layout {
             MeasuredLayout::Flow {
                 axis,
                 padding,
                 gap,
                 align,
-            } => self.arrange_flow(measured, frame, axis, padding, gap, align)?,
-            MeasuredLayout::Stack { padding } => self.arrange_stack(measured, frame, padding)?,
+            } => self.arrange_flow(measured, frame, axis, padding, gap, align, text_log)?,
+            MeasuredLayout::Stack { padding } => {
+                self.arrange_stack(measured, frame, padding, text_log)?
+            }
             MeasuredLayout::Scroll { axis, offset } => {
                 clip = Some(frame);
-                self.arrange_scroll(measured, frame, axis, offset)?
+                self.arrange_scroll(measured, frame, axis, offset, text_log)?
             }
             MeasuredLayout::Leaf => Vec::new(),
         };
@@ -611,6 +718,7 @@ impl MeasurePass<'_> {
         padding: Lu,
         gap: Lu,
         align: Align,
+        text_log: &mut Vec<MeasuredText>,
     ) -> Result<Vec<LayoutBox>, LayoutError> {
         let padding_total = doubled(padding, "arrange flow padding")?;
         let inner_width = inner_extent(frame.width, padding_total)?;
@@ -669,7 +777,7 @@ impl MeasurePass<'_> {
                     )?,
                 ),
             };
-            boxes.push(self.arrange(child, Point { x, y })?);
+            boxes.push(self.arrange(child, Point { x, y }, text_log)?);
             cursor = cursor
                 .checked_add(child_main)
                 .ok_or(LayoutError::ArithmeticOverflow("flow child cursor"))?;
@@ -687,6 +795,7 @@ impl MeasurePass<'_> {
         measured: &MeasuredNode,
         frame: Rect,
         padding: Lu,
+        text_log: &mut Vec<MeasuredText>,
     ) -> Result<Vec<LayoutBox>, LayoutError> {
         let y_start = checked_coordinate(
             i64::from(frame.y.raw()) + i64::from(padding.raw()),
@@ -702,7 +811,7 @@ impl MeasurePass<'_> {
                 child.size.width,
                 self.direction,
             )?;
-            boxes.push(self.arrange(child, Point { x, y: y_start })?);
+            boxes.push(self.arrange(child, Point { x, y: y_start }, text_log)?);
         }
         Ok(boxes)
     }
@@ -713,6 +822,7 @@ impl MeasurePass<'_> {
         frame: Rect,
         axis: Axis,
         offset: Lu,
+        text_log: &mut Vec<MeasuredText>,
     ) -> Result<Vec<LayoutBox>, LayoutError> {
         let Some(child) = measured.children.first() else {
             return Ok(Vec::new());
@@ -744,7 +854,7 @@ impl MeasurePass<'_> {
                 (checked_coordinate(x, "horizontal Scroll child x")?, frame.y)
             }
         };
-        Ok(vec![self.arrange(child, Point { x, y })?])
+        Ok(vec![self.arrange(child, Point { x, y }, text_log)?])
     }
 }
 

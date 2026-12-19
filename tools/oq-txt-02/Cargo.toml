@@ -1,0 +1,34 @@
+[package]
+name = "oq-txt-02"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+# The shipping crates keep `unsafe_code = "forbid"`; this harness mirrors it so the
+# OQ-TXT-02 check proves a consuming crate still compiles under the same lint.
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+rustybuzz = { path = "../../vendor/text-shaper/rustybuzz" }
+
+[[bin]]
+name = "shape"
+path = "src/shape.rs"
+
+[[bin]]
+name = "control"
+path = "src/control.rs"
+
+[[bin]]
+name = "dump"
+path = "src/dump.rs"
+
+# The size benchmark uses the release profile a mobile build would use.
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1

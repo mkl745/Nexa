@@ -10,7 +10,11 @@ use std::fmt;
 mod engine;
 mod ir;
 
-pub use engine::{layout, layout_committed, layout_under_constraints};
+pub use engine::{
+    ConstrainedLayoutOutput, LayoutOutput, layout, layout_committed,
+    layout_committed_with_text_log, layout_under_constraints,
+    layout_under_constraints_with_text_log, layout_with_text_log,
+};
 pub use ir::{
     Align, Axis, Constraints, Direction, LAYOUT_MODEL_VERSION, LayoutBox, LayoutElementKind,
     LayoutError, LayoutIr, LayoutMeasurements, LayoutNode, LayoutNodeKind, NodeId, NodeIdFrame,
@@ -190,6 +194,118 @@ pub struct TextResult {
     pub baseline: Lu,
     /// Number of output lines (`0` for the empty string).
     pub line_count: u32,
+}
+
+/// One text measurement performed by a layout pass, with the request that produced it.
+///
+/// This is the **measurement provenance** 9E requires: the renderer cannot reproduce
+/// measured line breaks from a frame alone, because the inline constraint that produced
+/// them is not recoverable from the measured width. The recorded request is fully owned,
+/// so it can be re-shaped later without borrowing anything from the layout pass.
+///
+/// See `docs/ui/GRAPHICS_TYPOGRAPHY.md` §8.4 (OQ-TXT-01) and `LAYOUT_ENGINE.md` §8.6.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasuredText {
+    /// Committed identity of the text-bearing element (or button label) measured.
+    pub node: crate::layout::ir::NodeId,
+    /// UTF-8 text that was measured, copied from the committed element.
+    pub text: String,
+    /// Role the element selected (button labels use [`TextRole::Body`]).
+    pub role: TextRole,
+    /// Inline maximum width used for this measurement, or `None` when unbounded.
+    pub max_width: Option<Lu>,
+    /// Logical direction used for this measurement.
+    pub direction: TextDirection,
+    /// The exact measurement the provider returned for this request.
+    pub result: TextResult,
+}
+
+impl MeasuredText {
+    /// Rebuilds the exact request this measurement was produced from.
+    #[must_use]
+    pub fn request<'a>(&'a self, metrics: &'a MetricsId) -> TextRequest<'a> {
+        TextRequest {
+            utf8: &self.text,
+            role: self.role,
+            max_width: self.max_width,
+            direction: self.direction,
+            metrics,
+        }
+    }
+}
+
+/// Ordered, owned log of the text measurements behind one layout result.
+///
+/// Entries appear in layout preorder, which is the committed order and the same order the
+/// Layout IR and the render tree use. There is exactly one entry per text-bearing box in
+/// the result (`Text`, and `Button`'s label), and the entry is the measurement the arranged
+/// box was built from: entries are collected from the measured tree that produced the
+/// output, so an entry can never describe a different shaping run than the frame. The
+/// arranged frame is that measurement *clamped* into the box's constraints, so a clamped box
+/// is smaller than its `result` (the overflow is reported by the measurement pass, not lost).
+/// A pass that measures the same box more than once (a memoizing or re-measuring
+/// implementation) still yields one entry per box; [`TextMeasureLog::measurement_calls`]
+/// then exceeds [`TextMeasureLog::len`].
+///
+/// The log is additive provenance: it is **not** part of the serialized Layout IR schema and
+/// does not change `model_version`, so no golden byte changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextMeasureLog {
+    metrics: MetricsId,
+    measurement_calls: usize,
+    entries: Vec<MeasuredText>,
+}
+
+impl TextMeasureLog {
+    pub(crate) fn new(
+        metrics: MetricsId,
+        measurement_calls: usize,
+        entries: Vec<MeasuredText>,
+    ) -> Self {
+        Self {
+            metrics,
+            measurement_calls,
+            entries,
+        }
+    }
+
+    /// Metrics identity every entry was measured under.
+    #[must_use]
+    pub fn metrics(&self) -> &MetricsId {
+        &self.metrics
+    }
+
+    /// Number of provider calls the pass made, including repeat measurements.
+    ///
+    /// This can exceed [`TextMeasureLog::len`] when a `Stretch` child is measured twice.
+    #[must_use]
+    pub fn measurement_calls(&self) -> usize {
+        self.measurement_calls
+    }
+
+    /// Entries in layout preorder.
+    #[must_use]
+    pub fn entries(&self) -> &[MeasuredText] {
+        &self.entries
+    }
+
+    /// Entry for one committed identity, if that element performed a text measurement.
+    #[must_use]
+    pub fn get(&self, node: &crate::layout::ir::NodeId) -> Option<&MeasuredText> {
+        self.entries.iter().find(|entry| &entry.node == node)
+    }
+
+    /// Number of text-bearing boxes measured.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the pass measured no text at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// Deterministic text-measurement contract consumed by the pure layout core.
