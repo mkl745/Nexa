@@ -75,4 +75,5 @@ Phase 07 (C ABI, NIDL v0.1, Python/WASM)   Phase 08 (nxr-async, nxr-server, Back
 2. **Before Phase 04 → Phase 05:** Validate `ADR-0004` staged ownership rules against real data-structure ergonomics (no hidden soundness holes or borrow-checker dead ends).
 3. **Before Phase 07 → Phase 08:** Freeze NIDL v0.1 memory-transfer vocabulary so `nxr-server`'s SQLite driver doesn't hand-roll unsafe JNI/C glue.
 4. **Before Phase 09 → Phase 10:** Freeze Layout IR schema so TUI, SVG, Web Viewer, and Android renderers consume the exact same canonical tree.
+5a. **Before Phase 09 Layout is accepted (9C):** Record cross-host layout parity as `NFR-LAY-01` and `NFR-LAY-02`. The text-metrics source (`OQ-LAY-01`, `docs/ui/LAYOUT_ENGINE.md` §8.3) MUST be decided before any text-bearing parity claim. Gate 4 above is unchanged: this design is an input to the Layout IR freeze, not the freeze itself.
 5. **Before Phase 12 Release:** Independent security review of `unsafe`/FFI, HTTP parser limits, NIDL bounds checks, and supply-chain signing.
