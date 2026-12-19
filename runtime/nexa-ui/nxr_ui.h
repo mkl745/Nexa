@@ -135,7 +135,10 @@ uint64_t nx_ui_key_from_i64(int64_t value);
 uint64_t nx_ui_key_from_str(nx_str value);
 
 /* -- elements (§9.3.2 / §4.7): builds one node; a prop named "children"
- *    with kind NX_UIV_NODES becomes the node's children ------------------- */
+ *    with kind NX_UIV_NODES becomes the node's children.  Live erased
+ *    handler handles (`gen != 0`) are retained for the lifetime of the node
+ *    and released when the detached node is freed by schedule execution;
+ *    legacy thunk handles (`gen == 0`) are left unretained/undropped. ---- */
 uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
                        const nx_ui_prop *props);
 
@@ -229,10 +232,13 @@ bool nx_ui_dirty_take(nx_ui_component_id ctx);
  *
  * The function does not mutate the dirty set, the dependency graph, or the
  * tree, and makes no render calls: executing the schedule (rendering each
- * scheduled ctx, replacing its subtree) is 9B.3c-2.  The frame boundary
+ * scheduled ctx, replacing its subtree) is 9B.3c-2 below.  The frame boundary
  * itself — calling this at each host frame tick — belongs to 9B.4's
  * `ui::run`. */
 size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap);
+
+/* -- re-render schedule execution (STATE_MODEL §5, §8, §11 / 9B.3c-2) ----
+ * Declared after `nx_ui_erased_drop` below. */
 
 /* Graph-only cleanup entry points for a future unmount/slot-destruction
  * path.  They remove all committed and in-flight references without destroying
@@ -357,6 +363,70 @@ void nx_ui_hook_set_erased(uint64_t ctx, int kind,
                            const void *env, size_t env_size);
 void nx_ui_hook_invoke(uint64_t ctx, int kind);
 void nx_ui_hook_clear(uint64_t ctx, int kind);
+
+/* -- re-render schedule execution (STATE_MODEL §5, §8, §11 / 9B.3c-2) ----
+ *
+ * Executes the schedule computed by `nx_ui_schedule_compute` for one logical
+ * frame tick:
+ *   1. Renders each scheduled component in schedule order (skipping entries
+ *      covered by an ancestor already re-rendered this frame — §11 rule 6).
+ *      Pending dirty bits are taken at render-attempt begin (§5.1), so
+ *      writes from later hooks enqueue for the next frame tick.
+ *   2. Replaces each rendered component's subtree in its parent's children
+ *      list (or as the committed tree root).  A render callback returning 0
+ *      signals a failed/aborted render: per §4, the old subtree, state
+ *      slots, hooks, and committed dependency graph stay intact and no hook
+ *      fires for that component.
+ *   3. Unmounts disappeared component instances (parent before children):
+ *      invokes `on unmount`, clears erased hooks, drops state slots in
+ *      reverse declaration order, removes dependency-graph edges,
+ *      unregisters render closures, and frees detached node records
+ *      (releasing owned erased handler refs).
+ *   4. After all renders, commits, and unmounts complete (§5.3, §8.1),
+ *      fires `on mount` for newly appearing instances and `on update` for
+ *      re-rendered surviving instances in post-order (children first,
+ *      siblings in source order).
+ *
+ * Concrete names are chosen here because §5/§8 specify semantics without
+ * prescribing API names (same pattern as 9B.3a/b/c-1).  This does NOT
+ * implement `ui::run` or event dispatch (both remain 9B.4). */
+
+/* Component render callback.  Returns the newly built subtree root node
+ * handle for `ctx`, or 0 on a failed/aborted render (without aborting the
+ * process). */
+typedef uint64_t (*nx_ui_render_fn)(nx_ui_component_id ctx, void *env);
+
+/* Register or replace `ctx`'s render closure.  The runtime copies `env_size`
+ * bytes into heap-owned storage (`env == NULL` with `env_size == 0` for
+ * capture-less callbacks); `drop_fn`, if non-NULL, runs once when replaced,
+ * unregistered, or unmounted. */
+void nx_ui_component_register(nx_ui_component_id ctx,
+                              nx_ui_render_fn render_fn,
+                              nx_ui_erased_drop drop_fn,
+                              const void *env, size_t env_size);
+/* Remove `ctx`'s registered render closure and release its env.  No-op if
+ * absent. */
+void nx_ui_component_unregister(nx_ui_component_id ctx);
+
+/* Install `root_node` as the committed tree root belonging to `root_ctx`,
+ * recording parent links and component subtree bindings. */
+void nx_ui_tree_set_root(nx_ui_component_id root_ctx, uint64_t root_node);
+/* Current committed tree root node handle (0 if unset). */
+uint64_t nx_ui_tree_root(void);
+/* Current subtree root node handle for `ctx` (0 if unmounted/not found). */
+uint64_t nx_ui_node_for_component(nx_ui_component_id ctx);
+/* True while `node` refers to a live, non-detached node record. */
+bool nx_ui_node_is_alive(uint64_t node);
+/* Replace `old_node` with `new_node` inside `old_node`'s parent's children
+ * list (or as the committed tree root if `old_node` is the root).  Does not
+ * free `old_node`.  Returns false if either handle is invalid or `old_node`
+ * is unattached. */
+bool nx_ui_tree_replace_node(uint64_t old_node, uint64_t new_node);
+
+/* Execute one frame tick of `nx_ui_schedule_compute`.  Returns the number of
+ * top-level scheduled entries whose render succeeded (0 for an empty
+ * schedule).  Panics if called during an active render or reentrantly. */
+size_t nx_ui_schedule_execute(void);
 
 /* -- inspection (test/preview observable output) ------------------------- */
 /* Number of nodes in the subtree rooted at `node` (1 for a leaf). */
