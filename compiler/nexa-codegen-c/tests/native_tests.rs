@@ -1039,11 +1039,25 @@ fn state_replace_source() -> String {
         "    state n: I32 = 10\n",
         "    state flag: Bool = false\n",
         "    state ratio: F32 = 1.5\n",
-        "    let seeded = n.set(10)\n",
-        "    let first: I32 = n.replace(20)\n",
-        "    let second: I32 = n.replace(30)\n",
-        "    let prev_flag: Bool = flag.replace(true)\n",
-        "    let prev_ratio: F32 = ratio.replace(2.5)\n",
+        "    state saved_first: I32 = 0\n",
+        "    state saved_second: I32 = 0\n",
+        "    state saved_prev_flag: Bool = false\n",
+        "    state saved_prev_ratio: F32 = 0.0\n",
+        "    on mount {\n",
+        "        let seeded = n.set(10)\n",
+        "        let first: I32 = n.replace(20)\n",
+        "        let second: I32 = n.replace(30)\n",
+        "        let prev_flag: Bool = flag.replace(true)\n",
+        "        let prev_ratio: F32 = ratio.replace(2.5)\n",
+        "        saved_first.set(first)\n",
+        "        saved_second.set(second)\n",
+        "        saved_prev_flag.set(prev_flag)\n",
+        "        saved_prev_ratio.set(prev_ratio)\n",
+        "    }\n",
+        "    let first: I32 = saved_first.get()\n",
+        "    let second: I32 = saved_second.get()\n",
+        "    let prev_flag: Bool = saved_prev_flag.get()\n",
+        "    let prev_ratio: F32 = saved_prev_ratio.get()\n",
         "\n",
         "    view {\n",
         "        Column(gap: 4.0) {\n",
@@ -1164,7 +1178,17 @@ int main(void) {{
     kids.cap = 1;
     kids.ptr[0] = child;
     kids.len = 1;
-    uint64_t res = nx_u_Swap(root, kids);
+    (void)nx_u_Swap(root, kids);
+    /* State mutation belongs to a hook segment, not the render body. */
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
+
+    uint64_t child2 = nx_ui_element(root, "Text", 2, cp);
+    {vec_ty} kids2 = {{0}};
+    kids2.ptr = (uint64_t *)nx_alloc(sizeof(uint64_t));
+    kids2.cap = 1;
+    kids2.ptr[0] = child2;
+    kids2.len = 1;
+    uint64_t res = nx_u_Swap(root, kids2);
     printf("count=%zu\n", nx_ui_node_count(res));
     nx_ui_dump(res);
     return 0;
@@ -1233,11 +1257,19 @@ fn state_string_replace_non_copy_payload_works() {
         r#"use ui::State;
 pub component StringReplace() {
     state title: String = String::from("a")
-    let first: String = title.replace(String::from("bb"))
-    let second: String = title.replace(String::from("ccc"))
+    state saved_first_length: Usize = 0
+    state saved_second_length: Usize = 0
+    on mount {
+        let first: String = title.replace(String::from("bb"))
+        let second: String = title.replace(String::from("ccc"))
+        saved_first_length.set(first.len_bytes())
+        saved_second_length.set(second.len_bytes())
+    }
+    let first_length: Usize = saved_first_length.get()
+    let second_length: Usize = saved_second_length.get()
     view {
         Column(gap: 4.0) {
-            if first.len_bytes() == 1 && second.len_bytes() == 2 {
+            if first_length == 1 && second_length == 2 {
                 Text(text: "string-replace-ok")
             }
         }
@@ -1273,6 +1305,11 @@ fn run_state_case(tag: &str, component: &str, source: String, marker: &str) {
         r#"/* --- State end-to-end harness (test only) --- */
 int main(void) {{
     uint64_t root = nx_ui_context_root();
+    uint64_t first_res = nx_u_{component}(root);
+    (void)first_res;
+    /* Explicit test-driver hook invocation is outside render; a second manual
+     * render observes any state written by the hook. */
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     uint64_t res = nx_u_{component}(root);
     printf("count=%zu\n", nx_ui_node_count(res));
     nx_ui_dump(res);
@@ -1334,24 +1371,38 @@ fn state_copy_source(
     marker: &str,
 ) -> String {
     format!(
-        "use ui::State;\n\
-         \n\
-         pub component {component}() {{\n\
-         \x20   state value: {payload_ty} = {initial}\n\
-         \x20   let initial_value: {payload_ty} = value.get()\n\
-         \x20   let set_result = value.set({set_value})\n\
-         \x20   let after_set: {payload_ty} = value.get()\n\
-         \x20   let previous: {payload_ty} = value.replace({replace_value})\n\
-         \x20   let final_value: {payload_ty} = value.get()\n\
-         \n\
-         \x20   view {{\n\
-         \x20       Column(gap: 4.0) {{\n\
-         \x20           if {condition} {{\n\
-         \x20               Text(text: \"{marker}\")\n\
-         \x20           }}\n\
-         \x20       }}\n\
-         \x20   }}\n\
-         }}\n"
+        r#"use ui::State;
+
+pub component {component}() {{
+    state value: {payload_ty} = {initial}
+    state saved_initial: {payload_ty} = {initial}
+    state saved_after_set: {payload_ty} = {initial}
+    state saved_previous: {payload_ty} = {initial}
+    state saved_final: {payload_ty} = {initial}
+    on mount {{
+        let initial_value: {payload_ty} = value.get()
+        let set_result = value.set({set_value})
+        let after_set: {payload_ty} = value.get()
+        let previous: {payload_ty} = value.replace({replace_value})
+        let final_value: {payload_ty} = value.get()
+        saved_initial.set(initial_value)
+        saved_after_set.set(after_set)
+        saved_previous.set(previous)
+        saved_final.set(final_value)
+    }}
+    let initial_value: {payload_ty} = saved_initial.get()
+    let after_set: {payload_ty} = saved_after_set.get()
+    let previous: {payload_ty} = saved_previous.get()
+    let final_value: {payload_ty} = saved_final.get()
+    view {{
+        Column(gap: 4.0) {{
+            if {condition} {{
+                Text(text: "{marker}")
+            }}
+        }}
+    }}
+}}
+"#
     )
 }
 
@@ -1805,10 +1856,11 @@ fn check_state_panic(name: &str, expr: &str, diagnostic: &str) {
             "\n",
             "pub component WithReentrantWrite() {\n",
             "    state n: I32 = 1\n",
-            "    let result: () = EXPR\n",
+            "    on mount { EXPR }\n",
             "    view { Text(text: \"unreachable\") }\n",
             "}\n",
-        ).replace("EXPR", expr),
+        )
+        .replace("EXPR", expr),
     )
     .unwrap();
     let obj = dir.join("with-reentrant.o");
@@ -1830,6 +1882,7 @@ fn check_state_panic(name: &str, expr: &str, diagnostic: &str) {
 int main(void) {
     uint64_t root = nx_ui_context_root();
     (void)nx_u_WithReentrantWrite(root);
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     return 0;
 }
 "#,
@@ -1881,8 +1934,10 @@ fn state_with_captures_borrow_property_end_to_end() {
 
 #[test]
 fn state_update_borrow_property() {
-    check_property_capture("state_update_property",
-        "let done = current.update(|v| { *v = *flag; })\n    let result = current.get()");
+    check_property_capture(
+        "state_update_property",
+        "on mount { current.update(|v| { *v = *flag; }) }\n    let result = current.get()",
+    );
 }
 
 fn check_property_capture(name: &str, body: &str) {
@@ -1924,6 +1979,9 @@ fn check_property_capture(name: &str, body: &str) {
 int main(void) {
     uint64_t root = nx_ui_context_root();
     bool flag = true;
+    uint64_t first_res = nx_u_WithProperty(root, &flag);
+    (void)first_res;
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     uint64_t res = nx_u_WithProperty(root, &flag);
     printf("count=%zu\n", nx_ui_node_count(res));
     nx_ui_dump(res);
@@ -1976,16 +2034,20 @@ int main(void) {
 
 #[test]
 fn state_update_copy_end_to_end() {
-    run_state_case("state_update_copy", "UpdateCopy", r#"use ui::State;
+    run_state_case(
+        "state_update_copy",
+        "UpdateCopy",
+        r#"use ui::State;
 pub component UpdateCopy() {
     state n: I32 = 10
     state flag: Bool = false
     state ratio: F32 = 1.5
     let delta: I32 = 5
-    let result: () = n.update(|v| { *v += 1; *v *= 2; })
-    let second = n.update(|v| { *v += delta; flag.update(|b| { *b = !*b; }); })
-    let third = ratio.update(|v| { *v *= 2.0; })
-    on mount { n.update(|v| { *v += 1; }); }
+    on mount {
+        let result: () = n.update(|v| { *v += 1; *v *= 2; })
+        let second = n.update(|v| { *v += delta; flag.update(|b| { *b = !*b; }); })
+        let third = ratio.update(|v| { *v *= 2.0; })
+    }
     view {
         Column(gap: 4.0) {
             if n.get() == 27 && flag.get() && ratio.get() == 3.0 {
@@ -1994,7 +2056,10 @@ pub component UpdateCopy() {
         }
     }
 }
-"#.into(), "update-ok");
+"#
+        .into(),
+        "update-ok",
+    );
 }
 
 #[test]

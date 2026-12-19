@@ -718,6 +718,10 @@ fn copy_i32_state_ops_keep_raw_abi_and_get_read_unchanged() {
         "Copy set stays on the raw write ABI"
     );
     assert!(
+        c.contains("nx_ui_state_initialize("),
+        "initial slot creation uses its non-dirty render-safe path"
+    );
+    assert!(
         c.contains("      nx_ui_state_read("),
         "Copy get/replace stay a bytewise read"
     );

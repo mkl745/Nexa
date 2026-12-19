@@ -179,6 +179,101 @@ static void dependency_handler_read(void *opaque, void *event, size_t event_size
     dependency_read_env(opaque);
 }
 
+static void test_dirty_marking_smoke(void) {
+    uint64_t base = nx_ui_context_root();
+    uint64_t owner = nx_ui_context_child(base, 70, nx_ui_key_none());
+    uint64_t reader_a = nx_ui_context_child(base, 71, nx_ui_key_none());
+    uint64_t reader_b = nx_ui_context_child(base, 72, nx_ui_key_none());
+    uint64_t state = nx_ui_state_slot(owner, 700, sizeof(int32_t));
+    int32_t initial = 10;
+    size_t before = nx_ui_dirty_count();
+
+    /* Internal slot initialization can run within a component render and is
+     * not a user write or a dirty trigger. */
+    nx_ui_render_begin(owner);
+    assert(nx_ui_state_is_fresh(state));
+    nx_ui_state_initialize(state, &initial, sizeof initial);
+    nx_ui_render_commit(owner);
+    assert(!nx_ui_dirty_is_dirty(owner));
+    assert(nx_ui_dirty_count() == before);
+
+    nx_ui_render_begin(reader_a);
+    assert(dependency_read_i32(state) == initial);
+    nx_ui_render_commit(reader_a);
+    nx_ui_render_begin(reader_b);
+    assert(dependency_read_i32(state) == initial);
+    nx_ui_render_commit(reader_b);
+    assert(nx_ui_dependency_reader_count(state) == 2);
+
+    /* Owner-only invalidation: committed readers are not directly dirtied. */
+    nx_ui_state_write(state, &initial, sizeof initial); /* equal-value set */
+    assert(nx_ui_dirty_is_dirty(owner));
+    assert(!nx_ui_dirty_is_dirty(reader_a));
+    assert(!nx_ui_dirty_is_dirty(reader_b));
+    assert(nx_ui_dirty_count() == before + 1);
+
+    nx_ui_state_write(state, &initial, sizeof initial);
+    assert(nx_ui_dirty_count() == before + 1); /* owner deduplicates */
+    assert(nx_ui_dirty_at(before) == owner);
+    assert(nx_ui_dirty_at(before + 1) == 0);
+    assert(nx_ui_dirty_take(owner));
+    assert(nx_ui_dirty_count() == before);
+
+    /* `replace` is an untracked old-value read followed by the same write
+     * path, so it dirties only the slot owner even for an equal replacement. */
+    int32_t previous = 0;
+    int32_t replacement = initial;
+    nx_ui_state_read_untracked(state, &previous, sizeof previous);
+    assert(previous == initial);
+    nx_ui_state_write(state, &replacement, sizeof replacement);
+    assert(nx_ui_dirty_is_dirty(owner));
+    assert(!nx_ui_dirty_is_dirty(reader_a));
+    assert(!nx_ui_dirty_is_dirty(reader_b));
+    assert(nx_ui_dirty_take(owner));
+
+    /* Every successfully completed update dirties the slot owner. */
+    assert(nx_ui_state_update(state, sizeof initial, increment, NULL) == 0);
+    int32_t after_update = 0;
+    nx_ui_state_read_untracked(state, &after_update, sizeof after_update);
+    assert(after_update == initial + 1);
+    assert(nx_ui_dirty_is_dirty(owner));
+    assert(!nx_ui_dirty_is_dirty(reader_a));
+    assert(!nx_ui_dirty_is_dirty(reader_b));
+    assert(nx_ui_dirty_take(owner));
+
+    /* Drop-aware set follows the same owner-only invalidation contract. */
+    uint64_t drop_state = nx_ui_state_slot_with_drop(
+        owner, 701, sizeof initial, count_drop);
+    nx_ui_render_begin(owner);
+    assert(nx_ui_state_is_fresh(drop_state));
+    nx_ui_state_initialize(drop_state, &initial, sizeof initial);
+    nx_ui_render_commit(owner);
+    int drops_before = drop_counter;
+    nx_ui_state_write_drop(drop_state, &replacement, sizeof replacement);
+    assert(drop_counter == drops_before + 1);
+    assert(nx_ui_dirty_is_dirty(owner));
+    assert(!nx_ui_dirty_is_dirty(reader_a));
+    assert(!nx_ui_dirty_is_dirty(reader_b));
+
+    uint64_t second_owner = nx_ui_context_child(base, 73, nx_ui_key_none());
+    uint64_t second_state = nx_ui_state_slot(second_owner, 702, sizeof initial);
+    nx_ui_state_write(second_state, &replacement, sizeof replacement);
+    assert(nx_ui_dirty_count() == before + 2);
+    assert(nx_ui_dirty_at(before) == owner);
+    assert(nx_ui_dirty_at(before + 1) == second_owner);
+    assert(nx_ui_dirty_take(owner));
+    assert(!nx_ui_dirty_is_dirty(owner));
+    assert(nx_ui_dirty_is_dirty(second_owner));
+    assert(nx_ui_dirty_count() == before + 1);
+    assert(nx_ui_dirty_at(before) == second_owner);
+
+    assert(dependency_read_i32(state) == after_update);
+    assert(!nx_ui_dirty_is_dirty(owner)); /* reads do not dirty the owner */
+    assert(nx_ui_dirty_count() == before + 1);
+    assert(nx_ui_dirty_take(second_owner));
+    assert(nx_ui_dirty_count() == before);
+}
+
 static void test_dependency_tracking(void) {
     uint64_t base = nx_ui_context_root();
     uint64_t basic = nx_ui_context_child(base, 20, nx_ui_key_none());
@@ -282,8 +377,8 @@ static void test_dependency_tracking(void) {
     nx_ui_state_write(replace_state, &replace_initial, sizeof replace_initial);
     nx_ui_render_begin(replace_ctx);
     nx_ui_state_read_untracked(replace_state, &out, sizeof out);
-    nx_ui_state_write(replace_state, &replacement, sizeof replacement);
     nx_ui_render_commit(replace_ctx);
+    nx_ui_state_write(replace_state, &replacement, sizeof replacement);
     assert(nx_ui_dependency_read_count(replace_ctx) == 0);
     assert(nx_ui_dependency_reader_count(replace_state) == 0);
 
@@ -315,6 +410,43 @@ int main(int argc, char **argv) {
         nx_ui_state_write_drop(reentrant_drop_state, &replacement, sizeof replacement);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--write-during-render") == 0) {
+        uint64_t ctx = nx_ui_context_root();
+        uint64_t state = nx_ui_state_slot(ctx, 92, sizeof(int32_t));
+        int32_t initial = 1;
+        nx_ui_render_begin(ctx);
+        assert(nx_ui_state_is_fresh(state));
+        nx_ui_state_initialize(state, &initial, sizeof initial);
+        nx_ui_state_write(state, &initial, sizeof initial);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--drop-write-during-render") == 0) {
+        uint64_t ctx = nx_ui_context_root();
+        uint64_t state = nx_ui_state_slot_with_drop(
+            ctx, 93, sizeof(int32_t), count_drop);
+        int32_t initial = 1;
+        nx_ui_render_begin(ctx);
+        assert(nx_ui_state_is_fresh(state));
+        nx_ui_state_initialize(state, &initial, sizeof initial);
+        nx_ui_state_write_drop(state, &initial, sizeof initial);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--update-during-render") == 0) {
+        uint64_t ctx = nx_ui_context_root();
+        uint64_t state = nx_ui_state_slot(ctx, 94, sizeof(int32_t));
+        int32_t initial = 1;
+        nx_ui_render_begin(ctx);
+        assert(nx_ui_state_is_fresh(state));
+        nx_ui_state_initialize(state, &initial, sizeof initial);
+        (void)nx_ui_state_update(state, sizeof initial, increment, NULL);
+        return 0;
+    }
+    /* -- initially empty dirty-set query API (9B.3b Step 1) ------------ */
+    assert(nx_ui_dirty_count() == 0);
+    assert(!nx_ui_dirty_is_dirty(1));
+    assert(nx_ui_dirty_at(0) == 0);
+    assert(!nx_ui_dirty_take(1));
+
     /* -- context frames ------------------------------------------------- */
     uint64_t root = nx_ui_context_root();
     assert(root != 0);
@@ -454,6 +586,9 @@ int main(int argc, char **argv) {
 
     /* -- render dependency collection (STATE_MODEL §4) ------------------ */
     test_dependency_tracking();
+
+    /* -- 9B.3b: successful state writes dirty only their owner ----------- */
+    test_dirty_marking_smoke();
 
     /* -- element tree: Column(gap: 4) { Text, Button } ------------------- */
     uint64_t text_ctx = nx_ui_context_child(child, 1, nx_ui_key_none());

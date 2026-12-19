@@ -175,6 +175,11 @@ fn run_component(tag: &str, component: &str, source: &str, markers: &[&str]) -> 
         r#"
 int main(void) {{
     uint64_t root = nx_ui_context_root();
+    uint64_t first_result = nx_u_{component}(root);
+    (void)first_result;
+    /* Explicit test-driver hook invocation is outside render; then drive the
+     * second render manually to observe any committed state update. */
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     uint64_t result = nx_u_{component}(root);
     printf("count=%zu\n", nx_ui_node_count(result));
     nx_ui_dump(result);
@@ -319,11 +324,17 @@ fn string_get_clone_survives_slot_replacement_and_multiple_clones() {
     let source = state_source(
         "StringClone",
         r#"    state title: String = String::from("slot")
-    let first: String = title.get_clone()
-    let second: String = title.get_clone()
-    let set_result: () = title.set(String::from("new-slot"))
-    let first_length: Usize = first.len_bytes()
-    let second_length: Usize = second.len_bytes()
+    state saved_first_length: Usize = 0
+    state saved_second_length: Usize = 0
+    on mount {
+        let first: String = title.get_clone()
+        let second: String = title.get_clone()
+        let set_result: () = title.set(String::from("new-slot"))
+        saved_first_length.set(first.len_bytes())
+        saved_second_length.set(second.len_bytes())
+    }
+    let first_length: Usize = saved_first_length.get()
+    let second_length: Usize = saved_second_length.get()
     let current_length: Usize = title.with(|v| v.len_bytes())"#,
         "Column(gap: 4.0) { if first_length == 4 && second_length == 4 && current_length == 8 { Text(text: \"string-clone-ok\") } }",
     );
@@ -351,12 +362,20 @@ fn replacement_values() -> Vec<I32> {
 }
 pub component VecClone() {
     state values: Vec<I32> = initial_values()
-    let first: Vec<I32> = values.get_clone()
-    let second: Vec<I32> = values.get_clone()
-    let set_result: () = values.set(replacement_values())
-    let first_length: Usize = first.len()
-    let first_item: I32 = first[0]
-    let second_item: I32 = second[1]
+    state saved_first_length: Usize = 0
+    state saved_first_item: I32 = 0
+    state saved_second_item: I32 = 0
+    on mount {
+        let first: Vec<I32> = values.get_clone()
+        let second: Vec<I32> = values.get_clone()
+        let set_result: () = values.set(replacement_values())
+        saved_first_length.set(first.len())
+        saved_first_item.set(first[0])
+        saved_second_item.set(second[1])
+    }
+    let first_length: Usize = saved_first_length.get()
+    let first_item: I32 = saved_first_item.get()
+    let second_item: I32 = saved_second_item.get()
     let current_length: Usize = values.with(|v| v.len())
     view {
         Column(gap: 4.0) {
@@ -381,11 +400,17 @@ struct Payload {
 }
 pub component StructClone() {
     state payload: Payload = Payload { name: String::from("a"), count: 1 }
-    let cloned: Payload = payload.get_clone()
-    let replacement: Payload = Payload { name: String::from("new"), count: 2 }
-    let set_result: () = payload.set(replacement)
-    let cloned_name_length: Usize = cloned.name.len_bytes()
-    let cloned_count: I32 = cloned.count
+    state saved_clone_name_length: Usize = 0
+    state saved_clone_count: I32 = 0
+    on mount {
+        let cloned: Payload = payload.get_clone()
+        let replacement: Payload = Payload { name: String::from("new"), count: 2 }
+        let set_result: () = payload.set(replacement)
+        saved_clone_name_length.set(cloned.name.len_bytes())
+        saved_clone_count.set(cloned.count)
+    }
+    let cloned_name_length: Usize = saved_clone_name_length.get()
+    let cloned_count: I32 = saved_clone_count.get()
     let current_name_length: Usize = payload.with(|v| v.name.len_bytes())
     view {
         Column(gap: 4.0) {
@@ -540,7 +565,7 @@ fn get_clone_during_active_update_panics() {
     let source = state_source(
         "UpdateReentrantClone",
         "    state n: I32 = 1\n\
-             let result: () = n.update(|v| { let ignored: I32 = n.get_clone(); })",
+             on mount { n.update(|v| { let ignored: I32 = n.get_clone(); }) }",
         "Text(text: \"unreachable\")",
     );
     let compiled = compile_source("update_reentrancy", &source);
@@ -550,6 +575,7 @@ fn get_clone_during_active_update_panics() {
 int main(void) {
     uint64_t root = nx_ui_context_root();
     (void)nx_u_UpdateReentrantClone(root);
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     return 0;
 }
 "#;
