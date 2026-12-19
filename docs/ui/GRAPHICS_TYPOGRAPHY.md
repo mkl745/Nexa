@@ -663,6 +663,16 @@ metrics-table inputs):
 Faces resolve per script through the fallback stack (§4.1); the role table picks the
 *semantic* face slot, and itemisation substitutes the script-appropriate face.
 
+> **Dated note (2026-12-19, Phase 09 9E-impl).** The provisional rationals above
+> (3/2, 4/3) **violate** the §8.2 invariant `line_height ≥ ascent + descent` for the
+> bundled Noto faces at 1.703 em worst case (`ascent + descent` in em). 9E-impl
+> therefore ships **7/4 for every role** — Body 16 dp → 28 dp, Heading 24 dp → 42 dp,
+> Caption 12 dp → 21 dp — one rational covering all bundled faces at every font scale,
+> with the §8.2 check running inside `TypographyTable::built` and asserted by the
+> T-TXT-* / T-A11Y-SCALE tests. The table above stays as the design's provisional
+> record; the shipped values live in `runtime/nexa-ui/src/text/typography.rs`
+> (impl report decision D-1).
+
 ### 13.3 Default token set *[Proposed — placeholder palette]*
 
 | Token | Light | Dark | Use |
@@ -680,6 +690,14 @@ Faces resolve per script through the fallback stack (§4.1); the role table pick
 These values are **placeholders** so that something can be drawn and contrast-checked. They
 are not a design deliverable and carry no brand claim; replacing them changes only the theme
 identity, never geometry.
+
+> **Dated note (2026-12-19, Phase 09 9E-impl).** Two palette data points are adjusted in
+> the shipped table (`runtime/nexa-ui/src/graphics`): `disabled_on_surface` is
+> **`#808080`** (light) and **`#757575`** (dark) instead of `#8C8C8C`/`#6E6E6E`, because
+> those pairs measured 2.74:1/2.81:1 against the §8 default floor of ≥3:1 — GFX-R-05 is a
+> MUST and this table is explicitly a placeholder (impl report decision D-10, §5.2).
+> The high-contrast themes are authored to §8's AAA targets and asserted by
+> T-GFX-CONTRAST; every other value above ships as written.
 
 High contrast uses the same token names with values that meet the targets in
 `ACCESSIBILITY.md` §8.

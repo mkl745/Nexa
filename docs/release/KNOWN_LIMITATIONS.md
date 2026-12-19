@@ -402,3 +402,47 @@ Still open:
 - **Generated code does not abort-recover child props.** Component renders abort
   on panic (ADR-0005); the runtime's failed-render path is exercised only by
   harness closures.
+
+## Phase 09 9E (text pipeline, graphics primitives, accessibility)
+
+Implemented 2026-12-19; see `reports/PHASE_09_9E_IMPL_REPORT.md` for the
+full decision ledger (D-1..D-21). What is deliberately **not** claimed:
+
+- **Cross-platform text parity (NFR-LAY-01/01b) is unverified.** The
+  geometry-bit-identical claim requires the Android parity runner; none is
+  available (`COMPATIBILITY_STRATEGY.md` §3, ADR-0014/OQ-3). T-PAR-TXT is
+  deferred with it. The claim's *inputs* are pinned instead: vendored
+  rustybuzz 0.20.1 + unicode-bidi 0.3.18 + unicode-linebreak 0.1.5 and the
+  10-face Noto subset stack, all with recorded sha256s
+  (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
+- **No platform font stacks.** The MVP 4 stack is the bundled Noto set only;
+  hosts must not substitute system fonts for measured text (they would break
+  the parity claim). U+2212 (minus sign) is unmapped in the stack and yields
+  a labelled placeholder glyph, not a substitution; emoji/CJK faces are absent
+  (OQ-TXT-03, TXT-R-08 typed errors).
+- **Line-break tables are shipped pre-generated** (Unicode 15.0.0,
+  conformance-verified) because crates.io is unreachable in the build
+  environment; the upstream generator was patched std-only
+  (`vendor/text-shaper/README.md`, patch 6). A final line without a trailing
+  newline counts as its own line (impl decision D-4).
+- **TextField `value` never reaches semantics.** The `State<String>` handle is
+  not read (OQ-RND-05 open; OQ-A11Y-02 decided not-MVP-4) — `value` is always
+  `None` in the Semantics IR, and `TextField` cannot be disabled.
+- **Focus restoration is not implemented.** Focus loss on unmount clears to
+  none (OQ-A11Y-03 decision); no nearest-ancestor restoration exists.
+- **No device or screen-reader verification.** No accessibility behaviour has
+  been seen on a device; platform mapping (9G) and Tier 2 verification
+  (OQ-A11Y-05) are open, and `ACCESSIBILITY.md` §12's non-claims stand. No
+  WCAG/VPAT/conformance claim is made.
+- **Theme values are placeholders.** The default palette is explicitly not a
+  design deliverable (two disabled-text values adjusted for the §8 ≥3:1
+  floor, impl decision D-10); custom brand themes cannot be loaded
+  (OQ-GFX-02); the shipped high-contrast values are engine-authored to §8,
+  not reviewed by a designer.
+- **Images never decode and vector assets never load at runtime.** Every
+  `Image` resolves to a token-filled placeholder with a diagnostic
+  (OQ-GFX-03, GFX-R-08); vector assets are build-time raster sources only —
+  no runtime path-parse-and-draw exists (Phase 10+).
+- **No performance claims.** Shaping, semantics construction, and theme
+  lookup costs are unmeasured; the bounded caches (text metrics, 1024
+  entries) are correctness devices, not benchmarks.

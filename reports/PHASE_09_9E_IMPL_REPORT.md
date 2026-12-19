@@ -2,8 +2,9 @@
 
 **Phase:** 09 · **Step:** 9E-impl (graphics primitives, text pipeline, accessibility)
 **Branch:** `arena/fde08554-nexa` (base `6f92beab`)
-**Status:** **IN PROGRESS** — step 1 (text pipeline) landed; steps 2–3 (graphics, a11y) follow in
-subsequent commits, one per hard-gate step (code + tests + report section each).
+**Status:** **COMPLETE** — all four steps landed, one commit per hard-gate step
+(code + tests + report section): `90f48d6` (text), `f6994bf` (graphics),
+`6f2e6a4` (a11y), plus the docs/final-pass commit this revision belongs to.
 
 Normative inputs: `docs/ui/GRAPHICS_TYPOGRAPHY.md` (GT), `docs/ui/ACCESSIBILITY.md` (A11Y),
 `docs/ui/RENDERING_ARCHITECTURE.md` (RA), `docs/ui/LAYOUT_ENGINE.md` §8, ADR-0023/0025/0026/0027/0028,
@@ -19,7 +20,7 @@ Normative inputs: `docs/ui/GRAPHICS_TYPOGRAPHY.md` (GT), `docs/ui/ACCESSIBILITY.
 | 1 | Shaper delivery wiring + bundled font stack + text pipeline (GT §§3–11) + T-TXT-* tests | **Done** (§3, §4) |
 | 2 | Graphics primitives: colours, themes/tokens, shapes, images/vector assets (GT §§12–13) + T-GFX-* | **Done** (§5) |
 | 3 | Accessibility: labels/roles/focus/keyboard/high-contrast/scalable text per resolved NFR-A11Y-01 (A11Y §§3–8) + T-A11Y-* | **Done** (§6) |
-| 4 | Regression re-run, KNOWN_LIMITATIONS + runtime/UI doc updates, final report pass | Pending (§7) |
+| 4 | Regression re-run, KNOWN_LIMITATIONS + GT/A11Y dated notes, release determinism, final report pass | **Done** (§7) |
 
 Out of scope, unchanged: 9D-impl, 9F, 9G/9H, 9B.1g, Core debts, parser/sema/HIR (frozen),
 MIR additive-only, OQ-UI-20/21 and other OPEN OQs.
@@ -240,10 +241,17 @@ Regression: workspace **891 passed / 0 failed** (849 baseline + 23 + 9 + 10), 73
 harness lines, 28 rustdoc-limited targets unchanged; log `/tmp/s_9e_impl_step3.log`.
 Baseline suites untouched (no 9C/9A/9B file modified in any step).
 
-## 7. Regression, sanitizers, final verification (pending final pass)
+## 7. Regression, sanitizers, final verification
 
-_Will record: full workspace re-run vs baseline 849 (all pre-existing suites unchanged),
-release-mode determinism run, ASan/LSan applicability, doc updates._
+| Check | Result |
+|---|---|
+| Debug workspace (`cargo test --workspace --offline --no-fail-fast`) | **891 passed / 0 failed** = 849 baseline + 23 (step 1) + 9 (step 2) + 10 (step 3); 73 strict harness lines (75 loose, counting method of the followup), 28 rustdoc-limited targets unchanged and accepted. Log: `/tmp/s_9e_impl_step3.log`. |
+| Release-mode determinism (`--release --no-fail-fast`) | **891 passed / 0 failed — identical to debug**, including every byte-golden (T-TXT-GRID 4 goldens, T-A11Y-DUMP, T-PAR-* unchanged); 73 strict / 75 loose / 28 rustdoc as in debug. Opt level changes no result (the pipeline and IRs are integer-deterministic by construction). Log: `/tmp/s_9e_impl_release.log`. |
+| Baseline suites unchanged | `git diff 6f92beab..HEAD -- runtime/nexa-ui/src/layout runtime/nexa-engine tests` is **empty**: no 9C/9A/9B test or source file was modified; `lib.rs` gained only the three module registrations (`text`, `graphics`, `a11y`). The 849 baseline tests all still pass inside the 891. |
+| 9C golden vectors / active suites | V-LAY-C and the engine goldens untouched (byte-goldens re-verified in both profiles). |
+| ASan + LSan | **Not applicable to 9E**: the phase adds no C or runtime paths — rustybuzz, unicode-bidi, unicode-linebreak, ttf-parser are pure Rust, fonts are data, and no `cdylib`/FFI surface changed (ADR-0018 not invoked). The engine/C sanitizers remain as previously reported by their phases. |
+| Doc updates | `GRAPHICS_TYPOGRAPHY.md`: dated 7/4 typography note (§13.2) + palette-adjustment note (§13.3). `ACCESSIBILITY.md`: root-anchor exception in §3.2 (paragraph) and §3.5 (container row). `KNOWN_LIMITATIONS.md`: new "Phase 09 9E" section (parity unverified, no platform stacks, placeholder palette, no device a11y claims, images never decode, …). `vendor/text-shaper/README.md`, `vendor/fonts/README.md` shipped with their trees. Module rustdocs on all three new modules. |
+| Pre-condition re-check | Followup count still the acceptance record (849); the post-phase count is 891 with every delta attributable to a listed new test — no unexplained drift. |
 
 ## 8. Decisions and deviations ledger (accumulating)
 
@@ -278,17 +286,49 @@ release-mode determinism run, ASan/LSan applicability, doc updates._
 | 1 | Shaper wiring + vendored UAX #9/#14 + bundled font stack + text pipeline + T-TXT-* tests + this report §1–§4. |
 | 2 | Graphics primitives: colour model, `TokenId`, four built-in themes, inset decoration, image placeholders, contrast helper + T-GFX-* tests + this report §5. |
 | 3 | Accessibility: Semantics IR v1 + focus model + root-anchor exception (code, tests, ACCESSIBILITY.md §3.2/§3.5 note) + this report §6. |
+| 4 | Docs + final pass: GT §13 dated notes, KNOWN_LIMITATIONS Phase 09 9E section, release-mode determinism run, this report §7–§11. |
 
 ## 10. Remaining gaps (updated each step)
 
-- Steps 2–3 (graphics, a11y) and the final regression/doc pass are open — see §5–§7.
-- Cross-host (Android/iOS) bit-identity (T-PAR-TXT, NFR-LAY-01/02 parity) remains
-  **unverified** — no Android/iOS runner exists in this environment; the pipeline is
-  byte-deterministic by construction and pinned by goldens, which is the precondition those
-  runners need.
-- Emoji/CJK remain outside the stack (OQ-TXT-03 open, by design).
+- **Cross-host (Android/iOS) bit-identity (T-PAR-TXT, NFR-LAY-01/02) remains unverified**
+  — no Android/iOS runner exists in this environment; the pipeline is byte-deterministic
+  by construction, identical across debug/release, and pinned by goldens, which is exactly
+  the precondition those runners need. Recorded in `KNOWN_LIMITATIONS.md`.
+- **Device-level a11y (OQ-A11Y-05) and platform mapping (9G)** — no screen-reader or
+  emulator claim is made (A11Y §12 non-claims stand); keyboard *sources* and activation
+  events are 9D/9G inputs (D-19).
+- **OQ-RND-05 (`TextField` value)** still blocks `value`/disabled text-field semantics —
+  decided not-MVP-4 (OQ-A11Y-02), revisit with 9B/9G.
+- **OQ-TXT-03 (emoji/CJK), OQ-GFX-02 (custom themes), OQ-GFX-03 (image decoding), OQ-GFX-04
+  (wide-gamut colour)** — open by design; the engine surfaces each as a typed diagnostic or
+  placeholder, never silence.
+- **Performance unmeasured** — shaping/semantics/theme-lookup costs are not benchmarked; the
+  bounded caches are correctness devices.
+- Palette/font-scale/typography values remain **engine-authored placeholders** (D-9..D-12),
+  replaceable without engine change (GT §13.2: a table is just data).
 
 ## 11. Handoff — is 9D-impl unblocked?
 
-_Pending final pass — will answer once graphics + a11y land (the display-list text port needs
-`ShapedText` (done), paint values (step 2), and the semantics side (step 3))._
+**Yes — 9D-impl is unblocked.** Everything the structural display-list slice consumes now
+exists as tested, offline, deterministic API in `nexa-ui`:
+
+| 9D need (RA) | 9E delivers |
+|---|---|
+| Measure text for layout bindings (RA §10.1, OQ-TXT-01 delivered) | `TextPipeline` as `TextMetrics` → `LayoutOutput { ir, text }` with the measurement log. |
+| Draw glyph runs (RA §7.3, §10.2) | `ShapedText { metrics_id, base_dir, width, height, baseline, line_count, lines: [ShapedLine { baseline_y, advance, runs: [GlyphRun { face, script, level, glyphs: [{id,x,y,cluster}], advance }] }] }` — GT §9 contract, byte-goldened; integer LU throughout. |
+| Paint values + tokens (RA §7.3, OQ-RND-01) | `TokenId`, `Rgba8`, `Theme::{color,shape}` with the four built-ins; unresolved → `PaintDiagnostic` (never a default). |
+| Focus indication (RA §6.2, A11Y §6.4) | `focus_ring_rect` (inside the frame, GFX-INV-3) + `PAINT_ORDER` (background → children → border → focus ring) + `focus_ring` token values per theme. |
+| Semantics on the scene (RA §9) | `SemanticsIr` + `build_semantics` (pure, keyed by the shared `NodeId`), `focus_order`/`next_focus`/`prev_focus`/`resolve_focus`, root-anchor wrapper. |
+| Image placeholder (RA §6, GFX-R-08) | `image_placeholder()` with `AssetDiagnostic` — sized by layout, never blank. |
+| Font scale / theme as inputs (RA §8) | `FontScale` ladder with distinct metrics ids (relayout) and paint-only themes (GFX-INV-4/A11Y-INV-6). |
+
+What 9D must still bring itself: the display-list command set and its writer (RA §6 — 9E
+supplies values and geometry helpers, never draws), the scene builder over the committed
+tree, and the focus *input* plumbing (9G sources the keys; 9D normalises). No 9E gap
+blocks the structural slice; the open OQs in §10 touch platform/verification work, not the
+slice's data.
+
+**Scope confirmation:** 9E-impl complete per the approved design docs + followup
+resolutions; frozen surfaces untouched (parser/sema/HIR, MIR additive-only); out-of-scope
+items (9D-impl, 9F, 9G/9H, 9B.1g, Core debts, OQ-UI-20/21) untouched. Stop here as
+instructed — 9D-impl not started.
