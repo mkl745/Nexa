@@ -274,6 +274,179 @@ static void test_dirty_marking_smoke(void) {
     assert(nx_ui_dirty_count() == before);
 }
 
+/* Consume every pending owner so a schedule scenario starts from the
+ * empty pending set (STATE_MODEL §5.1 draining, driven by tests). */
+static void schedule_drain_dirty(void) {
+    while (nx_ui_dirty_count() > 0) {
+        (void)nx_ui_dirty_take(nx_ui_dirty_at(0));
+    }
+}
+
+/* 9B.3c-1: re-render schedule computation (STATE_MODEL §5, §11) — pure
+ * logic over the dirty set, the reader index, and the context tree. */
+static void test_schedule_computation(void) {
+    uint64_t base = nx_ui_context_root();
+    int32_t value = 1;
+    uint64_t sched[8];
+    size_t n;
+
+    /* Minimal tree navigation added by 9B.3c-1. */
+    assert(nx_ui_context_is_valid(base));
+    assert(!nx_ui_context_is_valid(0));
+    assert(!nx_ui_context_is_valid(UINT64_MAX));
+    assert(nx_ui_context_parent(base) == 0);
+    assert(nx_ui_context_depth(base) == 0);
+
+    /* A — empty dirty set: no writes, no schedule.  Earlier tests may
+     * leave pending owners behind, so start from a drained set. */
+    schedule_drain_dirty();
+    assert(nx_ui_schedule_compute(NULL, 0) == 0);
+
+    /* B + H — single dirty owner; repeated writes coalesce into one
+     * schedule entry and recomputation is deterministic. */
+    uint64_t owner_a = nx_ui_context_child(base, 801, nx_ui_key_none());
+    uint64_t state_a = nx_ui_state_slot(owner_a, 800, sizeof(int32_t));
+    assert(nx_ui_context_parent(owner_a) == base);
+    assert(nx_ui_context_depth(owner_a) == 1);
+    nx_ui_state_write(state_a, &value, sizeof value);
+    assert(nx_ui_dirty_is_dirty(owner_a));
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == owner_a);
+    assert(nx_ui_schedule_compute(NULL, 0) == 1); /* size-query form */
+    nx_ui_state_write(state_a, &value, sizeof value); /* same frame */
+    assert(nx_ui_dirty_count() == 1);
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == owner_a);
+    (void)nx_ui_dirty_take(owner_a);
+
+    /* C — parent reconciliation: parent owns X, child reads a *different*
+     * slot Y of a clean owner; writing X schedules only the parent (the
+     * child re-renders through the parent's reconciliation). */
+    uint64_t parent_c = nx_ui_context_child(base, 802, nx_ui_key_none());
+    uint64_t child_c = nx_ui_context_child(parent_c, 1, nx_ui_key_none());
+    uint64_t x_c = nx_ui_state_slot(parent_c, 801, sizeof(int32_t));
+    uint64_t y_c = nx_ui_state_slot(base, 802, sizeof(int32_t));
+    nx_ui_render_begin(child_c);
+    (void)dependency_read_i32(y_c); /* committed read edge child -> Y */
+    nx_ui_render_commit(child_c);
+    assert(nx_ui_dependency_reader_count(y_c) == 1);
+    nx_ui_state_write(x_c, &value, sizeof value); /* dirties parent_c */
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == parent_c);
+    (void)nx_ui_dirty_take(parent_c);
+
+    /* D — reader not covered by parent reconciliation: siblings A (owner)
+     * and B (reader of X) — B is not in A's subtree, so the reader index
+     * targets it directly. */
+    uint64_t owner_d = nx_ui_context_child(base, 803, nx_ui_key_none());
+    uint64_t reader_d = nx_ui_context_child(base, 804, nx_ui_key_none());
+    uint64_t x_d = nx_ui_state_slot(owner_d, 803, sizeof(int32_t));
+    nx_ui_render_begin(reader_d);
+    (void)dependency_read_i32(x_d);
+    nx_ui_render_commit(reader_d);
+    assert(nx_ui_dependency_has_reader(x_d, reader_d));
+    nx_ui_state_write(x_d, &value, sizeof value);
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 2);
+    assert(sched[0] == owner_d); /* same depth: creation order */
+    assert(sched[1] == reader_d);
+    (void)nx_ui_dirty_take(owner_d);
+
+    /* E — reader covered by parent reconciliation: B reads X and is a
+     * descendant of owner A — A's entry covers B, no separate entry. */
+    uint64_t owner_e = nx_ui_context_child(base, 805, nx_ui_key_none());
+    uint64_t reader_e = nx_ui_context_child(owner_e, 1, nx_ui_key_none());
+    uint64_t x_e = nx_ui_state_slot(owner_e, 804, sizeof(int32_t));
+    assert(nx_ui_context_depth(reader_e) == 2);
+    nx_ui_render_begin(reader_e);
+    (void)dependency_read_i32(x_e);
+    nx_ui_render_commit(reader_e);
+    nx_ui_state_write(x_e, &value, sizeof value);
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == owner_e);
+    (void)nx_ui_dirty_take(owner_e);
+
+    /* F — child dirty, parent clean: the dirty child schedules itself;
+     * the clean parent does not re-render (§5.2 reconciles dirty
+     * components and their descendants; UI_LANGUAGE §6.6 re-renders the
+     * owner only). */
+    uint64_t parent_f = nx_ui_context_child(base, 806, nx_ui_key_none());
+    uint64_t child_f = nx_ui_context_child(parent_f, 1, nx_ui_key_none());
+    uint64_t x_f = nx_ui_state_slot(child_f, 805, sizeof(int32_t));
+    nx_ui_state_write(x_f, &value, sizeof value);
+    assert(nx_ui_dirty_is_dirty(child_f));
+    assert(!nx_ui_dirty_is_dirty(parent_f));
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == child_f);
+    (void)nx_ui_dirty_take(child_f);
+
+    /* G — both dirty: parent before child in the schedule even though the
+     * child was written first (tree order, not insertion order). */
+    uint64_t parent_g = nx_ui_context_child(base, 807, nx_ui_key_none());
+    uint64_t child_g = nx_ui_context_child(parent_g, 1, nx_ui_key_none());
+    uint64_t x_g = nx_ui_state_slot(parent_g, 806, sizeof(int32_t));
+    uint64_t y_g = nx_ui_state_slot(child_g, 807, sizeof(int32_t));
+    nx_ui_state_write(y_g, &value, sizeof value); /* child first */
+    nx_ui_state_write(x_g, &value, sizeof value);
+    assert(nx_ui_dirty_count() == 2);
+    assert(nx_ui_dirty_at(0) == child_g); /* insertion order: child first */
+    assert(nx_ui_dirty_is_dirty(parent_g));
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 2);
+    assert(sched[0] == parent_g); /* depth 1 before depth 2 */
+    assert(sched[1] == child_g);
+    (void)nx_ui_dirty_take(parent_g);
+    (void)nx_ui_dirty_take(child_g);
+
+    /* I — multiple readers of one slot, all outside the owner's subtree. */
+    uint64_t owner_i = nx_ui_context_child(base, 808, nx_ui_key_none());
+    uint64_t reader_i1 = nx_ui_context_child(base, 809, nx_ui_key_none());
+    uint64_t reader_i2 = nx_ui_context_child(base, 810, nx_ui_key_none());
+    uint64_t x_i = nx_ui_state_slot(owner_i, 808, sizeof(int32_t));
+    nx_ui_render_begin(reader_i1);
+    (void)dependency_read_i32(x_i);
+    nx_ui_render_commit(reader_i1);
+    nx_ui_render_begin(reader_i2);
+    (void)dependency_read_i32(x_i);
+    nx_ui_render_commit(reader_i2);
+    assert(nx_ui_dependency_reader_count(x_i) == 2);
+    nx_ui_state_write(x_i, &value, sizeof value);
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 3);
+    assert(sched[0] == owner_i);
+    assert(sched[1] == reader_i1);
+    assert(sched[2] == reader_i2);
+    (void)nx_ui_dirty_take(owner_i);
+
+    /* J — reader edge removed by a branch change: the second render
+     * commits without reading X, so the reverse edge is gone and the
+     * reader is no longer scheduled. */
+    uint64_t owner_j = nx_ui_context_child(base, 811, nx_ui_key_none());
+    uint64_t reader_j = nx_ui_context_child(base, 812, nx_ui_key_none());
+    uint64_t x_j = nx_ui_state_slot(owner_j, 809, sizeof(int32_t));
+    nx_ui_render_begin(reader_j);
+    (void)dependency_read_i32(x_j);
+    nx_ui_render_commit(reader_j);
+    assert(nx_ui_dependency_reader_count(x_j) == 1);
+    nx_ui_render_begin(reader_j); /* branch not taken: no read */
+    nx_ui_render_commit(reader_j);
+    assert(nx_ui_dependency_reader_count(x_j) == 0);
+    nx_ui_state_write(x_j, &value, sizeof value);
+    n = nx_ui_schedule_compute(sched, 8);
+    assert(n == 1);
+    assert(sched[0] == owner_j);
+    (void)nx_ui_dirty_take(owner_j);
+
+    /* Compute is pure: it never drained or grew the pending set. */
+    assert(nx_ui_dirty_count() == 0);
+    assert(nx_ui_schedule_compute(NULL, 0) == 0);
+}
+
 static void test_dependency_tracking(void) {
     uint64_t base = nx_ui_context_root();
     uint64_t basic = nx_ui_context_child(base, 20, nx_ui_key_none());
@@ -589,6 +762,9 @@ int main(int argc, char **argv) {
 
     /* -- 9B.3b: successful state writes dirty only their owner ----------- */
     test_dirty_marking_smoke();
+
+    /* -- 9B.3c-1: re-render schedule computation (STATE_MODEL §5) -------- */
+    test_schedule_computation();
 
     /* -- element tree: Column(gap: 4) { Text, Button } ------------------- */
     uint64_t text_ctx = nx_ui_context_child(child, 1, nx_ui_key_none());

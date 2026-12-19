@@ -112,6 +112,22 @@ uint64_t nx_ui_context_root(void);
 uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key);
 uint64_t nx_ui_context_keyed(uint64_t ctx, uint64_t key);
 
+/* -- context tree navigation (STATE_MODEL §5 / 9B.3c-1) ------------------
+ *
+ * Minimal parent-chain access for schedule computation.  Context records
+ * already store the parent/slot/key frames; these entry points expose the
+ * tree edges without leaking arena pointers.  The context arena is a forest
+ * (each record links to its parent; a root's parent is 0). */
+/* True when `ctx` is a live 1-based context-arena handle. */
+bool nx_ui_context_is_valid(uint64_t ctx);
+/* Parent frame of `ctx`; 0 for the root context and for invalid handles
+ * (use `nx_ui_context_is_valid` to distinguish the two). */
+uint64_t nx_ui_context_parent(uint64_t ctx);
+/* Distance of `ctx` from its root in frames: the root has depth 0, its
+ * children depth 1, and so on.  An ancestor always has a strictly smaller
+ * depth than its descendants.  Returns 0 for invalid handles. */
+size_t nx_ui_context_depth(uint64_t ctx);
+
 /* -- keys (§4.6) ---------------------------------------------------------- */
 uint64_t nx_ui_key_none(void);
 uint64_t nx_ui_key_index(uint64_t index);
@@ -194,6 +210,29 @@ size_t nx_ui_dirty_count(void);
 bool nx_ui_dirty_is_dirty(nx_ui_component_id ctx);
 nx_ui_component_id nx_ui_dirty_at(size_t index);
 bool nx_ui_dirty_take(nx_ui_component_id ctx);
+
+/* -- re-render schedule computation (STATE_MODEL §5 / 9B.3c-1) -----------
+ *
+ * Pure computation over the current pending owner-dirty set (9B.3b), the
+ * committed reader index (9B.3a), and the context tree.  Writes the
+ * ordered schedule — the component handles to re-render at the next host
+ * frame tick — into `out` (at most `cap` handles) and returns the total
+ * number of schedule entries; pass `out == NULL` or `cap == 0` to query
+ * the size only.
+ *
+ * Schedule contents (STATE_MODEL §5, §11): every pending dirty owner, plus
+ * each committed reader of a slot owned by a dirty owner that parent
+ * reconciliation does not already reach (no proper ancestor in the
+ * dirty-union-candidate set).  Ordering is deterministic tree order:
+ * ascending depth (parents before children), ties broken by context-arena
+ * creation index.
+ *
+ * The function does not mutate the dirty set, the dependency graph, or the
+ * tree, and makes no render calls: executing the schedule (rendering each
+ * scheduled ctx, replacing its subtree) is 9B.3c-2.  The frame boundary
+ * itself — calling this at each host frame tick — belongs to 9B.4's
+ * `ui::run`. */
+size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap);
 
 /* Graph-only cleanup entry points for a future unmount/slot-destruction
  * path.  They remove all committed and in-flight references without destroying

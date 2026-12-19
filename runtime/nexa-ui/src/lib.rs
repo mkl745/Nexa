@@ -106,6 +106,22 @@ impl Context {
     pub fn path(&self) -> &[(u64, Key)] {
         &self.path
     }
+
+    /// Distance of this context from the root in frames (root = 0, its
+    /// children = 1, …).  An ancestor always has a strictly smaller depth
+    /// than its descendants (STATE_MODEL §5 / 9B.3c-1).
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.path.len()
+    }
+
+    /// True when `self` is a **proper** ancestor of `other`: `self`'s frame
+    /// path is a strict prefix of `other`'s (STATE_MODEL §5 parent chain).
+    /// A context is not its own ancestor.
+    #[must_use]
+    pub fn is_ancestor_of(&self, other: &Context) -> bool {
+        self.path.len() < other.path.len() && other.path.starts_with(&self.path)
+    }
 }
 
 /// A list key (§4.6). Values follow `nxr_ui.c` so both surfaces agree:
@@ -449,6 +465,51 @@ impl DependencyTable {
 
     fn mark_dirty(&self, ctx: &Context) {
         self.inner.borrow_mut().dirty.insert(ctx.clone());
+    }
+
+    /// Compute the re-render schedule for the next host frame tick
+    /// (STATE_MODEL §5 / 9B.3c-1).
+    ///
+    /// Pure logic over a snapshot of the pending owner-dirty set, the
+    /// committed reader index, and context paths: it mutates nothing and
+    /// makes no render calls (execution is 9B.3c-2).
+    ///
+    /// The schedule contains every pending dirty owner, plus each committed
+    /// reader of a slot owned by a dirty owner that parent reconciliation
+    /// does not already reach (no proper ancestor in the
+    /// dirty-union-candidate set).  Ordering is deterministic tree order:
+    /// ascending [`Context::depth`] (parents before children), ties broken
+    /// by context path order.
+    #[must_use]
+    pub fn schedule_compute(&self) -> Vec<ComponentInstanceId> {
+        let inner = self.inner.borrow();
+        let relevant: BTreeSet<ComponentInstanceId> = inner
+            .dirty
+            .iter()
+            .chain(
+                inner
+                    .readers
+                    .iter()
+                    .filter(|(id, _)| inner.dirty.contains(&id.context))
+                    .flat_map(|(_, readers)| readers.iter()),
+            )
+            .cloned()
+            .collect();
+
+        let mut entries: Vec<ComponentInstanceId> = relevant
+            .iter()
+            .filter(|ctx| {
+                // Dirty owners always appear; a reader candidate appears
+                // only when parent reconciliation does not already reach it.
+                inner.dirty.contains(*ctx)
+                    || !relevant
+                        .iter()
+                        .any(|ancestor| ancestor.is_ancestor_of(ctx))
+            })
+            .cloned()
+            .collect();
+        entries.sort_by(|a, b| a.depth().cmp(&b.depth()).then_with(|| a.cmp(b)));
+        entries
     }
 
     fn assert_write_allowed(&self) {
@@ -1178,6 +1239,15 @@ impl UiRuntime {
     /// pending. A later write can enqueue it again.
     pub fn dirty_take(&self, ctx: &Context) -> bool {
         self.dependencies.dirty_take(ctx)
+    }
+
+    /// Compute the re-render schedule for the next host frame tick
+    /// (C ABI mirror: `nx_ui_schedule_compute`, STATE_MODEL §5 / 9B.3c-1).
+    /// Pure snapshot; no mutation and no render calls (execution is
+    /// 9B.3c-2, the frame boundary is 9B.4's `ui::run`).
+    #[must_use]
+    pub fn schedule_compute(&self) -> Vec<ComponentInstanceId> {
+        self.dependencies.schedule_compute()
     }
 
     /// Graph-only unmount cleanup hook; payload/context teardown is separate.
@@ -1981,6 +2051,194 @@ mod tests {
         assert_eq!(state.get_clone(), 10);
         assert_eq!(state.with(|value| *value), 10);
         assert_eq!(rt.dirty_count(), before_read, "reads do not dirty");
+    }
+
+    #[test]
+    fn context_tree_navigation_depth_and_ancestry() {
+        let root = Context::root();
+        let child = root.child(1, Key::none());
+        let grandchild = child.child(2, Key::none());
+        let sibling = root.child(2, Key::none());
+
+        assert_eq!(root.depth(), 0);
+        assert_eq!(child.depth(), 1);
+        assert_eq!(grandchild.depth(), 2);
+
+        assert!(root.is_ancestor_of(&child));
+        assert!(root.is_ancestor_of(&grandchild));
+        assert!(child.is_ancestor_of(&grandchild));
+        // Proper ancestry only: no self-ancestry, no upward or sibling links.
+        assert!(!root.is_ancestor_of(&root));
+        assert!(!grandchild.is_ancestor_of(&child));
+        assert!(!child.is_ancestor_of(&root));
+        assert!(!child.is_ancestor_of(&sibling));
+        assert!(!sibling.is_ancestor_of(&child));
+    }
+
+    #[test]
+    fn schedule_compute_empty_single_owner_and_frame_batching() {
+        let mut rt = UiRuntime::new();
+
+        // A — no writes: empty schedule.
+        assert!(rt.schedule_compute().is_empty());
+
+        // B — a single dirty owner is scheduled alone.
+        let owner = Context::root().child(801, Key::none());
+        let state = rt.state_slot(&owner, 800, || 1i32);
+        state.set(1);
+        assert!(rt.dirty_is_dirty(&owner));
+        assert_eq!(rt.schedule_compute(), vec![owner.clone()]);
+
+        // H — frame batching: repeated writes in one frame coalesce to one
+        // schedule entry; recomputation is deterministic and never mutates
+        // the pending set (§5.1 draining happens at render attempt).
+        state.set(1);
+        assert_eq!(rt.dirty_count(), 1);
+        assert_eq!(rt.schedule_compute(), vec![owner.clone()]);
+        assert_eq!(rt.dirty_count(), 1);
+        assert!(rt.dirty_take(&owner));
+        assert!(rt.schedule_compute().is_empty());
+    }
+
+    #[test]
+    fn schedule_compute_parent_reconciliation_covers_child() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let parent = base.child(802, Key::none());
+        let child = parent.child(1, Key::none());
+
+        // The child reads slot Y of the clean root — a different owner
+        // than the slot being written.
+        let root_state = rt.state_slot(&base, 802, || 1i32);
+        let parent_state = rt.state_slot(&parent, 801, || 1i32);
+        rt.render_begin(&child);
+        let _ = root_state.get();
+        rt.render_commit(&child);
+        assert_eq!(rt.dependency_reader_count(root_state.state_id()), 1);
+
+        // C — parent reconciliation: only the parent is scheduled; the
+        // child re-renders through the parent's new subtree.
+        parent_state.set(1);
+        assert_eq!(rt.schedule_compute(), vec![parent]);
+    }
+
+    #[test]
+    fn schedule_compute_targets_readers_outside_the_owner_subtree() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let owner = base.child(803, Key::none());
+        let reader = base.child(804, Key::none()); // sibling, not covered
+        let state = rt.state_slot(&owner, 803, || 1i32);
+
+        rt.render_begin(&reader);
+        let _ = state.get();
+        rt.render_commit(&reader);
+        assert!(rt.dependency_has_reader(state.state_id(), &reader));
+
+        // D — the reader index targets the uncovered reader directly.
+        state.set(1);
+        assert_eq!(rt.schedule_compute(), vec![owner.clone(), reader]);
+    }
+
+    #[test]
+    fn schedule_compute_skips_reader_covered_by_parent() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let owner = base.child(805, Key::none());
+        let reader = owner.child(1, Key::none()); // descendant of owner
+        let state = rt.state_slot(&owner, 804, || 1i32);
+
+        rt.render_begin(&reader);
+        let _ = state.get();
+        rt.render_commit(&reader);
+
+        // E — parent reconciliation already reaches the reader, so it is
+        // pruned from the schedule (§11).
+        state.set(1);
+        assert_eq!(rt.schedule_compute(), vec![owner]);
+    }
+
+    #[test]
+    fn schedule_compute_dirty_child_does_not_schedule_clean_parent() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let parent = base.child(806, Key::none());
+        let child = parent.child(1, Key::none());
+        let state = rt.state_slot(&child, 805, || 1i32);
+
+        // F — the dirty child schedules itself; the clean parent does not
+        // re-render (§5.2 reconciles dirty components and their
+        // descendants; UI_LANGUAGE §6.6 re-renders the written owner).
+        state.set(1);
+        assert!(rt.dirty_is_dirty(&child));
+        assert!(!rt.dirty_is_dirty(&parent));
+        assert_eq!(rt.schedule_compute(), vec![child]);
+    }
+
+    #[test]
+    fn schedule_compute_orders_parents_before_children() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let parent = base.child(807, Key::none());
+        let child = parent.child(1, Key::none());
+        let parent_state = rt.state_slot(&parent, 806, || 1i32);
+        let child_state = rt.state_slot(&child, 807, || 1i32);
+
+        child_state.set(1); // child written first
+        parent_state.set(1);
+
+        // G — deterministic tree order: parent before child even though
+        // the child was dirtied first (§5.2, same logical frame).
+        assert_eq!(rt.schedule_compute(), vec![parent, child]);
+    }
+
+    #[test]
+    fn schedule_compute_includes_multiple_uncovered_readers() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let owner = base.child(808, Key::none());
+        let reader1 = base.child(809, Key::none());
+        let reader2 = base.child(810, Key::none());
+        let state = rt.state_slot(&owner, 808, || 1i32);
+
+        rt.render_begin(&reader1);
+        let _ = state.get();
+        rt.render_commit(&reader1);
+        rt.render_begin(&reader2);
+        let _ = state.get();
+        rt.render_commit(&reader2);
+        assert_eq!(rt.dependency_reader_count(state.state_id()), 2);
+
+        // I — owner first, then both uncovered readers in deterministic
+        // (path) order.
+        state.set(1);
+        assert_eq!(
+            rt.schedule_compute(),
+            vec![owner, reader1, reader2]
+        );
+    }
+
+    #[test]
+    fn schedule_compute_drops_reader_whose_edge_was_removed() {
+        let mut rt = UiRuntime::new();
+        let base = Context::root();
+        let owner = base.child(811, Key::none());
+        let reader = base.child(812, Key::none());
+        let state = rt.state_slot(&owner, 809, || 1i32);
+
+        rt.render_begin(&reader);
+        let _ = state.get();
+        rt.render_commit(&reader);
+        assert_eq!(rt.dependency_reader_count(state.state_id()), 1);
+
+        // J — branch change: the second render commits without reading
+        // the slot, so the reverse edge disappears.
+        rt.render_begin(&reader);
+        rt.render_commit(&reader);
+        assert_eq!(rt.dependency_reader_count(state.state_id()), 0);
+
+        state.set(1);
+        assert_eq!(rt.schedule_compute(), vec![owner]);
     }
 
     #[test]

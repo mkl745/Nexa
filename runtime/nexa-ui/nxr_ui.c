@@ -272,6 +272,32 @@ uint64_t nx_ui_context_keyed(uint64_t ctx, uint64_t key) {
     return (uint64_t)nxui_ctxs.len;
 }
 
+/* -- context tree navigation (STATE_MODEL §5 / 9B.3c-1) ------------------ */
+
+bool nx_ui_context_is_valid(uint64_t ctx) {
+    return ctx != 0 && ctx <= nxui_ctxs.len;
+}
+
+uint64_t nx_ui_context_parent(uint64_t ctx) {
+    if (!nx_ui_context_is_valid(ctx)) {
+        return 0;
+    }
+    return nxui_ctxs.items[ctx - 1].parent;
+}
+
+size_t nx_ui_context_depth(uint64_t ctx) {
+    if (!nx_ui_context_is_valid(ctx)) {
+        return 0;
+    }
+    size_t depth = 0;
+    uint64_t cur = nxui_ctxs.items[ctx - 1].parent;
+    while (nx_ui_context_is_valid(cur)) {
+        depth++;
+        cur = nxui_ctxs.items[cur - 1].parent;
+    }
+    return depth;
+}
+
 /* -- keys ----------------------------------------------------------------- */
 
 uint64_t nx_ui_key_none(void) {
@@ -683,6 +709,114 @@ bool nx_ui_dirty_take(nx_ui_component_id ctx) {
     }
     nxui_id_set_remove(&nxui_dirty, ctx);
     return true;
+}
+
+/* -- re-render schedule computation (STATE_MODEL §5 / 9B.3c-1) -----------
+ *
+ * Pure logic: snapshot the pending owner-dirty set, collect the committed
+ * readers of slots owned by dirty owners (the §4.2 reader index), prune
+ * readers already reached by parent reconciliation, and emit the remaining
+ * entries in deterministic tree order.  No runtime state is mutated and no
+ * render is attempted; execution belongs to 9B.3c-2. */
+
+typedef struct {
+    nx_ui_component_id ctx;
+    size_t depth;
+} nxui_sched_entry;
+
+static int nxui_sched_cmp(const void *a, const void *b) {
+    const nxui_sched_entry *lhs = (const nxui_sched_entry *)a;
+    const nxui_sched_entry *rhs = (const nxui_sched_entry *)b;
+    if (lhs->depth != rhs->depth) {
+        return lhs->depth < rhs->depth ? -1 : 1;
+    }
+    if (lhs->ctx != rhs->ctx) {
+        return lhs->ctx < rhs->ctx ? -1 : 1;
+    }
+    return 0;
+}
+
+size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap) {
+    nx_ui_id_set relevant;
+    nx_ui_id_set candidates;
+    nxui_sched_entry *entries;
+    size_t count = 0;
+
+    memset(&relevant, 0, sizeof relevant);
+    memset(&candidates, 0, sizeof candidates);
+
+    /* Every pending dirty owner is scheduled (the set is already
+     * deduplicated by 9B.3b; this reads a snapshot and does not drain). */
+    for (size_t i = 0; i < nxui_dirty.len; i++) {
+        nx_ui_component_id owner = nxui_dirty.items[i];
+        if (nx_ui_context_is_valid(owner)) {
+            nxui_id_set_add(&relevant, owner);
+        }
+    }
+
+    /* Reader candidates: committed readers of slots whose owner is dirty.
+     * Slots of clean owners did not change this frame. */
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        const nx_ui_state_rec *state = &nxui_states.items[i];
+        if (!nxui_id_set_contains(&relevant, state->ctx)) {
+            continue;
+        }
+        for (size_t r = 0; r < state->readers.len; r++) {
+            nx_ui_component_id reader = state->readers.items[r];
+            if (nx_ui_context_is_valid(reader)) {
+                nxui_id_set_add(&candidates, reader);
+            }
+        }
+    }
+    for (size_t i = 0; i < candidates.len; i++) {
+        nxui_id_set_add(&relevant, candidates.items[i]);
+    }
+
+    /* Entry selection: dirty owners always appear (§5.1 pending set);
+     * a reader candidate appears only when parent reconciliation does not
+     * already reach it, i.e. no proper ancestor is in the relevant set
+     * (§4.2 targeting, §11 pruning). */
+    entries = relevant.len > 0
+                  ? (nxui_sched_entry *)nx_alloc(relevant.len *
+                                                 sizeof(nxui_sched_entry))
+                  : NULL;
+    for (size_t i = 0; i < relevant.len; i++) {
+        nx_ui_component_id ctx = relevant.items[i];
+        if (!nxui_id_set_contains(&nxui_dirty, ctx)) {
+            uint64_t ancestor = nx_ui_context_parent(ctx);
+            bool covered = false;
+            while (ancestor != 0) {
+                if (nxui_id_set_contains(&relevant, ancestor)) {
+                    covered = true;
+                    break;
+                }
+                ancestor = nx_ui_context_parent(ancestor);
+            }
+            if (covered) {
+                continue;
+            }
+        }
+        entries[count].ctx = ctx;
+        entries[count].depth = nx_ui_context_depth(ctx);
+        count++;
+    }
+
+    /* Deterministic tree order: ascending depth puts every parent before
+     * its descendants; ties break by context-arena creation index. */
+    if (count > 1) {
+        qsort(entries, count, sizeof(nxui_sched_entry), nxui_sched_cmp);
+    }
+    for (size_t i = 0; i < count && i < cap; i++) {
+        if (out != NULL) {
+            out[i] = entries[i].ctx;
+        }
+    }
+    if (entries != NULL) {
+        nx_free(entries);
+    }
+    nxui_id_set_free(&relevant);
+    nxui_id_set_free(&candidates);
+    return count;
 }
 
 /* Graph-only cleanup.  The existing runtime intentionally retains context and
