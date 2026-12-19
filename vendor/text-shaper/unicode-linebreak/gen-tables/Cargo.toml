@@ -1,0 +1,14 @@
+[package]
+name = "gen-tables"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# 9E-impl patch (vendor/text-shaper README, patch 3): the upstream generator's
+# registry dependencies (`regex`, `hashbrown`) are replaced with std-only code so
+# the tables regenerate fully offline. No rule, pair-table, or trie logic changes.
+[dependencies]
+
+# Prevent this from interfering with workspaces
+[workspace]
+members = ["."]

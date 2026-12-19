@@ -1,0 +1,54 @@
+[package]
+name = "unicode-bidi"
+version = "0.3.18"
+authors = ["The Servo Project Developers"]
+license = "MIT OR Apache-2.0"
+description = "Implementation of the Unicode Bidirectional Algorithm"
+repository = "https://github.com/servo/unicode-bidi"
+documentation = "https://docs.rs/unicode-bidi/"
+keywords = ["rtl", "unicode", "text", "layout", "bidi"]
+readme="README.md"
+edition = "2018"
+rust-version = "1.47.0"
+categories = [
+    "no-std",
+    "encoding",
+    "text-processing",
+]
+
+# No data is shipped; benches, examples and tests also depend on data.
+exclude = [
+    "benches/**",
+    "data/**",
+    "examples/**",
+    "tests/**",
+    "tools/**",
+]
+
+[badges]
+appveyor = { repository = "servo/unicode-bidi" }
+
+[lib]
+name = "unicode_bidi"
+
+# 9E-impl patch (vendor/text-shaper README, patch 5): the optional registry
+# dependencies (`flame`, `flamer`, `serde`, `smallvec`), the `serde_test`
+# dev-dependency, and the conformance test target are removed so the crate builds
+# fully offline in the shipping workspace. The default feature set (`std`,
+# `hardcoded-data`) and every source file are unchanged.
+[dependencies]
+
+[features]
+# Note: We don't actually use the `std` feature for anything other than making
+# doctests work. But it may come in handy in the future.
+default = ["std", "hardcoded-data"]
+hardcoded-data = [] # Include hardcoded Bidi data
+std = []
+unstable = []  # travis-cargo needs it
+bench_it = []
+# Inert markers: upstream `#[cfg(feature = ...)]` sites for the removed optional
+# dependencies remain in the source; declaring the names keeps `unexpected_cfgs`
+# quiet. Enabling any of them fails to compile (the backing crates are gone).
+flame_it = []
+serde = []
+smallvec = []

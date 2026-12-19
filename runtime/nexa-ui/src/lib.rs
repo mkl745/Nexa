@@ -35,6 +35,17 @@ use std::rc::Rc;
 /// metrics for 9C.
 pub mod layout;
 
+/// Production text pipeline: bundled fonts, shaping, wrapping, and the
+/// `ShapedText` output for 9D (Phase 09 9E).
+pub mod text;
+
+/// Graphics primitives: colour model, paint tokens, theme tables, inset
+/// decoration, and image/vector-asset policy (Phase 09 9E).
+pub mod graphics;
+
+/// Accessibility: Semantics IR v1 and the focus model (Phase 09 9E).
+pub mod a11y;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
