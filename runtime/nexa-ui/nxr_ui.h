@@ -132,11 +132,17 @@ uint64_t nx_ui_state_slot(uint64_t ctx, uint64_t ordinal, size_t size);
 uint64_t nx_ui_state_slot_with_drop(uint64_t ctx, uint64_t ordinal,
                                     size_t size, nx_ui_drop_fn drop_fn);
 bool nx_ui_state_is_fresh(uint64_t state);
+/* Internal fresh-slot initialization. This is distinct from a state write:
+ * component initialization may occur inside render, does not dirty the owner,
+ * and is permitted by the render-purity rule. Generated code calls this only
+ * after nx_ui_state_is_fresh returns true. */
+void nx_ui_state_initialize(uint64_t state, const void *value, size_t size);
 /* Size-checked memcpy read/write. Generated code implements
  * `State::replace` as read-into-temporary then write, so no dedicated replace
  * entry point exists. Since 9B.1d this transfers old ownership for supported
  * non-Copy non-enum payloads as well as Copy payloads; structurally non-Copy
- * enums remain rejected by codegen. See docs/ui/STATE_MODEL.md §3. */
+ * enums remain rejected by codegen. User writes during render panic. See
+ * docs/ui/STATE_MODEL.md §3. */
 /* `nx_ui_state_read` records a render dependency when a component render is
  * active.  The untracked form is for ownership-transfer internals such as
  * State::replace, whose old-value copy is not one of §4.1's get/get_clone/with
@@ -144,6 +150,10 @@ bool nx_ui_state_is_fresh(uint64_t state);
  * and value-return behavior. */
 void nx_ui_state_read(uint64_t state, void *out, size_t size);
 void nx_ui_state_read_untracked(uint64_t state, void *out, size_t size);
+/* Successful set/write, replace (read-untracked + write), and update calls
+ * dirty only the slot's owning component unconditionally; no value comparison
+ * is performed. User writes and updates during an active component render
+ * panic. The internal fresh-slot initializer above is the exception. */
 void nx_ui_state_write(uint64_t state, const void *value, size_t size);
 /* Drop the previous initialized payload (when registered) before copying the
  * incoming owned representation. Intended for non-Copy State::set only. */
@@ -175,6 +185,15 @@ size_t nx_ui_dependency_read_count(nx_ui_component_id ctx);
 bool nx_ui_dependency_has_read(nx_ui_component_id ctx, nx_ui_state_id state);
 size_t nx_ui_dependency_reader_count(nx_ui_state_id state);
 bool nx_ui_dependency_has_reader(nx_ui_state_id state, nx_ui_component_id ctx);
+
+/* Pending owner-dirty set (STATE_MODEL §5).  The set is deduplicated.  The
+ * `at` function returns 0 for an out-of-range index; `take` removes one
+ * component when its render attempt begins and reports whether it was queued.
+ * Querying/consuming the set never starts a render or schedules host work. */
+size_t nx_ui_dirty_count(void);
+bool nx_ui_dirty_is_dirty(nx_ui_component_id ctx);
+nx_ui_component_id nx_ui_dirty_at(size_t index);
+bool nx_ui_dirty_take(nx_ui_component_id ctx);
 
 /* Graph-only cleanup entry points for a future unmount/slot-destruction
  * path.  They remove all committed and in-flight references without destroying

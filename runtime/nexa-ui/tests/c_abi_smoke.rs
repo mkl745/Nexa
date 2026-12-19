@@ -92,6 +92,36 @@ fn c_abi_builtins_build_and_dump_tree() {
     assert!(String::from_utf8_lossy(&dropping.stderr)
         .contains("reentrant ui state access during drop"));
 
+    let during_render = Command::new(&bin)
+        .arg("--write-during-render")
+        .output()
+        .expect("failed to run write-during-render smoke binary");
+    assert!(
+        !during_render.status.success(),
+        "a user state write during render unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&during_render.stderr).contains("state written during render"),
+        "unexpected render-write diagnostic: {}",
+        String::from_utf8_lossy(&during_render.stderr)
+    );
+
+    for argument in ["--drop-write-during-render", "--update-during-render"] {
+        let rejected = Command::new(&bin)
+            .arg(argument)
+            .output()
+            .unwrap_or_else(|error| panic!("failed to run {argument}: {error}"));
+        assert!(
+            !rejected.status.success(),
+            "{argument} unexpectedly succeeded"
+        );
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("state written during render"),
+            "unexpected diagnostic for {argument}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }
 

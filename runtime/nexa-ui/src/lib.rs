@@ -273,6 +273,9 @@ struct DependencyInner {
     reads: BTreeMap<ComponentInstanceId, BTreeSet<StateId>>,
     /// Derived reverse index: state slot to observing component instances.
     readers: BTreeMap<StateId, BTreeSet<ComponentInstanceId>>,
+    /// Pending owner contexts, deduplicated until a future scheduler takes
+    /// them at render-attempt start (STATE_MODEL §5.1).
+    dirty: BTreeSet<ComponentInstanceId>,
     /// Independent temporary read sets for nested component renders.
     render_stack: Vec<RenderFrame>,
 }
@@ -291,6 +294,7 @@ impl std::fmt::Debug for DependencyTable {
         f.debug_struct("DependencyTable")
             .field("components", &inner.reads.len())
             .field("states", &inner.readers.len())
+            .field("dirty", &inner.dirty.len())
             .field("active_renders", &inner.render_stack.len())
             .finish()
     }
@@ -417,6 +421,43 @@ impl DependencyTable {
             .is_some_and(|readers| readers.contains(ctx))
     }
 
+    /// Whether `ctx` is pending in the owner-dirty set.
+    #[must_use]
+    pub fn dirty_is_dirty(&self, ctx: &Context) -> bool {
+        self.inner.borrow().dirty.contains(ctx)
+    }
+
+    /// Snapshot of pending dirty component identities. Taking a snapshot does
+    /// not consume entries; `dirty_take` models §5's removal at render-attempt
+    /// start.
+    #[must_use]
+    pub fn dirty_components(&self) -> BTreeSet<ComponentInstanceId> {
+        self.inner.borrow().dirty.clone()
+    }
+
+    /// Number of distinct pending dirty component identities.
+    #[must_use]
+    pub fn dirty_count(&self) -> usize {
+        self.inner.borrow().dirty.len()
+    }
+
+    /// Remove `ctx` when its render attempt begins; false means it was not
+    /// pending. A later write can insert it again for a subsequent tick.
+    pub fn dirty_take(&self, ctx: &Context) -> bool {
+        self.inner.borrow_mut().dirty.remove(ctx)
+    }
+
+    fn mark_dirty(&self, ctx: &Context) {
+        self.inner.borrow_mut().dirty.insert(ctx.clone());
+    }
+
+    fn assert_write_allowed(&self) {
+        assert!(
+            self.inner.borrow().render_stack.is_empty(),
+            "state written during render"
+        );
+    }
+
     /// Remove a component's committed edges. Active renders are rejected so
     /// cleanup cannot invalidate an in-flight temporary set.
     pub fn remove_component(&self, ctx: &Context) {
@@ -426,6 +467,7 @@ impl DependencyTable {
             "cannot remove a component during its render"
         );
         inner.reads.remove(ctx);
+        inner.dirty.remove(ctx);
         for readers in inner.readers.values_mut() {
             readers.remove(ctx);
         }
@@ -514,11 +556,6 @@ impl<T: Clone> State<T> {
         self.get()
     }
 
-    /// `state.set(v)` (§6.2).
-    pub fn set(&self, value: T) {
-        self.cell.borrow_mut().value = value;
-    }
-
     /// Whether this slot was created since the last call — mirrors
     /// `nx_ui_state_is_fresh`, consumed by generated code to run the
     /// initializer thunk exactly once (§9.3.1).
@@ -531,13 +568,33 @@ impl<T: Clone> State<T> {
 }
 
 impl<T: Copy> State<T> {
-    /// Keep the exclusive borrow alive throughout the synchronous callback.
+    /// Keep the exclusive borrow alive throughout the synchronous callback,
+    /// then mark the owning component dirty once after normal completion.
     pub fn update(&self, mut f: impl FnMut(&mut T)) {
+        self.dependencies.assert_write_allowed();
         f(&mut self.cell.borrow_mut().value);
+        self.dependencies.mark_dirty(&self.id.context);
     }
 }
 
 impl<T> State<T> {
+    /// `state.set(v)` (§6.2): replace the value immediately and mark the
+    /// owning component dirty, regardless of equality.
+    pub fn set(&self, value: T) {
+        self.dependencies.assert_write_allowed();
+        self.cell.borrow_mut().value = value;
+        self.dependencies.mark_dirty(&self.id.context);
+    }
+
+    /// `state.replace(v)` (§3.1–3.2): swap the value, return the old owned
+    /// value, and mark the owner dirty unconditionally.
+    pub fn replace(&self, value: T) -> T {
+        self.dependencies.assert_write_allowed();
+        let old = std::mem::replace(&mut self.cell.borrow_mut().value, value);
+        self.dependencies.mark_dirty(&self.id.context);
+        old
+    }
+
     /// `state.with(f)` (§3.1–3.2): lend a synchronous shared borrow and
     /// return the closure's owned result. During render the whole slot is
     /// recorded before the synchronous callback runs. The `RefCell` borrow
@@ -1097,6 +1154,30 @@ impl UiRuntime {
     #[must_use]
     pub fn dependency_has_reader(&self, id: &StateId, ctx: &Context) -> bool {
         self.dependencies.has_reader(id, ctx)
+    }
+
+    /// Whether `ctx` is pending in the deduplicated owner-dirty set.
+    #[must_use]
+    pub fn dirty_is_dirty(&self, ctx: &Context) -> bool {
+        self.dependencies.dirty_is_dirty(ctx)
+    }
+
+    /// Snapshot of pending dirty component identities; does not consume them.
+    #[must_use]
+    pub fn dirty_components(&self) -> BTreeSet<ComponentInstanceId> {
+        self.dependencies.dirty_components()
+    }
+
+    /// Number of distinct pending dirty component identities.
+    #[must_use]
+    pub fn dirty_count(&self) -> usize {
+        self.dependencies.dirty_count()
+    }
+
+    /// Remove `ctx` when its render attempt begins; false means it was not
+    /// pending. A later write can enqueue it again.
+    pub fn dirty_take(&self, ctx: &Context) -> bool {
+        self.dependencies.dirty_take(ctx)
     }
 
     /// Graph-only unmount cleanup hook; payload/context teardown is separate.
@@ -1814,6 +1895,117 @@ mod tests {
         // The handler still works after the tree was built.
         handler.call(());
         assert!(open.get(), "closure captured the state handle");
+    }
+
+    #[test]
+    fn dirty_set_deduplicates_queries_and_take_removes_one_component() {
+        let table = DependencyTable::new();
+        let first = Context::root().child(0, Key::none());
+        let second = Context::root().child(1, Key::none());
+
+        assert_eq!(table.dirty_count(), 0);
+        assert!(table.dirty_components().is_empty());
+        assert!(!table.dirty_is_dirty(&first));
+        assert!(!table.dirty_take(&first));
+
+        table.inner.borrow_mut().dirty.insert(first.clone());
+        table.inner.borrow_mut().dirty.insert(first.clone());
+        table.inner.borrow_mut().dirty.insert(second.clone());
+        assert_eq!(table.dirty_count(), 2, "set insertion deduplicates");
+        assert!(table.dirty_is_dirty(&first));
+        assert_eq!(
+            table.dirty_components(),
+            BTreeSet::from([first.clone(), second.clone()])
+        );
+
+        assert!(table.dirty_take(&first));
+        assert!(!table.dirty_is_dirty(&first));
+        assert_eq!(table.dirty_count(), 1);
+        // A write after the render attempt starts can enqueue it for a later
+        // logical tick, matching STATE_MODEL §5.1.
+        table.inner.borrow_mut().dirty.insert(first.clone());
+        assert!(table.dirty_is_dirty(&first));
+        assert!(table.dirty_take(&first));
+        assert!(table.dirty_take(&second));
+        assert_eq!(table.dirty_count(), 0);
+    }
+
+    #[test]
+    fn state_set_dirties_owner_not_readers_and_equal_writes_coalesce() {
+        let mut rt = UiRuntime::new();
+        let owner = Context::root().child(0, Key::none());
+        let reader_a = owner.child(1, Key::none());
+        let reader_b = owner.child(2, Key::none());
+
+        // Initial state creation is not a user write, even when performed
+        // during the component's first render.
+        rt.render_begin(&owner);
+        let state = rt.state_slot(&owner, 0, || 10i32);
+        rt.render_commit(&owner);
+        let id = state.state_id().clone();
+        assert_eq!(rt.dirty_count(), 0);
+
+        rt.render_begin(&reader_a);
+        assert_eq!(state.get(), 10);
+        rt.render_commit(&reader_a);
+        rt.render_begin(&reader_b);
+        assert_eq!(state.get_clone(), 10);
+        rt.render_commit(&reader_b);
+        assert_eq!(rt.dependency_reader_count(&id), 2);
+
+        // The published model dirties the owner, not the reverse-index readers.
+        state.set(10); // equal value still invalidates
+        assert!(rt.dirty_is_dirty(&owner));
+        assert!(!rt.dirty_is_dirty(&reader_a));
+        assert!(!rt.dirty_is_dirty(&reader_b));
+        assert_eq!(rt.dirty_count(), 1);
+
+        state.set(10);
+        assert_eq!(rt.dirty_count(), 1, "repeated writes deduplicate the owner");
+        assert!(rt.dirty_take(&owner));
+
+        assert_eq!(state.replace(10), 10, "replace returns the previous value");
+        assert!(rt.dirty_is_dirty(&owner), "equal replace dirties the owner");
+        assert!(!rt.dirty_is_dirty(&reader_a));
+        assert!(!rt.dirty_is_dirty(&reader_b));
+        assert!(rt.dirty_take(&owner));
+
+        state.update(|_| {}); // successful no-op still dirties
+        assert!(rt.dirty_is_dirty(&owner), "update dirties after completion");
+        assert!(!rt.dirty_is_dirty(&reader_a));
+        assert!(!rt.dirty_is_dirty(&reader_b));
+        assert!(rt.dirty_take(&owner));
+
+        let before_read = rt.dirty_count();
+        assert_eq!(state.get(), 10);
+        assert_eq!(state.get_clone(), 10);
+        assert_eq!(state.with(|value| *value), 10);
+        assert_eq!(rt.dirty_count(), before_read, "reads do not dirty");
+    }
+
+    #[test]
+    fn state_write_during_render_panics_without_mutation_or_dirtying() {
+        let mut rt = UiRuntime::new();
+        let owner = Context::root().child(0, Key::none());
+        let state = rt.state_slot(&owner, 0, || 1i32);
+
+        rt.render_begin(&owner);
+        let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.set(2);
+        }));
+        let replace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.replace(3);
+        }));
+        let update = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.update(|value| *value = 4);
+        }));
+        assert!(set.is_err(), "set during render is forbidden");
+        assert!(replace.is_err(), "replace during render is forbidden");
+        assert!(update.is_err(), "update during render is forbidden");
+        assert_eq!(state.get(), 1, "rejected writes must not mutate state");
+        rt.render_abort(&owner);
+        assert!(!rt.dirty_is_dirty(&owner));
+        assert_eq!(state.get(), 1);
     }
 
     #[test]

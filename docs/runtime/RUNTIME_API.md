@@ -266,10 +266,11 @@ typedef uint64_t nx_ui_state_id;     /* state-arena handle: (ctx, ordinal) */
 
 The context record retains the parent/slot/key path, and the state record
 retains its owning context and ordinal. Thus the handles preserve the logical
-`StateId = (arena, instance path, ordinal)` identity while allowing later
-write-side code to find a slot's readers through its state handle. The current
-embedded runtime has one arena per translation unit; no cross-arena global state
-API is introduced.
+`StateId = (arena, instance path, ordinal)` identity for owner-only dirty
+marking and later scheduler/inspection use of the reader index. The 9B.3b write
+path does not look up or directly dirty committed readers. The current embedded
+runtime has one arena per translation unit; no cross-arena global state API is
+introduced.
 
 The committed graph lives in the UI runtime's existing process-global arena
 family:
@@ -318,10 +319,51 @@ shared table; reads outside a host render do not. Awaited tasks have no active
 render set, and this session does not add an async executor or dependency
 tracking for suspension.
 
-**Not implemented in 9B.3a:** dirty marking (9B.3b), dirty-set re-render
-scheduling (9B.3c), `ui::run`, real handler dispatch, lifecycle invocation, or
-automatic unmount/slot teardown. The committed graph is ready for the later
-write-side lookup; no write currently marks a reader dirty.
+#### Owner-dirty state writes and pending set (STATE_MODEL §5 / 9B.3b)
+
+The C runtime keeps a deduplicated pending set of owner component handles.
+Successful `set`, `replace`, and `update` operations mark the **state slot's
+owner only**, unconditionally and without comparing values. Repeated writes to
+one owner coalesce; equal-value writes still mark it. The 9B.3b write path does
+not directly dirty committed readers or change the 9B.3a read graph. The reverse
+reader index remains available to the later scheduler described by STATE_MODEL
+§4.2. `get`, `get_clone`, and `with` are reads and never mark the dirty set.
+
+The C query/consumption surface is:
+
+```c
+size_t nx_ui_dirty_count(void);
+bool nx_ui_dirty_is_dirty(nx_ui_component_id ctx);
+nx_ui_component_id nx_ui_dirty_at(size_t index);
+bool nx_ui_dirty_take(nx_ui_component_id ctx);
+```
+
+`nx_ui_dirty_at` enumerates pending handles in insertion order and returns zero
+when `index` is out of range. `nx_ui_dirty_take(ctx)` removes only that owner
+and returns whether it was pending. A consumer calls `take` when that component's
+render attempt begins, so a later write can enqueue it again. The API does not
+start rendering, schedule a host frame, drain other entries, or clear entries
+at render commit.
+
+The Rust host mirror exposes `dirty_is_dirty`, `dirty_count`,
+`dirty_components` (a non-consuming `BTreeSet` snapshot), and `dirty_take` on
+both `DependencyTable` and `UiRuntime`. `State::set`, `State::replace`, and
+`State::update` mark the `StateId`'s owning context after successful completion,
+with no equality check. Reads do not dirty. As on the C surface, these APIs
+provide storage and consumption but no reactive scheduler.
+
+Generated first-slot initialization uses the separate internal
+`nx_ui_state_initialize` path after consuming `nx_ui_state_is_fresh`. It
+initializes the slot without marking its owner and is allowed while the
+component is rendering; it is not a user state mutation. Ordinary writes,
+drop-aware writes (the C path used for owned non-Copy `set`), and updates panic
+with `state written during render` if a component render is active. This keeps
+the render-purity rule in UI_LANGUAGE §6.6 while permitting state declarations
+to initialize during first render.
+
+**Still out of scope:** 9B.3c dirty-set scheduling/frame draining, `ui::run`,
+real handler dispatch, lifecycle invocation, and automatic unmount/slot
+teardown. The dirty query/take API is only the handoff for later scheduling.
 
 ### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
 

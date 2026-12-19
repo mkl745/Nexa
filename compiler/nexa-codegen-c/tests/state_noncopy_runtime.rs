@@ -93,6 +93,11 @@ fn run_component(tag: &str, component: &str, source: &str, marker: &str) -> Stri
         r#"
 int main(void) {{
     uint64_t root = nx_ui_context_root();
+    uint64_t first_result = nx_u_{component}(root);
+    (void)first_result;
+    /* Test driver invokes mount outside render, then manually observes the
+     * immediate state writes in a second render. */
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
     uint64_t result = nx_u_{component}(root);
     printf("count=%zu\n", nx_ui_node_count(result));
     nx_ui_dump(result);
@@ -239,8 +244,12 @@ fn string_replace_and_with_are_sanitized() {
         r#"use ui::State;
 pub component StringNonCopy() {
     state title: String = String::from("a")
-    let old: String = title.replace(String::from("bb"))
-    let old_length: Usize = old.len_bytes()
+    state saved_old_length: Usize = 0
+    on mount {
+        let old: String = title.replace(String::from("bb"))
+        saved_old_length.set(old.len_bytes())
+    }
+    let old_length: Usize = saved_old_length.get()
     let bonus: Usize = 3
     let new_length: Usize = title.with(|v| v.len_bytes() + bonus)
     view {
@@ -278,8 +287,12 @@ fn replacement_values() -> Vec<I32> {
 }
 pub component VecNonCopy() {
     state values: Vec<I32> = initial_values()
-    let old: Vec<I32> = values.replace(replacement_values())
-    let old_length: Usize = old.len()
+    state saved_old_length: Usize = 0
+    on mount {
+        let old: Vec<I32> = values.replace(replacement_values())
+        saved_old_length.set(old.len())
+    }
+    let old_length: Usize = saved_old_length.get()
     let new_length: Usize = values.with(|v| v.len())
     let bonus: Usize = 1
     let captured_length: Usize = values.with(|v| v.len() + bonus)
@@ -308,9 +321,15 @@ struct Payload {
 }
 pub component StructNonCopy() {
     state payload: Payload = Payload { name: String::from("a"), count: 1 }
-    let old: Payload = payload.replace(Payload { name: String::from("bbb"), count: 2 })
-    let old_name_length: Usize = old.name.len_bytes()
-    let old_count: I32 = old.count
+    state saved_old_name_length: Usize = 0
+    state saved_old_count: I32 = 0
+    on mount {
+        let old: Payload = payload.replace(Payload { name: String::from("bbb"), count: 2 })
+        saved_old_name_length.set(old.name.len_bytes())
+        saved_old_count.set(old.count)
+    }
+    let old_name_length: Usize = saved_old_name_length.get()
+    let old_count: I32 = saved_old_count.get()
     let new_name_length: Usize = payload.with(|v| v.name.len_bytes())
     let new_count: I32 = payload.with(|v| v.count)
     view {
@@ -334,8 +353,10 @@ fn string_set_moves_owner_and_drops_displaced_value() {
         r#"use ui::State;
 pub component StringSet() {
     state title: String = String::from("first")
-    let replacement: String = String::from("second")
-    let set_result: () = title.set(replacement)
+    on mount {
+        let replacement: String = String::from("second")
+        let set_result: () = title.set(replacement)
+    }
     let current_length: Usize = title.with(|v| v.len_bytes())
     view {
         Column(gap: 4.0) {
@@ -372,8 +393,10 @@ fn values_b() -> Vec<I32> {
 }
 pub component VecSet() {
     state values: Vec<I32> = values_a()
-    let replacement: Vec<I32> = values_b()
-    let set_result: () = values.set(replacement)
+    on mount {
+        let replacement: Vec<I32> = values_b()
+        let set_result: () = values.set(replacement)
+    }
     let current_length: Usize = values.with(|v| v.len())
     view {
         Column(gap: 4.0) {
@@ -400,8 +423,10 @@ struct Payload {
 }
 pub component StructSet() {
     state payload: Payload = Payload { name: String::from("a"), count: 1 }
-    let replacement: Payload = Payload { name: String::from("new"), count: 2 }
-    let set_result: () = payload.set(replacement)
+    on mount {
+        let replacement: Payload = Payload { name: String::from("new"), count: 2 }
+        let set_result: () = payload.set(replacement)
+    }
     let current_name_length: Usize = payload.with(|v| v.name.len_bytes())
     let current_count: I32 = payload.with(|v| v.count)
     view {
@@ -452,12 +477,23 @@ fn copy_state_operations_regress_under_sanitizers() {
         r#"use ui::State;
 pub component CopyRegression() {
     state n: I32 = 1
-    let set_result: () = n.set(2)
-    let old: I32 = n.replace(3)
-    let bonus: I32 = 2
-    let observed: I32 = n.with(|v| *v + bonus)
-    let update_result: () = n.update(|v| { *v += 1; })
-    let current: I32 = n.get()
+    state saved_old: I32 = 0
+    state saved_observed: I32 = 0
+    state saved_current: I32 = 0
+    on mount {
+        let set_result: () = n.set(2)
+        let old: I32 = n.replace(3)
+        let bonus: I32 = 2
+        let observed: I32 = n.with(|v| *v + bonus)
+        let update_result: () = n.update(|v| { *v += 1; })
+        let current: I32 = n.get()
+        saved_old.set(old)
+        saved_observed.set(observed)
+        saved_current.set(current)
+    }
+    let old: I32 = saved_old.get()
+    let observed: I32 = saved_observed.get()
+    let current: I32 = saved_current.get()
     view {
         Column(gap: 4.0) {
             if old == 2 && observed == 5 && current == 4 {
@@ -606,16 +642,22 @@ fn non_copy_component_registers_hook_and_runs_body() {
         r#"use ui::State;
 pub component HookRegistration() {
     state title: String = String::from("a")
-    let old: String = title.replace(String::from("bb"))
-    let old_length: Usize = old.len_bytes()
-    let direct_length: Usize = title.with(|v| v.len_bytes())
+    state saved_old_length: Usize = 0
+    state saved_direct_length: Usize = 0
+    state saved_hook_length: Usize = 0
     on mount {
+        let old: String = title.replace(String::from("bb"))
+        saved_old_length.set(old.len_bytes())
+        saved_direct_length.set(title.with(|v| v.len_bytes()))
         let hook_result: () = title.set(String::from("ccc"))
-        let hook_length: Usize = title.with(|v| v.len_bytes())
+        saved_hook_length.set(title.with(|v| v.len_bytes()))
     }
+    let old_length: Usize = saved_old_length.get()
+    let direct_length: Usize = saved_direct_length.get()
+    let hook_length: Usize = saved_hook_length.get()
     view {
         Column(gap: 4.0) {
-            if old_length == 1 && direct_length == 2 {
+            if old_length == 1 && direct_length == 2 && hook_length == 3 {
                 Text(text: "hook-registration-ok")
             }
         }

@@ -147,6 +147,10 @@ static struct {
     size_t cap;
 } nxui_render_stack;
 
+/* Pending owner contexts, deduplicated until a future scheduler takes them
+ * at render-attempt start (STATE_MODEL §5.1). */
+static nx_ui_id_set nxui_dirty;
+
 static struct {
     nx_ui_handler_rec *items;
     size_t len;
@@ -219,6 +223,10 @@ static void nxui_id_set_remove(nx_ui_id_set *set, uint64_t value) {
         set->len--;
         return;
     }
+}
+
+static void nxui_dirty_mark(nx_ui_component_id ctx) {
+    nxui_id_set_add(&nxui_dirty, ctx);
 }
 
 static void nxui_id_set_free(nx_ui_id_set *set) {
@@ -409,6 +417,12 @@ static void nxui_check_access(const nx_ui_state_rec *rec) {
     }
 }
 
+static void nxui_check_write_allowed(void) {
+    if (nxui_render_stack.len > 0) {
+        nx_panic_cstr("state written during render", "<nxr-ui>", 0);
+    }
+}
+
 /* Record into the innermost active render only.  Committed maps are not
  * touched here, so aborting a render cannot leak a partial dependency. */
 static void nxui_record_read(uint64_t state) {
@@ -441,6 +455,25 @@ void nx_ui_state_read_untracked(uint64_t state, void *out, size_t size) {
     nxui_state_read_impl(state, out, size, false);
 }
 
+void nx_ui_state_initialize(uint64_t state, const void *value, size_t size) {
+    nx_ui_state_rec *rec = nxui_state(state);
+    nxui_check_access(rec);
+    if (rec->size != size) {
+        nx_panic_cstr("ui state initialize with mismatched size", "<nxr-ui>", 0);
+    }
+    if (rec->fresh) {
+        nx_panic_cstr("ui state initialize without a fresh-slot check",
+                      "<nxr-ui>", 0);
+    }
+    if (rec->initialized) {
+        nx_panic_cstr("ui state slot initialized more than once", "<nxr-ui>", 0);
+    }
+    if (size > 0) {
+        memcpy(rec->bytes, value, size);
+    }
+    rec->initialized = true;
+}
+
 void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
     nx_ui_state_rec *rec = nxui_state(state);
     nxui_check_access(rec);
@@ -452,10 +485,12 @@ void nx_ui_state_write(uint64_t state, const void *value, size_t size) {
          * not mutate its receiver reentrantly.  Reads remain allowed. */
         nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
     }
+    nxui_check_write_allowed();
     if (size > 0) {
         memcpy(rec->bytes, value, size);
     }
     rec->initialized = true;
+    nxui_dirty_mark(rec->ctx);
 }
 
 void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
@@ -467,6 +502,7 @@ void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
     if (rec->with_depth > 0) {
         nx_panic_cstr("reentrant ui state write during with", "<nxr-ui>", 0);
     }
+    nxui_check_write_allowed();
     if (rec->drop_fn == NULL) {
         nx_panic_cstr("ui state drop-write without registered drop callback",
                       "<nxr-ui>", 0);
@@ -484,6 +520,7 @@ void nx_ui_state_write_drop(uint64_t state, const void *value, size_t size) {
         memcpy(rec->bytes, value, size);
     }
     rec->initialized = true;
+    nxui_dirty_mark(rec->ctx);
 }
 
 int64_t nx_ui_state_with(uint64_t state, size_t size,
@@ -628,6 +665,26 @@ bool nx_ui_dependency_has_reader(nx_ui_state_id state, nx_ui_component_id ctx) {
     return nxui_id_set_contains(&nxui_state(state)->readers, ctx);
 }
 
+size_t nx_ui_dirty_count(void) {
+    return nxui_dirty.len;
+}
+
+bool nx_ui_dirty_is_dirty(nx_ui_component_id ctx) {
+    return nxui_id_set_contains(&nxui_dirty, ctx);
+}
+
+nx_ui_component_id nx_ui_dirty_at(size_t index) {
+    return index < nxui_dirty.len ? nxui_dirty.items[index] : 0;
+}
+
+bool nx_ui_dirty_take(nx_ui_component_id ctx) {
+    if (!nxui_id_set_contains(&nxui_dirty, ctx)) {
+        return false;
+    }
+    nxui_id_set_remove(&nxui_dirty, ctx);
+    return true;
+}
+
 /* Graph-only cleanup.  The existing runtime intentionally retains context and
  * state arena records; these hooks remove dependency references so a future
  * unmount/slot teardown can use them without retaining dead graph edges. */
@@ -638,6 +695,7 @@ void nx_ui_dependency_remove_component(nx_ui_component_id ctx) {
                           "<nxr-ui>", 0);
         }
     }
+    nxui_id_set_remove(&nxui_dirty, ctx);
     for (size_t i = 0; i < nxui_states.len; i++) {
         nxui_id_set_remove(&nxui_states.items[i].readers, ctx);
     }
@@ -1112,9 +1170,12 @@ int64_t nx_ui_state_update(uint64_t state, size_t size,
     }
     if (rec->size != size) return 2;
     if (!adapter) return 3;
+    nxui_check_write_allowed();
     rec->updating = true;
     adapter(env, rec->bytes);
     /* The callback can grow the record arena, but slot bytes stay stable. */
-    nxui_state(state)->updating = false;
+    rec = nxui_state(state);
+    rec->updating = false;
+    nxui_dirty_mark(rec->ctx);
     return 0;
 }

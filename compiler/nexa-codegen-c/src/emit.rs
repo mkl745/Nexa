@@ -2504,7 +2504,7 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    {{ uint64_t _ss{h} = {slot_call};");
                 let _ = writeln!(
                     self.out,
-                    "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_write(_ss{h}, &_sv{h}, sizeof({retc})); }}"
+                    "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_initialize(_ss{h}, &_sv{h}, sizeof({retc})); }}"
                 );
                 let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
             }
