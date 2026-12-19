@@ -37,10 +37,37 @@ jobs:
           toolchain: "1.97.0"
           targets: aarch64-linux-android,x86_64-linux-android
 
+      # Hygiene F-02 (audit finding): every observed run of this workflow failed
+      # at the cross-check step with exit 101. The repository's rust-toolchain.toml
+      # pins channel 1.100.1 with host-only targets (`targets =
+      # ["x86_64-unknown-linux-gnu"]`), and a toolchain-file directory override
+      # outranks the dtolnay default above — so `cargo` can select 1.100.1 with
+      # no Android std installed (E0463 "can't find crate for `core`" exits 101).
+      # The fix: `rustup target add` for whichever channel the directory
+      # override actually selects (no-op if the dtolnay channel is active), plus
+      # toolchain diagnostics and a failure-tail annotation so the real cargo
+      # error is visible from the checks API (log storage is not readable by all
+      # clients — same technique as ci.yml's interop job).
       - name: Cross-check nexa-ui for Android ABIs
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.0.12433566
         run: |
-          cargo check -p nexa-ui --target aarch64-linux-android
-          cargo check -p nexa-ui --target x86_64-linux-android
-          cargo test -p nexa-ui --lib android::tests
+          set -uo pipefail
+          echo "== toolchain diagnostics (F-02) =="
+          rustup show active-toolchain
+          rustc -vV
+          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target list --installed
+          set +e
+          {
+            cargo check -p nexa-ui --target aarch64-linux-android &&
+            cargo check -p nexa-ui --target x86_64-linux-android &&
+            cargo test -p nexa-ui --lib android::tests
+          } 2>&1 | tee /tmp/android-cross.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 60 /tmp/android-cross.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=android cross-check failed (F-02 diagnostics)::$msg"
+            exit "$rc"
+          fi
