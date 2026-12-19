@@ -33,11 +33,10 @@ The approved layout model is implemented in `runtime/nexa-ui/src/layout.rs`,
   tested: aggregate content and fixed child extents remain within the parent
   content bound.
 
-The foundation and implementation are separate implementation steps. Each
-step has a same-commit code/tests/report update. The initial foundation commit
-is recorded below; Step 2 is the implementation commit containing this report
-update. This report will be finalized with its exact Step 2 hash after that
-commit is created.
+The foundation and implementation are separate implementation steps. Step 2's
+code, tests, and initial report update are in the implementation commit. As a
+commit cannot include its own object hash, this report records the exact Step 2
+hash in the report-finalization commit.
 
 `NFR-LAY-01` box-model parity applies unconditionally in 9C. The tests verify
 bit-stable output on this host, including the canonical V-LAY-C JSON in both
@@ -95,8 +94,8 @@ ignored across 73 harnesses**, captured in
 
 ### Step 2 — pure engine and producer-owned Layout IR
 
-**Commit message:** `feat(ui): implement deterministic layout engine and producer-owned IR`
-(the exact commit hash is recorded in the final report update after the commit).
+**Commit:** `e67fd935fc8a22becf5ff52de911f1355221f15e`
+(`feat(ui): implement deterministic layout engine and producer-owned IR`).
 
 - Added `LayoutNode`, `LayoutNodeKind`, `LayoutBox`, `LayoutIr`, `Viewport`,
   constraints, stable `NodeId` paths, and model version 1. `layout_committed`
@@ -120,8 +119,8 @@ ignored across 73 harnesses**, captured in
 - Updated the stale ADR/design status and crate documentation; corrected the
   prior report's obsolete conflict blocker and inaccurate claim that the Rust
   host had no reactive-update path.
-- Step 2 code, tests, and this report update are in the same implementation
-  commit.
+- Step 2 code, tests, and initial report update are in the implementation
+  commit; the exact hash is recorded above.
 
 ## 4. Golden vectors, invariants, and edge coverage
 
