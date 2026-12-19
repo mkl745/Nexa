@@ -528,11 +528,20 @@ ADR-0014 rejects desktop or SVG proxies for Android metrics. *[Decided.]*
 
 ### 8.5 Host text rendering
 
-**[OPEN OQ-LAY-02]** Whether the host must draw text using the engine's
-measured advances and line breaks, so that glyphs stay inside the frame. If the
-host re-wraps text itself, a frame can be wrong. The recommended default is that
-the host draws what the engine measured, but this is a 9D decision and is not
-settled here.
+**OQ-LAY-02 RESOLVED (2026-12-19, Phase 09 9E-design).** The host MUST draw the
+text the engine measured: the renderer receives engine-shaped glyph runs with
+positions and line breaks and MUST NOT re-shape, re-wrap, or re-position them.
+The recommendation recorded here ("the host draws what was measured") was
+adopted as the stricter of the two options, because the shared shaper can emit
+drawable glyph runs (ADR-0025; `docs/ui/GRAPHICS_TYPOGRAPHY.md` §§6–9).
+
+Consequences for this document: no geometry rule changes. Text measurement
+remains a pure function of the §8.2 request, and the production provider is the
+one embedded HarfBuzz pipeline of §8.3 with a digest-based `MetricsId`.
+Non-text geometry is unaffected. One additive interface handoff is proposed —
+9C returning a measurement log (`NodeId` → request → result) so the renderer can
+reproduce the measured line breaks without a Layout IR schema change; that is
+OQ-TXT-01 in `GRAPHICS_TYPOGRAPHY.md` §17 and is not a change to this schema.
 
 ---
 
@@ -597,13 +606,14 @@ Each invariant is required of every implementation and is a test target (§13).
 ## 12. Open questions and accepted resolutions
 
 OQ-LAY-01, OQ-LAY-05, OQ-LAY-09, and OQ-LAY-15 are resolved by the approved
-9C-impl decisions dated 2026-12-19. All other rows remain open; their
-recommendations are not decisions.
+9C-impl decisions dated 2026-12-19, and OQ-LAY-02 is resolved by the Phase 09
+9E-design decision dated 2026-12-19 (ADR-0025; see §8.5). All other rows remain
+open; their recommendations are not decisions.
 
 | ID | Question | Why it is open (evidence) | Blocks | Recommendation (not a decision) |
 |---|---|---|---|---|
 | **OQ-LAY-01 RESOLVED** | Embedded HarfBuzz is the production target for 9E; 9C uses the deterministic ASCII-Latin stub behind `TextMetrics`. | Approved 2026-12-19; see §8.3. The stub is not a production font and does not claim final text-geometry parity. | Production bit-identical text geometry is pending 9E (NFR-LAY-02); NFR-LAY-01 box-model parity applies unconditionally in 9C. | Embedded HarfBuzz plus bundled metrics/font table in 9E; `nexa-latin-stub/v1` in 9C. |
-| **OQ-LAY-02** | Must the host draw text with the engine's measured advances and breaks? | A host that re-wraps text can overflow the frame. §8.5. | 9D rendering; text parity. | Yes, host draws what was measured. |
+| **OQ-LAY-02 RESOLVED** | Must the host draw text with the engine's measured advances and breaks? | Approved 2026-12-19 (9E-design); see §8.5. | No longer open: the host draws the engine's glyph runs (ADR-0025). Text parity remains pending 9E-impl verification. | Yes — host draws what was measured; the renderer may not re-shape or re-wrap. |
 | **OQ-LAY-03** | What is `Spacer` with `size: None`? | `size` is `Option<F32>`, with no meaning for `None`. A flexible spacer needs sizing vocabulary (OQ-LAY-04). | Spacer `None` only. | Zero extent until OQ-LAY-04 is decided. |
 | **OQ-LAY-04** | Should the source language gain width, height, min, max, fill, or flex properties? | Absent from §4.7. Adding them is a recorded spec change. MVP_DEFINITIONS lists "flex" in Layout IR scope but the source has no flex property. | Any proportional or flexible sizing. | None in the first increment. Add later, one property at a time. |
 | **OQ-LAY-05 RESOLVED** | Stretch with an unbounded cross maximum; default `align` when absent. | Approved 2026-12-19; see §7.3.2. | No longer open for 9C. | Absent `align` = `Start`; unbounded cross `Stretch` = content cross (zero when there are no non-stretch children). |
@@ -763,7 +773,11 @@ a failing test, not a performance matter.
 
 The approved design decisions, including V-LAY-C precedence for fixed-size
 Spacers, are implemented and verified for the supported 9C contract. The
-producer/schema gate is complete; full 9D rendering remains blocked by OQ-LAY-02
-(host use of measured text and line breaks) and other deferred policies listed
-in `reports/PHASE_09_9C_IMPL_REPORT.md`. No 9D implementation is part of this
-handoff.
+producer/schema gate is complete. **Update 2026-12-19 (9D-design, 9E-design):**
+rendering architecture is decided (ADR-0024) and OQ-LAY-02 is resolved (ADR-0025,
+§8.5), so the text question no longer blocks rendering. Full text-bearing
+rendering is now gated on Phase 09 9E-impl (the HarfBuzz pipeline, the font
+stack, and paint tokens) rather than on an open question here; the remaining
+layout-side policies are still the ones listed in
+`reports/PHASE_09_9C_IMPL_REPORT.md` §6. The schema is unchanged and 9C remains
+its producer. No 9D or 9E implementation is part of this handoff.

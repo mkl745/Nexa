@@ -471,6 +471,11 @@ Rules:
 
 ### 7.2 What 9E's text/typography subsystem must supply
 
+> **Additive 9E-design note (2026-12-19):** this interface is now specified concretely in
+> `docs/ui/GRAPHICS_TYPOGRAPHY.md` §9 (`ShapedText`, glyph runs, integer LU positions) with
+> OQ-LAY-02 resolved to "the host draws what the engine measured" (ADR-0025). Items 1–4 below
+> are satisfied by that design; item 3's conditional is no longer conditional.
+
 9D defines the *shape*; 9E supplies the implementation and owns every value. The text
 port must be able to:
 
@@ -691,6 +696,13 @@ resolving it by editing either the schema or the requirement.
 
 `LAYOUT_ENGINE.md` §8.5 asks: *must the host draw text using the engine's measured
 advances and line breaks, so glyphs stay inside the frame?* **OQ-LAY-02 remains OPEN.**
+
+> **Additive 9E-design note (2026-12-19):** OQ-LAY-02 is now **RESOLVED** — the host draws
+> exactly what the engine measured (ADR-0025). `DrawText` therefore carries a shaped glyph-run
+> reference (`ShapedText`), and `build_scene` takes a `text_bindings` input so the scene stays
+> pure. The two-branch table below is retained as the record of why the choice mattered; the
+> "Yes" row is the adopted one. See `docs/ui/GRAPHICS_TYPOGRAPHY.md` §§8–9. This note does not
+> change any other 9D decision, and text-bearing rendering is still gated on 9E-impl.
 This document does **not** resolve it. It defines only what the renderer interface must
 be able to carry, so that either answer can be implemented without a redesign:
 
@@ -812,6 +824,15 @@ placeholder rather than taking the screen down.
 Everything below cannot be decided from the existing documents. None of these questions is
 resolved here, and none is silently assumed in the sections above.
 
+> **Additive 9E-design status (2026-12-19):** **OQ-RND-01** (paint tokens, ADR-0026),
+> **OQ-RND-02** (Semantics IR beside the Layout IR, ADR-0027), **OQ-RND-03** (derived focus
+> order), **OQ-RND-06** (text port inputs, ADR-0025), **OQ-RND-08** (role vocabulary), and
+> **OQ-RND-09** (font scale selects a metrics table) are resolved. The rows below are retained
+> as the record of why each mattered and what it blocked. Still open: **OQ-RND-04** (native
+> leaf set), **OQ-RND-05** (`TextField` value), **OQ-RND-07** (scroll offset/events), and
+> **OQ-RND-10** (image assets, cross-referenced as OQ-GFX-03 in
+> `GRAPHICS_TYPOGRAPHY.md`). See `reports/PHASE_09_9E_DESIGN_REPORT.md`.
+
 | ID | Exact question | Why it is open (evidence) | Blocks | Recommendation (not a decision) | Owner |
 |---|---|---|---|---|---|
 | **OQ-RND-01** | Where do paint/style attributes come from? | The source language has no styling vocabulary at all: `UI_LANGUAGE.md` §1.3 lists "no styling language, selector system, theme DSL"; §4.7 has no colour, radius, or background property; `UI_ARCHITECTURE.md` §4 names "theme tokens" but no document defines them. | Every visual output; the value of `PaintRef`. | A theme table with kind-derived defaults and no source overrides for MVP 4, owned by 9E; any source-level style property is a recorded §4.7 spec change, not a 9D decision. | 9E |
@@ -869,7 +890,7 @@ OQ-LAY-06 (scroll), OQ-LAY-07 (wrapping/BiDi), OQ-LAY-08 (intrinsic sizes), OQ-U
 | ④ Display list (`FillRect`, clips, `TextPlaceholder`, image placeholder, native slots) | **Unblocked** | OQ-RND-04 for which leaves are native (placeholders work regardless) |
 | ⑥ Hit testing + dispatch through `event_dispatch` | **Unblocked** | OQ-RND-05 for `TextField` value ordering only |
 | ⑦ `SemanticsTree`, labels, roles, focus order | **Unblocked** (provisional vocabulary) | OQ-RND-08/OQ-RND-03 for normative vocabularies |
-| `DrawText`, real glyphs, real paint values | **Deferred to 9E** | OQ-LAY-02/OQ-RND-06, OQ-RND-01, 9E metrics |
+| `DrawText`, real glyphs, real paint values | **Deferred to 9E-impl** (OQ-LAY-02 and OQ-RND-01/06 are now resolved; only implementation remains) | 9E-impl; OQ-TXT-01 (9C measurement log), OQ-TXT-02 (shaper delivery) |
 | Scroll interaction | **Deferred** | OQ-LAY-06/OQ-RND-07 |
 | Android host presentation | **Deferred** | 9G, and Exp 9A (ADR-0014/OQ-3) |
 
