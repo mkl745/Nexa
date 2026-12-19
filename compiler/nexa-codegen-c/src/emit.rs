@@ -111,6 +111,13 @@ enum PropPass {
     Value,
     /// `take Handler<E>`: the env owns one reference; each render retains.
     Handler,
+    /// `take Vec<ui::Node>` (`children`, 9B.6a Q2): the env owns the buffer and
+    /// pins each handle; each render receives a clone of the handle list.
+    NodeVec(MirTyId),
+    /// Other non-Copy owned value with clone and drop glue and no ui handle
+    /// inside (`take String`, `take Vec<I32>`, ...): the env owns it; each
+    /// render receives a clone.
+    Owned(MirTyId),
 }
 
 #[derive(Clone)]
@@ -492,6 +499,49 @@ impl<'a> CEmitter<'a> {
             .unwrap_or(&adt.display_name);
         adt.role == AdtRole::Opaque
             && matches!(base, "Node" | "State" | "Handler" | "Key" | "Context")
+    }
+
+    /// The opaque `ui::Node` handle type (not `Handler`, `State`, ...).
+    fn is_ui_node_ty(&self, tid: MirTyId) -> bool {
+        match self.types().get(tid) {
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(*aid);
+                adt.role == AdtRole::Opaque
+                    && adt.display_name.split('<').next() == Some("Node")
+            }
+            _ => false,
+        }
+    }
+
+    /// A non-Copy `take` value the composed env can own and clone per render
+    /// (9B.6a Q2): it needs drop glue, clone glue is supported, and it holds no
+    /// ui handle other than `Handler` (node handles need pins, see `NodeVec`).
+    fn owned_prop_supported(&self, ty: MirTyId) -> bool {
+        self.types().needs_drop(ty)
+            && self.clone_needs_glue(ty, &mut BTreeSet::new())
+            && self.clone_supported(ty, &mut BTreeSet::new())
+            && !self.contains_ui_handle(ty, &mut BTreeSet::new())
+    }
+
+    fn contains_ui_handle(&self, ty: MirTyId, seen: &mut BTreeSet<MirTyId>) -> bool {
+        if !seen.insert(ty) {
+            return false;
+        }
+        match self.types().get(ty).clone() {
+            MirTy::Vec(e) | MirTy::Array(e, _) => self.contains_ui_handle(e, seen),
+            MirTy::Tuple(fields) => fields.iter().any(|&f| self.contains_ui_handle(f, seen)),
+            MirTy::Closure(_) => true,
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => false,
+            MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => true,
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid).clone();
+                adt.fields.iter().any(|f| self.contains_ui_handle(f.ty, seen))
+                    || adt.variants.iter().any(|v| {
+                        v.fields.iter().any(|&f| self.contains_ui_handle(f, seen))
+                    })
+            }
+            _ => false,
+        }
     }
 
     fn is_ui_handler_adt(&self, aid: AdtId) -> bool {
@@ -1030,8 +1080,6 @@ impl<'a> CEmitter<'a> {
             self.out.push_str(";\n");
         }
 
-        self.emit_composed_glue();
-
         self.out
             .push_str("\n/* === Drop helper forward declarations === */\n");
         let drop_tys: Vec<MirTyId> = self.collect_drop_types();
@@ -1056,6 +1104,10 @@ impl<'a> CEmitter<'a> {
                 self.clone_fn_name(tid)
             );
         }
+
+        // Composed env, thunks, and drop glue call the drop and clone helpers
+        // declared above, so they are emitted after those declarations.
+        self.emit_composed_glue();
 
         // Pre-render all function bodies into a temporary buffer so any lazy
         // runtime helper functions they require are emitted BEFORE them.
@@ -2023,7 +2075,11 @@ impl<'a> CEmitter<'a> {
                 MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
                     (PropPass::Handler, "uint64_t".to_string())
                 }
+                MirTy::Vec(elem) if self.is_ui_node_ty(elem) => {
+                    (PropPass::NodeVec(ty), self.c_ty(ty))
+                }
                 _ if self.is_scalar_ty(ty) => (PropPass::Value, self.c_ty(ty)),
+                _ if self.owned_prop_supported(ty) => (PropPass::Owned(ty), self.c_ty(ty)),
                 _ => return None,
             };
             props.push(entry);
@@ -2090,23 +2146,47 @@ impl<'a> CEmitter<'a> {
             );
             let _ = writeln!(self.out, "static void nx_cd_{fid}(void *_env);");
 
+            // The body consumes its by-value arguments, so an owned argument is
+            // cloned from the env for each render; the env keeps its copy.
             let mut call_args = vec!["_c".to_string()];
-            for (i, (pass, _)) in shape.props.iter().enumerate() {
+            let mut copies = String::new();
+            for (i, (pass, ct)) in shape.props.iter().enumerate() {
                 call_args.push(match pass {
                     PropPass::Pointer => format!("&_e->f{i}"),
                     PropPass::Value => format!("_e->f{i}"),
                     PropPass::Handler => format!("nx_ui_handler_retain(_e->f{i})"),
+                    PropPass::NodeVec(tid) | PropPass::Owned(tid) => {
+                        let _ = writeln!(
+                            copies,
+                            "    {ct} _k{i};\n    nx_clone_{}(&_e->f{i}, &_k{i});",
+                            tid.0
+                        );
+                        format!("_k{i}")
+                    }
                 });
             }
             let _ = writeln!(
                 self.out,
-                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n    return {mangled}({});\n}}",
+                "static uint64_t nx_cr_{fid}(nx_ui_component_id _c, void *_env) {{\n    nx_cenv_{fid} *_e = (nx_cenv_{fid} *)_env;\n    (void)_e;\n{copies}    return {mangled}({});\n}}",
                 call_args.join(", ")
             );
             let mut drops = String::new();
             for (i, (pass, _)) in shape.props.iter().enumerate() {
-                if *pass == PropPass::Handler {
-                    let _ = writeln!(drops, "    nx_ui_handler_drop(_e->f{i});");
+                match pass {
+                    PropPass::Handler => {
+                        let _ = writeln!(drops, "    nx_ui_handler_drop(_e->f{i});");
+                    }
+                    PropPass::NodeVec(tid) => {
+                        let _ = writeln!(
+                            drops,
+                            "    nx_ui_node_unpin_many(_e->f{i}.ptr, _e->f{i}.len);\n    nx_drop_{}(&_e->f{i});",
+                            tid.0
+                        );
+                    }
+                    PropPass::Owned(tid) => {
+                        let _ = writeln!(drops, "    nx_drop_{}(&_e->f{i});", tid.0);
+                    }
+                    PropPass::Pointer | PropPass::Value => {}
                 }
             }
             let _ = writeln!(
@@ -2435,6 +2515,16 @@ impl<'a> CEmitter<'a> {
                     "    {{ nx_cenv_{fid} _ce{tid} = {{ {} }};",
                     inits.join(", ")
                 );
+                // The env pins every retained node before registration can
+                // release the previous env's pins (9B.6a Q2).
+                for (i, (pass, _)) in shape.props.iter().enumerate() {
+                    if matches!(pass, PropPass::NodeVec(_)) {
+                        let _ = writeln!(
+                            self.out,
+                            "      nx_ui_node_pin_many(_ce{tid}.f{i}.ptr, _ce{tid}.f{i}.len);"
+                        );
+                    }
+                }
                 let _ = writeln!(
                     self.out,
                     "      nx_ui_component_register({ctx}, nx_cr_{fid}, nx_cd_{fid}, &_ce{tid}, sizeof _ce{tid});"

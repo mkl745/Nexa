@@ -423,6 +423,21 @@ uint64_t nx_ui_tree_root(void);
 uint64_t nx_ui_node_for_component(nx_ui_component_id ctx);
 /* True while `node` refers to a live, non-detached node record. */
 bool nx_ui_node_is_alive(uint64_t node);
+
+/* Node pins (9B.6a Q2, UI_LANGUAGE §4.3, STATE_MODEL §5.4). A composed child's
+ * env owns one pin for each node handle it retains (`take Vec<ui::Node>`).
+ * A pinned node is not swept when detached, and neither is any node beneath
+ * it. An unpin that reaches zero frees the node unless it is in the committed
+ * tree or has a pinned ancestor. Unpins issued during a render are deferred
+ * until the schedule has committed the parent and replaced its subtree.
+ * Pin and unpin on a dead or null handle are no-ops. */
+void nx_ui_node_pin(uint64_t node);
+void nx_ui_node_unpin(uint64_t node);
+void nx_ui_node_pin_many(const uint64_t *nodes, size_t n);
+void nx_ui_node_unpin_many(const uint64_t *nodes, size_t n);
+/* Diagnostics: pin count of a live node (0 if dead); queued unpins. */
+size_t nx_ui_node_pin_count(uint64_t node);
+size_t nx_ui_node_deferred_unpin_count(void);
 /* Replace `old_node` with `new_node` inside `old_node`'s parent's children
  * list (or as the committed tree root if `old_node` is the root).  Does not
  * free `old_node`.  Returns false if either handle is invalid or `old_node`

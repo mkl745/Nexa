@@ -27,6 +27,7 @@ typedef struct {
     bool is_render_owner; /* true iff built inside render_begin/commit */
     uint64_t parent;      /* parent node handle (0 if root or detached) */
     bool alive;           /* false once detached and freed */
+    uint32_t pins;        /* composed-env pins (9B.6a Q2); see nx_ui_node_pin */
     nx_ui_prop *props;
     size_t nprops;
     uint64_t *children;
@@ -396,6 +397,7 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
     }
     rec->parent = 0;
     rec->alive = true;
+    rec->pins = 0;
     rec->nprops = nprops;
     rec->props = NULL;
     rec->children = NULL;
@@ -1106,6 +1108,21 @@ static bool nxui_is_proper_ancestor(nx_ui_component_id ancestor,
     return false;
 }
 
+/* A node is built by its owner's render, but a parent may pass it down as a
+ * `take children` value (9B.6a Q2). Walking the child's subtree then meets a
+ * node owned by the parent. That owner is a member of the walked subtree only
+ * if it is the walk's entry, is unbound, or is bound to this very node. A
+ * foreign owner is neither bound to the node nor listed as a member, so its
+ * root binding and its mount state are left alone. */
+static bool nxui_walk_owner_is_member(nx_ui_component_id owner, uint64_t node,
+                                      nx_ui_component_id entry) {
+    if (owner == entry) {
+        return true;
+    }
+    uint64_t bound = nxui_comp_node_get(owner);
+    return bound == 0 || bound == node || !nxui_node_alive(bound);
+}
+
 /* Walk a subtree pre-order, optionally refreshing parent links, collecting
  * all unique node handles, and collecting/binding component roots (without
  * letting a passed-down child element built by an ancestor overwrite that
@@ -1145,7 +1162,8 @@ static void nxui_walk_subtree(uint64_t node, uint64_t expected_parent,
     uint64_t own = rec->owner_ctx;
     bool own_is_comp =
         own != 0 && (rec->is_render_owner || nxui_is_component_ctx(own));
-    if (own_is_comp && !nxui_id_set_contains(active_stack, own)) {
+    if (own_is_comp && !nxui_id_set_contains(active_stack, own) &&
+        nxui_walk_owner_is_member(own, node, root_ctx_override)) {
         nxui_id_set_add(active_stack, own);
         pushed_owner = true;
         if (out_comps != NULL) {
@@ -1704,6 +1722,7 @@ static void nxui_node_free_single(uint64_t node) {
     nx_ui_prop *props = rec->props;
     size_t nprops = rec->nprops;
     uint64_t *children = rec->children;
+    size_t nchildren = rec->nchildren;
     rec->alive = false;
     rec->parent = 0;
     rec->kind = NULL;
@@ -1715,6 +1734,15 @@ static void nxui_node_free_single(uint64_t node) {
     rec->children = NULL;
     rec->nchildren = 0;
 
+    /* A child that outlives this node (pinned, 9B.6a Q2) becomes a detached
+     * root so no parent link refers to a dead record. */
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = children[i];
+        if (nxui_node_alive(child) && nxui_nodes.items[child - 1].parent == node) {
+            nxui_nodes.items[child - 1].parent = 0;
+        }
+    }
+
     for (size_t i = 0; i < nprops; i++) {
         if (props[i].kind == NX_UIV_HANDLER &&
             nx_ui_href_unpack(props[i].v.handle).gen != 0) {
@@ -1723,6 +1751,124 @@ static void nxui_node_free_single(uint64_t node) {
     }
     nx_free(props);
     nx_free(children);
+}
+
+/* -- node pins (9B.6a Q2) -------------------------------------------------
+ *
+ * A composed child's env owns one pin per retained node handle (`take
+ * Vec<ui::Node>` / `children`). The rules:
+ *  - A pinned node is never swept while detached, and neither is any node
+ *    beneath it (its detached descendants are retained with it).
+ *  - An unpin that reaches zero frees the node and its unretained detached
+ *    descendants, unless the node is in the committed tree or has a pinned
+ *    ancestor.
+ *  - An unpin issued while a render is open is queued. The queue drains at
+ *    the end of the schedule's phase 1, after the parent has committed and
+ *    its subtree has been replaced, so the old tree is never freed under a
+ *    live render.
+ * A pin on a dead or null handle is a no-op; the matching unpin is then a
+ * no-op too, because a dead handle never revives. */
+
+static uint64_t *nxui_pin_deferred;
+static size_t nxui_pin_deferred_len;
+static size_t nxui_pin_deferred_cap;
+
+static bool nxui_node_in_tree(uint64_t node);
+
+/* True if `node` or one of its ancestors holds a pin. */
+static bool nxui_node_retained(uint64_t node) {
+    uint64_t n = node;
+    size_t guard = 0;
+    while (nxui_node_alive(n) && guard <= nxui_nodes.len) {
+        if (nxui_nodes.items[n - 1].pins > 0) {
+            return true;
+        }
+        n = nxui_nodes.items[n - 1].parent;
+        guard++;
+    }
+    return false;
+}
+
+/* Frees `node` and every descendant still owned by it. A pinned child
+ * survives as a detached root (its parent link is cleared). The caller has
+ * verified that `node` is unpinned, not in the tree, and not retained. */
+static void nxui_free_unretained_subtree(uint64_t node) {
+    size_t nchildren = nxui_nodes.items[node - 1].nchildren;
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = nxui_nodes.items[node - 1].children[i];
+        if (!nxui_node_alive(child) || nxui_nodes.items[child - 1].parent != node) {
+            continue;
+        }
+        if (nxui_nodes.items[child - 1].pins > 0) {
+            nxui_nodes.items[child - 1].parent = 0;
+        } else {
+            nxui_free_unretained_subtree(child);
+        }
+    }
+    nxui_node_free_single(node);
+}
+
+static void nxui_node_unpin_now(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    nx_ui_node_rec *rec = &nxui_nodes.items[node - 1];
+    if (rec->pins == 0) {
+        nx_panic_cstr("ui node unpin without a matching pin", "<nxr-ui>", 0);
+    }
+    rec->pins -= 1;
+    if (rec->pins == 0 && !nxui_node_in_tree(node) && !nxui_node_retained(node)) {
+        nxui_free_unretained_subtree(node);
+    }
+}
+
+/* Applies every queued unpin. Freeing a node cannot queue another unpin
+ * because no render is open while the queue drains. */
+static void nxui_drain_deferred_unpins(void) {
+    while (nxui_pin_deferred_len > 0) {
+        uint64_t node = nxui_pin_deferred[--nxui_pin_deferred_len];
+        nxui_node_unpin_now(node);
+    }
+}
+
+void nx_ui_node_pin(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    nxui_nodes.items[node - 1].pins += 1;
+}
+
+void nx_ui_node_unpin(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    if (nxui_render_stack.len > 0) {
+        nxui_pin_deferred = nxui_grow(nxui_pin_deferred, &nxui_pin_deferred_cap,
+                                      nxui_pin_deferred_len, sizeof(uint64_t));
+        nxui_pin_deferred[nxui_pin_deferred_len++] = node;
+        return;
+    }
+    nxui_node_unpin_now(node);
+}
+
+void nx_ui_node_pin_many(const uint64_t *nodes, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        nx_ui_node_pin(nodes[i]);
+    }
+}
+
+void nx_ui_node_unpin_many(const uint64_t *nodes, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        nx_ui_node_unpin(nodes[i]);
+    }
+}
+
+size_t nx_ui_node_pin_count(uint64_t node) {
+    return nxui_node_alive(node) ? nxui_nodes.items[node - 1].pins : 0;
+}
+
+size_t nx_ui_node_deferred_unpin_count(void) {
+    return nxui_pin_deferred_len;
 }
 
 static int nxui_depth_desc_cmp(const void *a, const void *b) {
@@ -1837,6 +1983,7 @@ size_t nx_ui_schedule_execute(void) {
 
     size_t sched_len = nx_ui_schedule_compute(NULL, 0);
     if (sched_len == 0) {
+        nxui_drain_deferred_unpins();
         return 0;
     }
     nx_ui_component_id *sched =
@@ -2025,6 +2172,10 @@ size_t nx_ui_schedule_execute(void) {
 
     nxui_trace_active = false;
 
+    /* 9B.6a Q2: releases queued during the renders above take effect only now,
+     * after every parent has committed and its subtree has been replaced. */
+    nxui_drain_deferred_unpins();
+
     /* Remove any node that survived in another committed branch from
      * detached_nodes before freeing. */
     for (size_t i = 0; i < detached_nodes.len;) {
@@ -2063,8 +2214,11 @@ size_t nx_ui_schedule_execute(void) {
         nxui_comp_node_remove(u);
     }
     nx_free(unmount_scopes);
+    /* Sweep: a pinned node, and any node beneath one, is retained (9B.6a Q2). */
     for (size_t i = 0; i < detached_nodes.len; i++) {
-        nxui_node_free_single(detached_nodes.items[i]);
+        if (!nxui_node_retained(detached_nodes.items[i])) {
+            nxui_node_free_single(detached_nodes.items[i]);
+        }
     }
 
     /* Phase 3: fire `on mount` / `on update` hooks in §8.1 post-order
@@ -2225,6 +2379,7 @@ void nx_ui_tree_shutdown(void) {
     if (nxui_polling) {
         nx_panic_cstr("ui tree shutdown during a task segment", "<nxr-ui>", 0);
     }
+    nxui_drain_deferred_unpins();
 
     /* Collect committed nodes and component instances (pre-order). */
     nx_ui_id_set active;

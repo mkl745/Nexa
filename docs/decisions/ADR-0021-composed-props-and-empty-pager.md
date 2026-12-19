@@ -1,7 +1,7 @@
 # ADR-0021: Composed Props, Child-Owned Storage, and the Empty Pager
 
 - **Status:** Accepted for Q1 and Q3 (implemented in 9B.6a-spec); Accepted for
-  Q2 as a decided rule whose runtime implementation is BLOCKED (see Consequences)
+  Q2 and implemented in 9B.6a-pin (node pins; see Consequences)
 - **Date:** 2026-12-19
 - **Related:** UI_LANGUAGE §4.2, §4.3, §8.2, §8.3, §8.5, §9.6, §10 (V-13);
   STATE_MODEL §4.2, §5.1–5.4, §11, §14.1; ADR-0005 (panic/abort); ADR-0020
@@ -82,11 +82,12 @@ collection must include the non-empty condition.
 - The E0412 check runs in the generated-C backend, not in sema. The proper home
   is a sema element-site check. Sema is frozen for this step, so that move is a
   follow-up.
-- **Q2 is BLOCKED for implementation.** A child-only render of a component with a
-  non-Copy `take` property or `children` still reports the §5.3 runaway. The
-  fix needs runtime node pinning: the detached-node sweep must skip pinned
-  nodes, and the release must be deferred until after the commit that drops the
-  old tree. That runtime change is not part of this ADR.
+- **Q2 is implemented in 9B.6a-pin.** A node handle held by a composed `take`
+  `Vec<ui::Node>` or `children` is pinned by the child env. The detached-node
+  sweep skips pinned nodes. An unpin from a parent re-delivery is deferred until
+  after that parent's commit. Unmount releases the pins. A `take` type that
+  holds a node handle in another form is not registered and keeps the direct
+  call. It is a known limitation, not part of this decision.
 - A string literal written inline, or bound to a `let`, is a literal. A `str`
   that is a parameter, a call result, or a local with several definitions is not.
 
@@ -94,6 +95,7 @@ collection must include the non-empty condition.
 
 - Revisit Q1 when sema can prove a `str` view is static, or when a lifetime
   annotation for `borrow` across components is specified.
-- Revisit Q2 when node pinning is implemented and a test shows child-only
-  renders with `children` and `take` (see the blocked test
-  `composed_take_children_child_only_render_is_blocked_runaway_pending_q2`).
+- Q2 revisit criterion met in 9B.6a-pin: node pinning is implemented and the
+  child-only tests for `children` and `take` pass (see
+  `composed_take_children_child_only_render_keeps_children` and the other
+  `composed_take_children_*` tests).

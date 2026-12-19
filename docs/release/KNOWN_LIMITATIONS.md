@@ -260,7 +260,7 @@ guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
 and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
 supported non-enum replace/with boundary.
 
-## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec)
+## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec, 9B.6a-pin)
 
 Fixed in 9B.6a-fix (see `reports/PHASE_09_9B6A_FIX_REPORT.md`): a composed
 child whose properties are scalars (by value or `borrow`), `borrow str` literals,
@@ -288,17 +288,29 @@ STATE_MODEL §5.4):
   and performs no write. A test keeps the previous wording to pin the §8.5
   diagnostic.
 
+Resolved in 9B.6a-pin (see `reports/PHASE_09_9B6A_PIN_REPORT.md`):
+
+- **Q2 — non-Copy `take` properties and `children` on a child-only render.** A
+  composed child that takes a `Vec<ui::Node>` (or `children`) keeps its node
+  handles in its env. Each handle is pinned at registration, and the pins are
+  released when the env is dropped. The detached-node sweep skips pinned nodes,
+  and parent re-delivery releases the old pins after the parent's commit. A child
+  -only render keeps its children. Other owned `take` values (for example `String`)
+  are cloned per render and dropped by the env.
+
 Still open:
 
-- **Q2 — non-Copy `take` properties and `children` on a child-only render
-  (decided, implementation BLOCKED).** The rule is in UI_LANGUAGE §4.3 and
-  STATE_MODEL §5.4: such values move into child-instance storage at delivery and
-  are retained across child-only renders. Implementing it needs runtime node
-  pinning. The detached-node sweep must skip pinned nodes, and the release must be
-  deferred until after the commit that drops the old tree. Until then a child-only
-  render of such a component reports the §5.3 runaway diagnostic. The test
-  `composed_take_children_child_only_render_is_blocked_runaway_pending_q2` pins
-  this and flips when pinning lands.
+- **Node-holding `take` shapes keep the direct call.** A `take` type that holds
+  a node handle other than a direct `Vec<ui::Node>`, such as a struct with a
+  `Vec<ui::Node>` field or an `Option<ui::Node>`, is not registered. Its child
+  has no env. A write in that child re-renders through the parent, the
+  pre-9B.6a-fix behaviour, so §5.1 is not met for that shape. No runaway, leak,
+  or use-after-free was observed in the probe. Extending the pin to these types
+  needs a generated walk of their node fields. That is not in 9B.6a-pin.
+- **Moving a `String` into a builtin `str` prop leaks (pre-existing).** The
+  moved `String` is not freed at the root level either. The test
+  `composed_take_string_child_only_and_redelivery_keep_value` reads the value
+  without moving it. The owner is a later phase (9C/9D), not 9B.6a.
 - **Literal recognition is a MIR-level analysis.** A `str` is a literal only when
   every definition is a string constant, through `Use` copies. A parameter, a call
   result, or a local with several definitions is not. The check does not use

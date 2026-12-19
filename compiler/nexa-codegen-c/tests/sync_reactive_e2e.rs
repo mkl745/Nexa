@@ -1122,22 +1122,46 @@ pub component Host() {
     );
 }
 
-/// Q2 (UI_LANGUAGE §4.3, STATE_MODEL §5.4): `take children` must be retained
-/// across a child-only render, which needs runtime node pinning that is not
-/// yet implemented (BLOCKED). Until then the child is not registered, so its
-/// own write is never rendered and the §5.3 runaway diagnostic fires. This
-/// test pins that documented gap. It flips when the pinning lands.
+/// Composed `Toggle` with `take children` (V-01 shape, UI_LANGUAGE §4.3, §8.2):
+/// `children` are attached only while `open`. Its own writes re-render the
+/// child alone; the children are retained in the env across those renders
+/// (STATE_MODEL §5.4, 9B.6a Q2).
+fn toggle_with_children_component() -> &'static str {
+    r#"
+use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Toggle(take children: Vec<ui::Node>) {
+    state open: Bool = false
+    let ignored = std::console::write("R:Toggle\n")
+    view {
+        Column(gap: 4.0) {
+            Button(label: "toggle", on_click: move |_| open.set(!open.get()))
+            if open.get() {
+                { children }
+            }
+        }
+    }
+}
+"#
+}
+
+/// Child-only render of a `take children` component keeps the children
+/// (the pending Q2 gap, now closed). Each click re-renders `Wrap` alone; the
+/// retained `Text` stays in the tree across renders.
 #[test]
-fn composed_take_children_child_only_render_is_blocked_runaway_pending_q2() {
+fn composed_take_children_child_only_render_keeps_children() {
     let child = r#"
 use std::collections::Vec;
 use ui::{State, ClickEvent};
 
 pub component Wrap(take children: Vec<ui::Node>) {
     state count: I32 = 0
+    let ignored = std::console::write("R:Wrap\n")
     view {
         Column(gap: 2.0) {
             Button(label: "wrap", on_click: move |_| count.set(count.get() + 1))
+            Text(text: count.get())
             { children }
         }
     }
@@ -1154,13 +1178,204 @@ pub component Host() {
 "#;
     let nx = format!("{child}\n{host}");
     let c = compile_composed("wrap_children", &nx);
-    let steps: [Step; 1] = [("wrap", false, -1)];
+    let steps: [Step; 3] = [("wrap", false, -1), ("wrap", false, -1), ("", true, -1)];
     let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
-    let out = compile_and_run("wrap_children", &src);
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        !out.status.success(),
-        "BLOCKED Q2: child-only render with take children\n{stderr}"
-    );
-    assert!(stderr.contains("runaway update loop"), "{stderr}");
+    let stdout = run_ok("wrap_children", &src);
+
+    assert_eq!(prelude(&stdout), vec!["R:host", "R:Wrap"], "{stdout}");
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 4, "{stdout}");
+    for k in 0..4 {
+        assert!(f[k].iter().any(|l| l == "DIRTY 0"), "dirty at {k}\n{stdout}");
+    }
+    assert_eq!(markers(&f[0]), vec!["R:Wrap"], "child-only render\n{stdout}");
+    assert!(tree_at(&f, 1).contains("inner"), "children kept\n{stdout}");
+    assert!(tree_at(&f, 1).contains("Text(text: 1"), "{stdout}");
+    assert_eq!(markers(&f[1]), vec!["R:Wrap"], "{stdout}");
+    assert!(tree_at(&f, 2).contains("inner"), "children kept\n{stdout}");
+    assert!(tree_at(&f, 2).contains("Text(text: 2"), "{stdout}");
+    assert!(markers(&f[2]).is_empty(), "no-op frame renders nothing\n{stdout}");
+    assert_eq!(tree_at(&f, 2), tree_at(&f, 3), "{stdout}");
+}
+
+/// Parent re-delivery replaces the retained children (new handles, old pins
+/// released after the parent commits) while the child keeps its state. The
+/// detached children are pinned and survive until the next delivery or the
+/// unmount; the reattached children show the latest delivery (9B.6a Q2).
+#[test]
+fn composed_take_children_parent_redelivery_replaces_retained_children() {
+    let host = r#"
+pub component Host() {
+    state flag: I32 = 0
+    view {
+        Column(gap: 2.0) {
+            Button(label: "host", on_click: move |_| flag.set(flag.get() + 1))
+            Toggle { Text(text: flag.get() + 100) }
+        }
+    }
+}
+"#;
+    let nx = format!("{}\n{host}", toggle_with_children_component());
+    let c = compile_composed("redeliver_children", &nx);
+    let steps: [Step; 6] = [
+        ("toggle", false, -1), // open: child T0 (100) attached
+        ("host", false, -1),   // parent re-delivers T1 (101); open kept
+        ("toggle", false, -1), // close: T1 detached but pinned
+        ("host", false, -1),   // parent re-delivers T2 (102) while closed
+        ("toggle", false, -1), // open: T2 attached
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("redeliver_children", &src);
+
+    assert_eq!(prelude(&stdout), vec!["R:host", "R:Toggle"], "{stdout}");
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 7, "{stdout}");
+    for k in 0..7 {
+        assert!(f[k].iter().any(|l| l == "DIRTY 0"), "dirty at {k}\n{stdout}");
+    }
+    assert!(tree_at(&f, 1).contains("Text(text: 100"), "{stdout}");
+    assert_eq!(markers(&f[1]), vec!["R:host", "R:Toggle"], "{stdout}");
+    assert!(tree_at(&f, 2).contains("Text(text: 101"), "{stdout}");
+    assert!(!tree_at(&f, 2).contains("Text(text: 100"), "{stdout}");
+    assert_eq!(markers(&f[2]), vec!["R:Toggle"], "{stdout}");
+    assert!(!tree_at(&f, 3).contains("Text(text: 101"), "{stdout}");
+    assert_eq!(markers(&f[3]), vec!["R:host", "R:Toggle"], "{stdout}");
+    assert!(!tree_at(&f, 4).contains("Text(text: 10"), "closed: nothing shown\n{stdout}");
+    assert_eq!(markers(&f[4]), vec!["R:Toggle"], "{stdout}");
+    assert!(tree_at(&f, 5).contains("Text(text: 102"), "{stdout}");
+    assert!(!tree_at(&f, 5).contains("Text(text: 101"), "{stdout}");
+}
+
+/// A pinned child detached by the child's own render is not swept (no
+/// use-after-free when it is reattached), and an unmount releases the pins so
+/// the nodes are collected (no leak under LSan). `children` are attached only
+/// while `open`: closing detaches them, reopening reattaches the same nodes.
+#[test]
+fn composed_take_children_detached_then_reattached_is_not_swept() {
+    let host = r#"
+pub component Host() {
+    view {
+        Column(gap: 2.0) {
+            Toggle { Text(text: "inner") }
+        }
+    }
+}
+"#;
+    let nx = format!("{}\n{host}", toggle_with_children_component());
+    let c = compile_composed("detach_reattach", &nx);
+    let steps: [Step; 4] = [
+        ("toggle", false, -1), // open
+        ("toggle", false, -1), // close: detached, pinned, not swept
+        ("toggle", false, -1), // reopen: reattached
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("detach_reattach", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    assert!(tree_at(&f, 1).contains("inner"), "{stdout}");
+    assert!(!tree_at(&f, 2).contains("inner"), "{stdout}");
+    assert!(tree_at(&f, 3).contains("inner"), "{stdout}");
+    assert_eq!(tree_at(&f, 3), tree_at(&f, 4), "{stdout}");
+}
+
+/// Unmounting the composed component releases its env pins, so the retained
+/// children are collected (LSan reports no leak). Remounting builds a new
+/// instance with its own children.
+#[test]
+fn composed_take_children_unmount_releases_pinned_nodes() {
+    let host = r#"
+pub component Host() {
+    state show: Bool = true
+    view {
+        Column(gap: 2.0) {
+            Button(label: "hide", on_click: move |_| show.set(!show.get()))
+            if show.get() {
+                Toggle { Text(text: "inner") }
+            }
+        }
+    }
+}
+"#;
+    let nx = format!("{}\n{host}", toggle_with_children_component());
+    let c = compile_composed("unmount_children", &nx);
+    let steps: [Step; 4] = [
+        ("toggle", false, -1), // open: children in the tree
+        ("hide", false, -1),   // unmount Toggle: pins released, nodes freed
+        ("hide", false, -1),   // remount: new instance, closed
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("unmount_children", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    assert!(tree_at(&f, 1).contains("inner"), "{stdout}");
+    assert!(!tree_at(&f, 2).contains("inner"), "unmounted\n{stdout}");
+    assert!(!tree_at(&f, 2).contains("toggle"), "unmounted\n{stdout}");
+    assert!(!tree_at(&f, 3).contains("inner"), "remount starts closed\n{stdout}");
+    assert!(tree_at(&f, 3).contains("toggle"), "{stdout}");
+}
+
+/// A non-Copy `take` value that holds no node handle (`take String`) is owned
+/// by the env and cloned per render. The child-only render and the parent
+/// re-delivery both see the retained, non-empty value, and the body drops its
+/// clone each time (ASan and LSan clean). The body only borrows the string:
+/// moving a `String` into a builtin `str` prop or into `==` leaks at root level
+/// too (pre-existing ownership gap, see the report).
+#[test]
+fn composed_take_string_child_only_and_redelivery_keep_value() {
+    let child = r#"
+use ui::{State, ClickEvent};
+
+pub component Titled(take title: String) {
+    state count: I32 = 0
+    let ignored = std::console::write("R:Titled\n")
+    view {
+        Column(gap: 2.0) {
+            Button(label: "titled", on_click: move |_| count.set(count.get() + 1))
+            if title.is_empty() {
+                Text(text: "empty")
+            } else {
+                Text(text: "filled")
+            }
+            Text(text: count.get())
+        }
+    }
+}
+"#;
+    let host = r#"
+pub component Host() {
+    state flag: I32 = 0
+    view {
+        Column(gap: 2.0) {
+            Button(label: "host", on_click: move |_| flag.set(flag.get() + 1))
+            Titled(title: String::from("hello"))
+        }
+    }
+}
+"#;
+    let nx = format!("{child}\n{host}");
+    let c = compile_composed("titled_string", &nx);
+    let steps: [Step; 4] = [
+        ("titled", false, -1),
+        ("host", false, -1),
+        ("titled", false, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, HOST_ROOT_RENDER, RUN_NX_UI_RUN);
+    let stdout = run_ok("titled_string", &src);
+
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 5, "{stdout}");
+    assert_eq!(markers(&f[0]), vec!["R:Titled"], "{stdout}");
+    assert!(tree_at(&f, 1).contains("filled"), "{stdout}");
+    assert!(!tree_at(&f, 1).contains("empty"), "{stdout}");
+    assert_eq!(markers(&f[1]), vec!["R:host", "R:Titled"], "{stdout}");
+    assert!(tree_at(&f, 2).contains("filled"), "{stdout}");
+    assert_eq!(markers(&f[2]), vec!["R:Titled"], "{stdout}");
+    assert!(tree_at(&f, 3).contains("filled"), "{stdout}");
+    assert!(tree_at(&f, 3).contains("Text(text: 2"), "{stdout}");
 }

@@ -729,9 +729,21 @@ above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
   non-Copy `borrow` values, and forwarded `borrow` props are rejected at the
   element call with E0412 by the generated-C backend, so no pointer into a
   caller frame reaches the env. A `Copy` aggregate `borrow` is stored by value
-  like a scalar. Non-Copy `take` properties and `children` keep the direct call
-  for now. Their child-only render is BLOCKED on runtime node pinning (UI_LANGUAGE
-  §4.3, STATE_MODEL §5.4). No public API changed.
+  like a scalar.
+- Node pins (9B.6a-pin, UI_LANGUAGE §4.3, STATE_MODEL §5.4). A composed child
+  whose `take` property is a `Vec<ui::Node>` (or `children`) keeps its node
+  handles in its env. Generated code pins each handle with
+  `nx_ui_node_pin_many` before `nx_ui_component_register` replaces the previous
+  env. The env drop unpins them with `nx_ui_node_unpin`. Public functions added:
+  `nx_ui_node_pin`, `nx_ui_node_unpin`, `nx_ui_node_pin_many`,
+  `nx_ui_node_unpin_many`, `nx_ui_node_pin_count` (diagnostic), and
+  `nx_ui_node_deferred_unpin_count` (diagnostic). A pinned node is not swept
+  when detached. An unpin that reaches zero frees the node unless it is in the
+  committed tree or has a pinned ancestor. An unpin issued during a render is
+  deferred until the schedule has committed the parent and replaced its subtree.
+  Shutdown drains the deferred queue, and each component's env drop releases its
+  pins before the node records are freed. A `take` type that holds a node handle
+  in another form keeps the direct call (KNOWN_LIMITATIONS).
 - Inside `nx_ui_schedule_execute`, each composed child committed during a
   render is bound to its own topmost node, not to the scheduled parent's root
   (internal behavior; no public function).
