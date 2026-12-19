@@ -1,15 +1,19 @@
-# Layout Engine (Phase 09 9C — Design)
+# Layout Engine (Phase 09 9C — Design and Implementation Contract)
 
-- **Status:** Design. Normative for 9C-impl once ADR-0023 is accepted. No
-  implementation exists. Layout is not implemented anywhere in the repository
-  (`runtime/nexa-ui/nxr_ui.h` and `runtime/nexa-ui/src/lib.rs` both state this).
+- **Status:** Design accepted; the 9C measure/arrange engine and producer-owned
+  Layout IR are implemented. V-LAY-A through V-LAY-D and the listed local
+  invariant/edge tests pass; see `reports/PHASE_09_9C_IMPL_REPORT.md` for the
+  verified baseline, exact commands, remaining open questions, and platform
+  limits. The approved V-LAY-C rule is recorded in §7.3.1 and INV-3. Production
+  text-geometry parity remains pending 9E.
 - **Date:** 2026-12-19
-- **Owner:** Phase 09 9C (`UI_LANGUAGE.md` §1.2). The Layout IR serialization
-  schema belongs to 9D (`RENDERING_ARCHITECTURE.md`, not yet written). See §1.3.
+- **Owner:** Phase 09 9C (`UI_LANGUAGE.md` §1.2). 9C owns and versions the
+  Layout IR schema; 9D and Phase 10 consume it losslessly. 9D may change the
+  schema only for a documented reason. See §1.3.
 - **Decision record:** `docs/decisions/ADR-0023-layout-model-and-cross-host-parity.md`
-  (Proposed). Parity requirement: `docs/specification/NON_FUNCTIONAL_REQUIREMENTS.md`
+  (Accepted). Parity requirements: `docs/specification/NON_FUNCTIONAL_REQUIREMENTS.md`
   NFR-LAY-01 and NFR-LAY-02.
-- **Report:** `reports/PHASE_09_9C_DESIGN_REPORT.md`.
+- **Report:** `reports/PHASE_09_9C_IMPL_REPORT.md`.
 
 ## Markers used in this document
 
@@ -49,12 +53,12 @@ interface, and the test and benchmark requirements.
 
 ### 1.3 Boundary with 9D
 
-**[OPEN OQ-LAY-15]** `UI_LANGUAGE.md` §1.2 assigns "Layout IR schema" to 9D and
-"layout model, primitive property semantics, units, alignment, scrolling, text
-layout" to 9C. This document defines the layout output **data model** (§4.3).
-It does not define a serialized JSON schema. The proposed split is that 9C owns
-the in-memory model and its semantics, and 9D owns the serialization, which must
-map each field losslessly (§4.3, §11.3). This split needs confirmation.
+**OQ-LAY-15 RESOLVED (approved 2026-12-19).** 9C owns the canonical Layout IR
+schema and its in-memory semantics (§4.3). 9D and Phase 10 consume that schema;
+serialization must preserve every field losslessly. A 9D implementation may not
+silently redefine or remove a field. Any schema change requires a documented
+reason and a versioning decision. This ownership split does not choose 9D's
+rendering architecture, which remains open until Phase 09 9D.
 
 ---
 
@@ -111,7 +115,7 @@ The host supplies:
 | `width` | `LU` (§5) | Exact root width in dp. Derived from the host window or preview viewport. |
 | `height` | `LU` | Exact root height in dp. |
 | `dir` | `ltr` \| `rtl` | Inline direction of the root. *[Decided: the preview viewport has `dir`, `PREVIEW_ARCHITECTURE.md` §3.]* |
-| `metrics` | `MetricsId` | Identifier of the text-metrics table used for every text measurement. Recorded in the output (§4.3). See OQ-LAY-01. |
+| `metrics` | `MetricsId` | Identifier of the text-metrics table used for every text measurement. Recorded in the output (§4.3). OQ-LAY-01 is resolved: 9C uses the Latin stub and 9E targets embedded HarfBuzz. |
 
 The root is laid out with the tight constraint `min = max = viewport` (§7.1).
 **[OPEN OQ-LAY-10]** How a host supplies a viewport that changes size or
@@ -181,12 +185,14 @@ Each emitted box has:
 | `metrics` | The metrics-table identifier used. Required so any parity claim names its inputs. |
 | `root` | The root box (§4.2). |
 
-Output MUST be serializable without loss. Each `LU` value serializes as an
-exact integer, and the decimal `dp` form (`LU / 64`) is exact because the scale
-is a power of two (§5.1). The JSON preview shape in `PREVIEW_ARCHITECTURE.md`
-§3 is a 9D consumer of this model. That section gives `viewport.density` and
-example `frame` values but does not state the unit of `frame`. The mapping is
-exact only if `frame` is in dp. This must be confirmed (OQ-LAY-15).
+The canonical 9C schema stores every `LU` field as an exact signed integer
+(1/64 dp); the `dp` form (`LU / 64`) is exact because the scale is a power of
+two (§5.1). `viewport.density` is not a layout input and MUST NOT change these
+values. The JSON preview shape in `PREVIEW_ARCHITECTURE.md` §3 is a 9D consumer;
+its adapter must identify units and preserve the integer LU value losslessly
+(either directly or through the exact decimal dp representation). The schema
+owner/consumer split is resolved under OQ-LAY-15; a downstream schema change
+requires a documented reason and versioning decision.
 
 ---
 
@@ -303,22 +309,36 @@ On each axis, where `padding_total` is `2 × padding` for that axis and
 ### 7.3 Column and Row (flow)
 
 Let `p` be the padding (uniform in the source language). Let `g` be the `gap`
-(absent means `0`, see OQ-LAY-09). Let `children` be the flattened child list
-(§5.8).
+(absent means `0`, as resolved under OQ-LAY-09). Let `children` be the flattened
+child list (§5.8).
 
 **Measure:**
 
-1. Measure each child in source order with the **same** constraint on the cross
-   axis (`max` = content cross maximum) and the **same** constraint on the main
-   axis (`max` = content main maximum, unbounded if the parent is unbounded).
-   Each child is measured against the full content box, not against the space
-   remaining after its siblings. Siblings therefore never affect a child's
-   constraint, and the result does not depend on the order of measurement.
-   *[Proposed.]*
-2. Children with `align = Stretch` are measured in a second pass (§7.3.2).
-3. `content_main = sum(child_main) + g × (n − 1)` for `n ≥ 1`, and `0` for `n = 0`.
-   `content_cross = max(child_cross)` over non-stretch children, `0` if none.
-4. The box size comes from §7.2.
+1. Measure ordinary children in source order with the **same** cross-axis
+   constraint (`min = 0`, `max` = the parent's content cross maximum) and the
+   same main-axis constraint (`min = 0`, `max` = the parent's content main
+   maximum, unbounded when the parent is unbounded). Each is measured against
+   the full content box, not the space remaining after siblings, so siblings
+   never affect another ordinary child's constraint.
+2. A flow child `Spacer(size: Some(s))` has an explicit fixed main-axis extent.
+   Its **actual child constraint** is tight on that axis (`min = max = s`),
+   even when `s` exceeds the parent's bounded main-axis maximum. Its cross-axis
+   constraint is the same as other children, or tight to the content cross
+   size when `align = Stretch`. The Spacer keeps its requested extent; it is
+   not clamped or shrunk to the parent's main-axis maximum. All children are
+   still measured independently of remaining sibling space.
+3. Children with `align = Stretch` are measured in a second pass (§7.3.2).
+4. `content_main = sum(child_main) + g × (n − 1)` for `n ≥ 1`, and `0` for
+   `n = 0`. `content_cross = max(child_cross)` over non-stretch children, `0`
+   if none. The parent computes its size by clamping `content_size + padding`
+   against its constraints (§7.2).
+5. If fixed child extents make aggregate content exceed a bounded parent
+   maximum, the **parent** sets `overflow = true` and clamps its own frame to
+   that maximum; fixed children retain their measured frames and may extend
+   beyond the parent content box (V-LAY-C). `overflow = false` means aggregate
+   content does not exceed the bounded maximum; fixed main-axis children
+   therefore remain within the parent's content bounds. This is the approved
+   9C-impl resolution for the §7.3.1 / INV-3 case.
 
 #### 7.3.1 Cross alignment
 
@@ -327,7 +347,7 @@ clamp below):
 
 | `align` | Cross offset |
 |---|---|
-| `Start` (or absent, see OQ-LAY-05) | `0` (inline-start for `Column`; top for `Row`) |
+| `Start` (or absent, as resolved under OQ-LAY-05) | `0` (inline-start for `Column`; top for `Row`) |
 | `Center` | `floor(free / 2)` (§5.4) |
 | `End` | `free` |
 | `Stretch` | the child is measured again with tight cross constraint `= content_cross` (§7.3.2) |
@@ -345,8 +365,9 @@ is known from non-stretch children. The container's cross content size is
 computed first from the non-stretch children (stretch children contribute
 zero). Each stretch child is then measured with a tight cross constraint equal
 to that content cross size. This removes the circular dependency between a
-stretch child and its container. The behaviour when the cross maximum is
-unbounded is **[OPEN OQ-LAY-05]**.
+stretch child and its container. As resolved under OQ-LAY-05, an unbounded
+cross maximum uses the computed content cross extent (zero when there are no
+non-stretch children).
 
 **Arrange:** the main-axis cursor starts at the padding start and advances by
 each child's main size plus `g`. Children are packed from the start. There is no
@@ -363,11 +384,15 @@ handle silently.
 
 If `content_size + padding_total > max` on an axis (bounded `max`):
 
-- the box's size on that axis is `max` (the clamp), and
+- the box's size on that axis is `max` (the clamp),
 - `overflow = true` on that axis for that box, and
-- children are still positioned using the full content size. They extend beyond
-  the box.
+- children are still positioned using the full measured content size. Explicit
+  fixed-size flow children such as `Spacer(Some(s))` keep their size and may
+  extend beyond the parent's frame; the parent overflow flag reports this
+  exceeded bound. Ordinary children use the constraints specified in §7.3.
 
+When `overflow = false`, aggregate content is within the bounded parent maximum,
+and fixed-size main-axis children remain inside the parent's content bounds.
 Overflow is **visible** unless the box is inside a `Scroll` viewport, where it
 is clipped (§7.6). Each overflow emits a lint or diagnostic whose code is
 allocated in OQ-LAY-12.
@@ -383,8 +408,12 @@ allocated in OQ-LAY-12.
   case is **[OPEN OQ-LAY-06]**.
 - The scroll offset is **not** part of the layout function. Its value and owner
   are **[OPEN OQ-LAY-06]**. A scroll offset is an input, not a result of layout.
-- Output sets `clip` to the scroll box viewport, and positions the child at
-  `viewport_origin − offset`.
+- Output sets `clip` to the scroll box viewport. The offset is a non-negative
+  distance from logical scroll start: for vertical scrolling,
+  `child_y = viewport.y − offset`; for horizontal LTR,
+  `child_x = viewport.x − offset`; for horizontal RTL,
+  `child_x = viewport.x + viewport.w − child.w + offset`. The horizontal RTL
+  form preserves the mirror invariant (INV-7).
 
 ### 7.7 Stack (overlay)
 
@@ -393,8 +422,8 @@ allocated in OQ-LAY-12.
 - Each child is measured with constraint `max = content max` on both axes.
   *[Proposed.]*
 - `content_w = max(child_w)` and `content_h = max(child_h)`; `0` with no children.
-- All children are placed at the content origin (top-start). *[Proposed;
-  OQ-LAY-09 covers the alternatives.]*
+- All children are placed at the content origin (top-start), as resolved under
+  OQ-LAY-09.
 
 ### 7.8 Fragment
 
@@ -406,7 +435,10 @@ in place (§5.8), so a `Fragment` is transparent to layout. *[Decided:
 
 - `Spacer(size: Option<F32>)`: `size = Some(s)` gives extent `s` along the
   **parent's** main axis and `0` along the cross axis. The parent-axis dependence
-  is **[Proposed]**. `None` is **[OPEN OQ-LAY-03]**.
+  is **[Proposed]**. `None` is **[OPEN OQ-LAY-03]**. A nonzero fixed Spacer
+  outside a flow parent has no main axis (for example, in a Stack or at a
+  single-node root); 9C returns a typed layout error rather than inventing an
+  axis. `Some(0)` remains a zero-size box.
 - `Text(text, role)`: intrinsic size from the text measurement (§8) with
   `max_width` equal to the constraint maximum on the inline axis.
   **[OPEN OQ-LAY-07]** font size per `role`, line height, wrapping, truncation.
@@ -463,11 +495,18 @@ TextResult {
   Unicode line-breaking and bidirectional algorithms, which are the usual
   references, but the choice is not made here.
 
-### 8.3 Source of the metrics table: OPEN
+### 8.3 Source of the metrics table: accepted decision
 
-**[OPEN OQ-LAY-01 — BLOCKING for any parity claim involving text.]**
+**OQ-LAY-01 RESOLVED (approved 2026-12-19).** The production target is one
+shared embedded HarfBuzz shaper with a bundled metrics/font table in 9E
+(Option A). 9C implements the deterministic `TextMetrics` interface with an
+ASCII-Latin-only fixed table behind it (Option B) as a stub. The stub is not a
+production font and does not claim final bit-identical text geometry; that
+portion of NFR-LAY-02 is **pending 9E**, not permanently blocked. The
+box-model/structural parity requirement in NFR-LAY-01 applies unconditionally
+to 9C. Platform text stacks remain prohibited from producing geometry.
 
-Existing documents disagree, so this design does not pick a side.
+The alternatives considered when resolving the question were:
 
 | Option | Description | Parity | Evidence and cost |
 |---|---|---|---|
@@ -475,9 +514,9 @@ Existing documents disagree, so this design does not pick a side.
 | **B** | A bundled metrics table, Latin-only in the MVP. Complex scripts are unsupported until A. | Holds | Cheap. Violates NFR-I18N-01 for complex scripts unless the limit is documented as a known limitation. |
 | **C** | Platform text stacks (`StaticLayout` on Android, CoreText on iOS). | **Breaks** for text-bearing trees | Matches `UI_ARCHITECTURE.md` §4 and `ADR-0008` today. Prohibited for the layout pass by LAY-R-03 and NFR-LAY-01. Could only be used for a non-parity mode, labelled as such. |
 
-**Recommendation (not a decision):** A for the parity-normative path, with B as a
-documented, Latin-only interim if the schedule requires it. The choice is the
-user's. Option C is incompatible with NFR-LAY-01 unless that NFR is relaxed.
+**Decision:** A is the parity-normative production target for 9E; B is the
+approved 9C interim stub, clearly identified by `nexa-latin-stub/v1`. Option C
+is incompatible with NFR-LAY-01/NFR-LAY-02 for geometry and is not used.
 
 ### 8.4 Simulated measurements
 
@@ -501,8 +540,8 @@ settled here.
 
 | Element | Property | Type | Semantics | Status |
 |---|---|---|---|---|
-| `Column` / `Row` | `gap` | `Option<F32>` | Space between children along the main axis. Absent is `0`. | Decided shape; absent default OQ-LAY-09 |
-| `Column` / `Row` | `padding` | `Option<F32>` | Uniform inset on all four edges. | Decided shape; absent default OQ-LAY-09 |
+| `Column` / `Row` | `gap` | `Option<F32>` | Space between children along the main axis. Absent is `0`. | Decided shape; default resolved under OQ-LAY-09 |
+| `Column` / `Row` | `padding` | `Option<F32>` | Uniform inset on all four edges. | Decided shape; default resolved under OQ-LAY-09 |
 | `Column` / `Row` | `align` | `Option<ui::Align>` | Cross-axis alignment (§7.3.1). | Decided shape; semantics §7.3 |
 | `Stack` | `padding` | `Option<F32>` | As for flow. | Decided shape |
 | `Scroll` | `axis` | `Option<ui::Axis>` | Scroll axis. | OQ-LAY-06 |
@@ -542,7 +581,7 @@ Each invariant is required of every implementation and is a test target (§13).
 |---|---|
 | INV-1 | **Purity.** Output depends only on the §3 inputs (LAY-R-01). |
 | INV-2 | **Bitwise determinism.** Equal inputs give equal serialized output (LAY-R-02). |
-| INV-3 | **Constraint compliance.** Every box size lies within the constraint it was measured against (§7.1). |
+| INV-3 | **Constraint compliance.** Every box size lies within its actual measurement constraint (§7.1, §7.3.1). Ordinary flow children receive the parent's content maximum; a fixed-size `Spacer(Some(s))` receives a tight main-axis constraint `min = max = s`, even when `s` exceeds that parent maximum. The parent clamps its own frame and sets `overflow = true` when aggregate content exceeds its bound. Therefore `overflow = false` on a flow parent guarantees its aggregate content and fixed-size child extents do not exceed that parent bound; `overflow = true` explicitly declares the excess. |
 | INV-4 | **Non-negative geometry.** `w ≥ 0` and `h ≥ 0`. A negative offset or extent is a violated invariant. |
 | INV-5 | **Containment or declared overflow.** A child lies within its parent's content box, or the parent has `overflow = true` on that axis, or the parent is a `Scroll` with a clip. |
 | INV-6 | **Fragment transparency.** Wrapping children in a `Fragment` gives identical geometry to not wrapping them. |
@@ -555,28 +594,29 @@ Each invariant is required of every implementation and is a test target (§13).
 
 ---
 
-## 12. Open questions
+## 12. Open questions and accepted resolutions
 
-Each question is OPEN. No option is selected by this document, except where a
-recommendation is marked as such.
+OQ-LAY-01, OQ-LAY-05, OQ-LAY-09, and OQ-LAY-15 are resolved by the approved
+9C-impl decisions dated 2026-12-19. All other rows remain open; their
+recommendations are not decisions.
 
 | ID | Question | Why it is open (evidence) | Blocks | Recommendation (not a decision) |
 |---|---|---|---|---|
-| **OQ-LAY-01** | What is the source of text metrics for the layout pass? | NFR-I18N-01 permits "platform text stacks or HarfBuzz". `UI_ARCHITECTURE.md` §4 and ADR-0008 use Android `StaticLayout`. LAY-R-03 forbids platform text layout for geometry. Exp 9A is NOT CLEARED. See §8.3. | Any parity claim for text-bearing trees (Text, Button, TextField). | Option A, with B as a documented interim. |
+| **OQ-LAY-01 RESOLVED** | Embedded HarfBuzz is the production target for 9E; 9C uses the deterministic ASCII-Latin stub behind `TextMetrics`. | Approved 2026-12-19; see §8.3. The stub is not a production font and does not claim final text-geometry parity. | Production bit-identical text geometry is pending 9E (NFR-LAY-02); NFR-LAY-01 box-model parity applies unconditionally in 9C. | Embedded HarfBuzz plus bundled metrics/font table in 9E; `nexa-latin-stub/v1` in 9C. |
 | **OQ-LAY-02** | Must the host draw text with the engine's measured advances and breaks? | A host that re-wraps text can overflow the frame. §8.5. | 9D rendering; text parity. | Yes, host draws what was measured. |
 | **OQ-LAY-03** | What is `Spacer` with `size: None`? | `size` is `Option<F32>`, with no meaning for `None`. A flexible spacer needs sizing vocabulary (OQ-LAY-04). | Spacer `None` only. | Zero extent until OQ-LAY-04 is decided. |
 | **OQ-LAY-04** | Should the source language gain width, height, min, max, fill, or flex properties? | Absent from §4.7. Adding them is a recorded spec change. MVP_DEFINITIONS lists "flex" in Layout IR scope but the source has no flex property. | Any proportional or flexible sizing. | None in the first increment. Add later, one property at a time. |
-| **OQ-LAY-05** | Stretch with an unbounded cross maximum; default `align` when absent. | §7.3.2 resolves the circular case only for bounded containers. | `Stretch`, absent `align`. | Absent `align` = `Start`. Stretch with unbounded cross = content cross. |
+| **OQ-LAY-05 RESOLVED** | Stretch with an unbounded cross maximum; default `align` when absent. | Approved 2026-12-19; see §7.3.2. | No longer open for 9C. | Absent `align` = `Start`; unbounded cross `Stretch` = content cross (zero when there are no non-stretch children). |
 | **OQ-LAY-06** | `Scroll`: default axis when absent; scroll offset owner; nested scroll; size when unbounded; scroll events. | UI_LANGUAGE §7.2 hands "scroll … events" to 9C/9E. The offset is UI state, and where it lives is undecided. | `Scroll` beyond geometry. | Default `Vertical`. Offset is host or state-owned, decided with 9E. |
 | **OQ-LAY-07** | Text: font size per `role`, line height, wrapping rule, maximum lines, truncation marker, BiDi visual order. | No font-size vocabulary in the source (the preview JSON has `font_size`, not the source). | Text measurement content. | Defer to the metrics table (OQ-LAY-01). |
 | **OQ-LAY-08** | Intrinsic size and minimum size for `Button`, `TextField`, `Image`; whether the 48 dp touch target is enforced. | §4.7 gives shapes only. The touch-target rule is a lint (`PREVIEW_ARCHITECTURE.md` §3). | Those three leaves. | Lint, not enforced layout, until decided. |
-| **OQ-LAY-09** | Absent-prop defaults: `gap`, `padding`; `Stack` child placement. | Only the `Option` shape is specified. | Every flow and stack result when the prop is absent. | `gap = 0`, `padding = 0`, `Stack` top-start. |
+| **OQ-LAY-09 RESOLVED** | Absent-prop defaults: `gap`, `padding`; `Stack` child placement. | Approved 2026-12-19. | No longer open for 9C. | `gap = 0`, `padding = 0`, `Stack` children at top-start. |
 | **OQ-LAY-10** | Responsive layout: is any source-level rule defined, and how does a host change the viewport? | No breakpoint or responsive vocabulary exists. | Responsive behaviour. | Viewport-driven only. No source rule. |
 | **OQ-LAY-11** | Runtime invalid numeric values: `NaN`, `±Inf`, negative `gap`/`padding`/`size`, `i32` overflow, recursion-depth overflow. Abort, diagnose, or clamp? | ADR-0005 aborts on unhandled panic. §5.2 and §5.3 say "error" without choosing an outcome. | Error handling in every primitive. | Abort the frame for `NaN`, `±Inf`, and overflow (consistent with ADR-0005). Diagnose negative values. Depth limit with a diagnostic; value to be chosen. |
 | **OQ-LAY-12** | Diagnostic codes for layout errors and the overflow lint. | NFR-MNT-03 requires a stable `E####`. The preview uses a `P####` form (`PREVIEW_ARCHITECTURE.md` §3). No code is allocated here. | Stable error contract. | Allocate in 9C-impl. Do not invent codes here. |
 | **OQ-LAY-13** | Does a component instance contribute a box? How is a multi-node root laid out? | §2.9 says a non-single root is wrapped in an implicit `Fragment`, and that Fragment is transparent. A multi-node root has no box of its own. §7.10 is Proposed. | Root-level results. | Transparent components. Multi-node root as a zero-gap `Column`. |
 | **OQ-LAY-14** | Is the layout output identity stable enough to diff between frames? | Renderers and 9D may need stable box identity across frames. | 9D diffing. | `NodeId` is the identity. Confirm with 9D. |
-| **OQ-LAY-15** | Boundary with 9D on Layout IR schema ownership. | §1.3. | The data-model freeze before Phase 10 (`ROADMAP.md` gate 4). | 9C owns the model, 9D owns serialization. Confirm. |
+| **OQ-LAY-15 RESOLVED** | Boundary with 9D on Layout IR schema ownership. | Approved 2026-12-19; see §1.3. | No longer open: 9C produces/version-controls the schema; 9D and Phase 10 consume it losslessly. | A 9D schema change requires a documented reason and versioning decision. |
 
 ---
 
@@ -614,8 +654,8 @@ Each invariant in §11 has at least one property test. INV-7 (mirror) and INV-6
   `0.0234375` (`s = 1.5`, ties to `2`), `0.0390625` (`s = 2.5`, ties to `2`), and
   values that overflow `i32`.
 - `NaN`, `±Inf`, and negative props (defined error path, OQ-LAY-11).
-- Text: empty string, a single character, a string that wraps to width `0`,
-  mixed LTR and RTL content (once OQ-LAY-01 and OQ-LAY-07 are decided).
+- Text: empty string, a single ASCII-Latin character, a string that wraps to
+  width `0`; complex-script/BiDi geometry remains pending 9E and OQ-LAY-07.
 - Mirror of nested `Row` inside `Column` inside `Row`.
 - Root that is not a single element (OQ-LAY-13).
 
@@ -657,8 +697,9 @@ default is OPEN (OQ-LAY-06).
   `0` across it. It is positioned at `y = 0 − offset`, and the offset is `0` here.
 - The child extends beyond the clip (`25 > 20`). Renderers must clip it.
 
-These vectors constrain implementations. Their expected bytes are produced
-by the implementation test and compared with these values before merge.
+These vectors constrain implementations. The 9C tests compare the required
+raw-LU frames and child positions; V-LAY-C additionally locks canonical JSON
+bytes.
 
 ---
 
@@ -666,9 +707,10 @@ by the implementation test and compared with these values before merge.
 
 ### 14.1 Baseline status
 
-**No layout measurement exists.** No layout implementation exists. This document
-records **no** timing, memory, or throughput figure. Every figure appears only
-after measurement, following `PERFORMANCE_TARGETS.md` §3.
+**No performance measurement exists.** The in-house 9C implementation is now
+present, but this document records **no** timing, memory, or throughput figure.
+Every performance figure appears only after measurement, following
+`PERFORMANCE_TARGETS.md` §3.
 
 ### 14.2 What is measured
 
@@ -706,18 +748,22 @@ a failing test, not a performance matter.
 ## 15. Relation to other documents
 
 - `UI_LANGUAGE.md` §4.7: the primitive shapes this design interprets. Unchanged.
-- `UI_LANGUAGE.md` §1.2: scope boundary (9C, 9D, 9E). Unchanged.
+- `UI_LANGUAGE.md` §1.2: 9C produces/version-controls the Layout IR schema; 9D and Phase 10 consume it.
 - `UI_LANGUAGE.md` §4.6 (identity and keys), `STATE_MODEL.md` §§5, 11, 16 (commit, re-render, simulated labelling). Unchanged.
-- `ADR-0008`: pure-CPU layout (kept). Its text-shaping assumption is the subject of OQ-LAY-01. ADR-0008 is not edited.
-- `UI_ARCHITECTURE.md` §4 Typography row: the Android `StaticLayout` assumption conflicts with LAY-R-03. Not edited here. Recorded as OQ-LAY-01.
-- `NON_FUNCTIONAL_REQUIREMENTS.md`: NFR-LAY-01 and NFR-LAY-02 added (additive). NFR-I18N-01 is not edited. Its platform-stack permission cannot be used for the layout pass (OQ-LAY-01).
-- `ROADMAP.md`: a layout parity gate added (additive). Gate 4 (Layout IR freeze) is unchanged.
-- `PERFORMANCE_TARGETS.md` §§3, 4: benchmark method and provisional budgets, referenced.
-- `PREVIEW_ARCHITECTURE.md` §3: the Layout IR JSON shape and lints, referenced.
+- `ADR-0008`: pure-CPU layout (kept). OQ-LAY-01 is resolved to the 9E embedded-HarfBuzz target with a 9C Latin-only stub; ADR-0008 is not otherwise edited.
+- `UI_ARCHITECTURE.md` §4 Typography row: the Android `StaticLayout` assumption conflicts with LAY-R-03. Not edited here; platform text stacks remain prohibited for layout geometry.
+- `NON_FUNCTIONAL_REQUIREMENTS.md`: NFR-LAY-01 box-model parity applies unconditionally in 9C; the production text-geometry portion of NFR-LAY-02 is pending 9E. A 9D renderer must preserve both parity constraints.
+- `ROADMAP.md`: the 9C producer/9D consumer split and the rendering parity constraint are recorded; gate 4 requires a frozen schema before Phase 10.
+- `PERFORMANCE_TARGETS.md` §§3, 4: benchmark method and provisional budgets, referenced; no layout performance number is claimed.
+- `PREVIEW_ARCHITECTURE.md` §3: the Layout IR JSON shape and lints, referenced; 9D must consume the 9C schema losslessly.
 
 ---
 
-## 16. Handoff to 9C-impl
+## 16. 9C implementation handoff
 
-9C-impl is **conditionally unblocked**. Its scope and gating are in
-`reports/PHASE_09_9C_DESIGN_REPORT.md` §7.
+The approved design decisions, including V-LAY-C precedence for fixed-size
+Spacers, are implemented and verified for the supported 9C contract. The
+producer/schema gate is complete; full 9D rendering remains blocked by OQ-LAY-02
+(host use of measured text and line breaks) and other deferred policies listed
+in `reports/PHASE_09_9C_IMPL_REPORT.md`. No 9D implementation is part of this
+handoff.

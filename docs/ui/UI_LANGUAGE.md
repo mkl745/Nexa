@@ -53,7 +53,7 @@ The **UI-2027** extension of Nexa: a declarative component syntax that is parsed
 |---|---|---|
 | Reactive runtime implementation: dependency tracking data structures, scheduling, frame batching, diffing | Phase 9B (`STATE_MODEL.md`) | Only the *observable* rules in §6 and §8 are fixed here. |
 | Layout model, primitive property semantics, units, alignment, scrolling, text layout | Phase 9C (`LAYOUT_ENGINE.md`, `COMPONENT_MODEL.md`) | The primitive table in §4.7 is **Provisional**: names and types only, no layout meaning. 9C may extend or correct it. |
-| Rendering architecture: render tree, platform renderer, Layout IR schema, Vector Scene Graph | Phase 9D (`RENDERING_ARCHITECTURE.md`) | `ui::Node` is opaque to user code; its representation is not specified here. |
+| Rendering architecture: render tree, platform renderer, Vector Scene Graph | Phase 9D (`RENDERING_ARCHITECTURE.md`) | `ui::Node` is opaque to user code; its representation is not specified here. **Layout IR schema is produced and versioned by 9C; 9D and Phase 10 consume it losslessly and may change it only for a documented reason.** |
 | Graphics, typography, theming, accessibility model, RTL | Phase 9E (`ACCESSIBILITY.md`) | Only `a11y_label` appears on interactive primitives, as a placeholder for the real model. |
 | Navigation stack, routes, transitions, animation | Phase 9F | No navigation or animation syntax exists in this document. |
 | Native platform APIs, Android host, lifecycle events of the OS process, permissions, JNI | Phase 9G (`ANDROID.md`) | Component lifecycle hooks (§8) are *component* lifecycle, not Activity lifecycle. |
