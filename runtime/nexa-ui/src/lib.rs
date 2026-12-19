@@ -106,6 +106,22 @@ impl Context {
     pub fn path(&self) -> &[(u64, Key)] {
         &self.path
     }
+
+    /// Distance of this context from the root in frames (root = 0, its
+    /// children = 1, …).  An ancestor always has a strictly smaller depth
+    /// than its descendants (STATE_MODEL §5 / 9B.3c-1).
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.path.len()
+    }
+
+    /// True when `self` is a **proper** ancestor of `other`: `self`'s frame
+    /// path is a strict prefix of `other`'s (STATE_MODEL §5 parent chain).
+    /// A context is not its own ancestor.
+    #[must_use]
+    pub fn is_ancestor_of(&self, other: &Context) -> bool {
+        self.path.len() < other.path.len() && other.path.starts_with(&self.path)
+    }
 }
 
 /// A list key (§4.6). Values follow `nxr_ui.c` so both surfaces agree:
@@ -449,6 +465,51 @@ impl DependencyTable {
 
     fn mark_dirty(&self, ctx: &Context) {
         self.inner.borrow_mut().dirty.insert(ctx.clone());
+    }
+
+    /// Compute the re-render schedule for the next host frame tick
+    /// (STATE_MODEL §5 / 9B.3c-1).
+    ///
+    /// Pure logic over a snapshot of the pending owner-dirty set, the
+    /// committed reader index, and context paths: it mutates nothing and
+    /// makes no render calls (execution is 9B.3c-2).
+    ///
+    /// The schedule contains every pending dirty owner, plus each committed
+    /// reader of a slot owned by a dirty owner that parent reconciliation
+    /// does not already reach (no proper ancestor in the
+    /// dirty-union-candidate set).  Ordering is deterministic tree order:
+    /// ascending [`Context::depth`] (parents before children), ties broken
+    /// by context path order.
+    #[must_use]
+    pub fn schedule_compute(&self) -> Vec<ComponentInstanceId> {
+        let inner = self.inner.borrow();
+        let relevant: BTreeSet<ComponentInstanceId> = inner
+            .dirty
+            .iter()
+            .chain(
+                inner
+                    .readers
+                    .iter()
+                    .filter(|(id, _)| inner.dirty.contains(&id.context))
+                    .flat_map(|(_, readers)| readers.iter()),
+            )
+            .cloned()
+            .collect();
+
+        let mut entries: Vec<ComponentInstanceId> = relevant
+            .iter()
+            .filter(|ctx| {
+                // Dirty owners always appear; a reader candidate appears
+                // only when parent reconciliation does not already reach it.
+                inner.dirty.contains(*ctx)
+                    || !relevant
+                        .iter()
+                        .any(|ancestor| ancestor.is_ancestor_of(ctx))
+            })
+            .cloned()
+            .collect();
+        entries.sort_by(|a, b| a.depth().cmp(&b.depth()).then_with(|| a.cmp(b)));
+        entries
     }
 
     fn assert_write_allowed(&self) {
@@ -1178,6 +1239,15 @@ impl UiRuntime {
     /// pending. A later write can enqueue it again.
     pub fn dirty_take(&self, ctx: &Context) -> bool {
         self.dependencies.dirty_take(ctx)
+    }
+
+    /// Compute the re-render schedule for the next host frame tick
+    /// (C ABI mirror: `nx_ui_schedule_compute`, STATE_MODEL §5 / 9B.3c-1).
+    /// Pure snapshot; no mutation and no render calls (execution is
+    /// 9B.3c-2, the frame boundary is 9B.4's `ui::run`).
+    #[must_use]
+    pub fn schedule_compute(&self) -> Vec<ComponentInstanceId> {
+        self.dependencies.schedule_compute()
     }
 
     /// Graph-only unmount cleanup hook; payload/context teardown is separate.
