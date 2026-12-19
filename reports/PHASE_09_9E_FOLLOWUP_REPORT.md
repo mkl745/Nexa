@@ -173,3 +173,54 @@ roadmap note now says it in one sentence ("in MVP 4 an app cannot brand itself")
 deferred increment's exact scope and frozen-stage approval gate, and names the revisit triggers
 (product need for brand colour, a third-party app matching a brand, the 9G theme loader).
 That is the only change in this step: documentation, no implementation, no language surface.
+
+## 5. Finding 4 — NFR-A11Y-01, "no source triggers" (DECIDED: option (b), not MVP 4)
+
+**Finding.** The 9E-design accessibility model carries fields no MVP 4 program can produce:
+`UI_LANGUAGE.md` §4.7 offers `a11y_label` and nothing else, so `checked`, `expanded`, `busy`,
+`hint`, live regions, heading levels above 1, and a disabled `TextField` are unreachable. The
+brief offered two options: (a) add an additive `UI_LANGUAGE` a11y syntax (recording the exact
+frozen-stage scope for later approval), or (b) mark the fields "not MVP 4" with revisit
+criteria.
+
+**Decision: (b)**, as recommended. Nothing is added to the language, and no accessibility
+semantics are invented.
+
+| Field / capability | MVP 4 | Revisit criteria |
+|---|---|---|
+| `role`, `label`, `focusable`, `focus_order`, `disabled` (Button), `value`/`focused` | **Emitted** | — |
+| `checked` | always `None` | a checkable/selectable primitive, or an approved `checked` property |
+| `expanded` | always `None` | a disclosure primitive (likely with 9F lists/trees) |
+| `busy` | always `None` | a progress/loading primitive, or observable async action state |
+| `hint` | always `None` | a form needing label + hint, or a second localised string |
+| Live regions / announcements | not in the IR | a screen must announce an update (usually 9F async) |
+| Heading level > 1 | level is 1 | a document-like screen needing an outline |
+| `TextField` `disabled` | always `false` | forms disabling input during validation (OQ-A11Y-02) |
+| Container/group labels | pruned | grouping needed for a real screen |
+
+These fields stay in the schema, deliberately: the IR does not churn when a trigger arrives, and
+an absent value means "no MVP 4 program can express this", not "the model forgot it".
+
+**The deferred language increment is recorded, not adopted.** If a trigger fires, the increment
+is a `UI_LANGUAGE.md` §4.7 addition — one property at a time, each with a Compact and a Pro
+surface and an equivalence pair (`STATE_MODEL.md` §17), sema validation, and probably HIR
+property lowering. Those stages are frozen, so the increment requires explicit approval before
+any code; none is proposed. Ordering follows from the table: `a11y_hint` / heading level first
+(they serve existing primitives), state fields later (they need primitives that do not exist).
+
+**Why not (a) now.** An additive property set would be dead vocabulary in MVP 4: there is no
+primitive that can be checked, expanded, or busy, so the properties would validate and then map
+to fields that stay `None` — a frozen-stage change (sema approval, Compact/Pro pairs, possibly
+HIR) bought for no user-visible behaviour. The brief's default was (b), and the evidence
+supports it rather than merely permitting it.
+
+**What is not weakened.** NFR-A11Y-01 still requires role, label, state, and focus order for
+every node the MVP 4 vocabulary can express, and every such node has them. The scope note is
+explicit that the absent values belong to nodes that cannot exist in MVP 4, and it names the
+fields; no requirement text was deleted or softened.
+
+**Document updates.** `ACCESSIBILITY.md` gains §3.5 (the per-field scope table, the deferred
+increment, and what the decision does *not* do), annotations on the IR comments in §3.1, three
+stated limitations in §3.3, decided OQ-A11Y-01/02 rows in §13, and an updated handoff table;
+`NON_FUNCTIONAL_REQUIREMENTS.md` NFR-A11Y-01 gains a dated MVP 4 scope note; ADR-0027 gains a
+dated addendum recording the (a)/(b) decision. No parser, sema, HIR, or runtime change.

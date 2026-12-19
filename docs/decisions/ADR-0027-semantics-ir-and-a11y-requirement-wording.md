@@ -105,3 +105,23 @@ Three placements are credible:
   alter `metrics_id` and re-run layout.
 - `NON_FUNCTIONAL_REQUIREMENTS.md` NFR-A11Y-01 text matches the reworded form exactly (a
   documentation test of the requirement's location wording, so the repo cannot drift back).
+
+## Addendum (2026-12-19, Phase 09 9E-followup): which fields are in MVP 4
+
+The 9E-design report recorded a finding this ADR left implicit: several fields in the Semantics
+IR have **no source trigger**. `UI_LANGUAGE.md` §4.7 provides `a11y_label` only, so `checked`,
+`expanded`, `busy`, `hint`, live regions, heading levels above 1, and a disabled `TextField`
+cannot be produced by any MVP 4 program. Two options were on the table:
+
+- **(a)** add an additive `UI_LANGUAGE` a11y property set (a §4.7 increment: parser, sema, and
+  probably HIR lowering — all frozen, needing explicit approval);
+- **(b)** keep the IR as designed and mark those fields **not MVP 4** with revisit criteria.
+
+**Decision: (b).** `docs/ui/ACCESSIBILITY.md` §3.5 now carries the per-field scope table
+(status, why there is no trigger, revisit criteria, and the approval gate), and
+`NON_FUNCTIONAL_REQUIREMENTS.md` NFR-A11Y-01 gains a dated MVP 4 scope note. The decision does
+not change this ADR's model: the fields stay in the schema so it does not churn when a trigger
+arrives, and they are always absent rather than guessed. It does not weaken NFR-A11Y-01 —
+every node the MVP 4 vocabulary can express still carries role, label, state, and focus order.
+Option (a) is recorded as the deferred increment of record; nothing in the parser, sema, or HIR
+is touched, and none of its semantics are invented here.
