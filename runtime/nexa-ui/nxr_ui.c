@@ -23,6 +23,10 @@
 typedef struct {
     const char *kind;
     uint64_t ctx;
+    uint64_t owner_ctx;   /* component render ctx active at build, or ctx */
+    bool is_render_owner; /* true iff built inside render_begin/commit */
+    uint64_t parent;      /* parent node handle (0 if root or detached) */
+    bool alive;           /* false once detached and freed */
     nx_ui_prop *props;
     size_t nprops;
     uint64_t *children;
@@ -61,6 +65,7 @@ typedef struct {
     size_t with_depth;
     bool updating;
     bool dropping;
+    bool destroyed;
 } nx_ui_state_rec;
 
 typedef struct {
@@ -113,6 +118,26 @@ typedef struct {
     int kind;
     nx_ui_hook_closure *closure;
 } nx_ui_erased_hook_rec;
+
+/* Owned per-component render closure (same temporary-retain pattern as
+ * `nx_ui_hook_closure` so reentrant replacement/unregister is safe). */
+typedef struct {
+    nx_ui_render_fn render_fn;
+    nx_ui_erased_drop drop;
+    void *env;
+    size_t env_size;
+    size_t refs;
+} nx_ui_render_closure;
+
+typedef struct {
+    nx_ui_component_id ctx;
+    nx_ui_render_closure *closure;
+} nx_ui_comp_rec;
+
+typedef struct {
+    nx_ui_component_id ctx;
+    uint64_t node;
+} nx_ui_comp_node_rec;
 
 static struct {
     nx_ui_node_rec *items;
@@ -184,6 +209,26 @@ static struct {
     size_t cap;
 } nxui_erased_hooks;
 
+/* Per-component render registry, subtree-root bindings, and committed tree
+ * root used by `nx_ui_schedule_execute` (9B.3c-2). */
+static struct {
+    nx_ui_comp_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_comps;
+
+static struct {
+    nx_ui_comp_node_rec *items;
+    size_t len;
+    size_t cap;
+} nxui_comp_nodes;
+
+static nx_ui_component_id nxui_tree_root_ctx;
+static uint64_t nxui_tree_root_node;
+static bool nxui_executing;
+static bool nxui_trace_active;
+static nx_ui_id_set nxui_commit_trace;
+
 static void *nxui_grow(void *items, size_t *cap, size_t len, size_t elem) {
     if (len < *cap) {
         return items;
@@ -253,6 +298,16 @@ uint64_t nx_ui_context_root(void) {
 }
 
 uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key) {
+    /* Intern `(parent, slot, key)` so repeated renders of the same component
+     * resolve to the same instance identity (UI_LANGUAGE §4.6 / §9.3.2),
+     * matching the Rust mirror's path-equality `Context`. */
+    for (size_t i = 0; i < nxui_ctxs.len; i++) {
+        const nx_ui_ctx_rec *existing = &nxui_ctxs.items[i];
+        if (existing->parent == ctx && existing->slot == slot &&
+            existing->key == key) {
+            return (uint64_t)(i + 1);
+        }
+    }
     nxui_ctxs.items = nxui_grow(nxui_ctxs.items, &nxui_ctxs.cap, nxui_ctxs.len,
                                 sizeof(nx_ui_ctx_rec));
     nx_ui_ctx_rec *rec = &nxui_ctxs.items[nxui_ctxs.len++];
@@ -263,13 +318,7 @@ uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key) {
 }
 
 uint64_t nx_ui_context_keyed(uint64_t ctx, uint64_t key) {
-    nxui_ctxs.items = nxui_grow(nxui_ctxs.items, &nxui_ctxs.cap, nxui_ctxs.len,
-                                sizeof(nx_ui_ctx_rec));
-    nx_ui_ctx_rec *rec = &nxui_ctxs.items[nxui_ctxs.len++];
-    rec->parent = ctx;
-    rec->slot = 0;
-    rec->key = key;
-    return (uint64_t)nxui_ctxs.len;
+    return nx_ui_context_child(ctx, 0, key);
 }
 
 /* -- context tree navigation (STATE_MODEL §5 / 9B.3c-1) ------------------ */
@@ -332,8 +381,18 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
     nxui_nodes.items = nxui_grow(nxui_nodes.items, &nxui_nodes.cap,
                                  nxui_nodes.len, sizeof(nx_ui_node_rec));
     nx_ui_node_rec *rec = &nxui_nodes.items[nxui_nodes.len++];
+    uint64_t node_handle = (uint64_t)nxui_nodes.len;
     rec->kind = kind;
     rec->ctx = ctx;
+    if (nxui_render_stack.len > 0) {
+        rec->owner_ctx = nxui_render_stack.items[nxui_render_stack.len - 1].ctx;
+        rec->is_render_owner = true;
+    } else {
+        rec->owner_ctx = ctx;
+        rec->is_render_owner = false;
+    }
+    rec->parent = 0;
+    rec->alive = true;
     rec->nprops = nprops;
     rec->props = NULL;
     rec->children = NULL;
@@ -343,6 +402,13 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
         rec->props = nx_alloc(nprops * sizeof(nx_ui_prop));
         for (size_t i = 0; i < nprops; i++) {
             rec->props[i] = props[i];
+            if (props[i].kind == NX_UIV_HANDLER &&
+                nx_ui_href_unpack(props[i].v.handle).gen != 0) {
+                /* Generated code passes a borrowed Handler<E> whose local is
+                 * dropped at element-block exit.  Retain one reference for
+                 * the node; legacy thunk handles (gen == 0) are untouched. */
+                (void)nx_ui_handler_retain(props[i].v.handle);
+            }
             if (props[i].kind == NX_UIV_NODES &&
                 props[i].name != NULL &&
                 strcmp(props[i].name, "children") == 0) {
@@ -352,11 +418,18 @@ uint64_t nx_ui_element(uint64_t ctx, const char *kind, size_t nprops,
                         nx_alloc(rec->nchildren * sizeof(uint64_t));
                     memcpy(rec->children, props[i].v.nodes.ptr,
                            rec->nchildren * sizeof(uint64_t));
+                    for (size_t c = 0; c < rec->nchildren; c++) {
+                        uint64_t child = rec->children[c];
+                        if (child != 0 && child <= nxui_nodes.len &&
+                            nxui_nodes.items[child - 1].alive) {
+                            nxui_nodes.items[child - 1].parent = node_handle;
+                        }
+                    }
                 }
             }
         }
     }
-    return (uint64_t)nxui_nodes.len;
+    return node_handle;
 }
 
 /* -- state ---------------------------------------------------------------- */
@@ -365,7 +438,7 @@ static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
                                          size_t size, nx_ui_drop_fn drop_fn) {
     for (size_t i = 0; i < nxui_states.len; i++) {
         nx_ui_state_rec *rec = &nxui_states.items[i];
-        if (rec->ctx == ctx && rec->ordinal == ordinal) {
+        if (!rec->destroyed && rec->ctx == ctx && rec->ordinal == ordinal) {
             if (rec->size != size) {
                 nx_panic_cstr("ui state slot re-created with a different size",
                               "<nxr-ui>", 0);
@@ -396,6 +469,7 @@ static uint64_t nxui_state_slot_register(uint64_t ctx, uint64_t ordinal,
     rec->with_depth = 0;
     rec->updating = false;
     rec->dropping = false;
+    rec->destroyed = false;
     return (uint64_t)nxui_states.len;
 }
 
@@ -416,7 +490,11 @@ static nx_ui_state_rec *nxui_state_try(uint64_t state) {
     if (state == 0 || state > nxui_states.len) {
         return NULL;
     }
-    return &nxui_states.items[state - 1];
+    nx_ui_state_rec *rec = &nxui_states.items[state - 1];
+    if (rec->destroyed) {
+        return NULL;
+    }
+    return rec;
 }
 
 static nx_ui_state_rec *nxui_state(uint64_t state) {
@@ -659,6 +737,12 @@ void nx_ui_render_commit(nx_ui_component_id ctx) {
         nx_ui_state_rec *state = nxui_state(committed->reads.items[i]);
         nxui_id_set_add(&state->readers, ctx);
     }
+    if (nxui_trace_active) {
+        /* Commit order is naturally post-order (children first, siblings in
+         * source order); re-appending guarantees a parent follows children. */
+        nxui_id_set_remove(&nxui_commit_trace, ctx);
+        nxui_id_set_add(&nxui_commit_trace, ctx);
+    }
     nxui_render_stack.len--;
 }
 
@@ -758,7 +842,7 @@ size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap) {
      * Slots of clean owners did not change this frame. */
     for (size_t i = 0; i < nxui_states.len; i++) {
         const nx_ui_state_rec *state = &nxui_states.items[i];
-        if (!nxui_id_set_contains(&relevant, state->ctx)) {
+        if (state->destroyed || !nxui_id_set_contains(&relevant, state->ctx)) {
             continue;
         }
         for (size_t r = 0; r < state->readers.len; r++) {
@@ -817,6 +901,822 @@ size_t nx_ui_schedule_compute(nx_ui_component_id *out, size_t cap) {
     nxui_id_set_free(&relevant);
     nxui_id_set_free(&candidates);
     return count;
+}
+
+/* -- re-render schedule execution (STATE_MODEL §5, §8, §11 / 9B.3c-2) ---- */
+
+static nx_ui_comp_rec *nxui_comp_find(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_comps.len; i++) {
+        if (nxui_comps.items[i].ctx == ctx) {
+            return &nxui_comps.items[i];
+        }
+    }
+    return NULL;
+}
+
+static nx_ui_comp_rec *nxui_comp_find_live(nx_ui_component_id ctx) {
+    nx_ui_comp_rec *rec = nxui_comp_find(ctx);
+    return (rec != NULL && rec->closure != NULL) ? rec : NULL;
+}
+
+static void nxui_render_closure_release(nx_ui_render_closure *closure) {
+    if (closure == NULL) {
+        return;
+    }
+    if (closure->refs == 0) {
+        nx_panic_cstr("ui render closure reference count underflow",
+                      "<nxr-ui>", 0);
+    }
+    closure->refs -= 1;
+    if (closure->refs > 0) {
+        return;
+    }
+    nx_ui_erased_drop drop = closure->drop;
+    void *env = closure->env;
+    closure->render_fn = NULL;
+    closure->drop = NULL;
+    closure->env = NULL;
+    closure->env_size = 0;
+    if (drop != NULL) {
+        drop(env);
+    }
+    nx_free(env);
+    nx_free(closure);
+}
+
+void nx_ui_component_register(nx_ui_component_id ctx,
+                              nx_ui_render_fn render_fn,
+                              nx_ui_erased_drop drop_fn,
+                              const void *env, size_t env_size) {
+    if (!nx_ui_context_is_valid(ctx)) {
+        nx_panic_cstr("invalid ui component context", "<nxr-ui>", 0);
+    }
+    if (render_fn == NULL) {
+        nx_panic_cstr("ui render function must not be null", "<nxr-ui>", 0);
+    }
+    if (env_size > 0 && env == NULL) {
+        nx_panic_cstr("ui component register with null env and nonzero size",
+                      "<nxr-ui>", 0);
+    }
+    nx_ui_render_closure *next = nx_alloc(sizeof(*next));
+    next->render_fn = render_fn;
+    next->drop = drop_fn;
+    next->env = NULL;
+    next->env_size = env_size;
+    next->refs = 1;
+    if (env_size > 0) {
+        next->env = nx_alloc(env_size);
+        memcpy(next->env, env, env_size);
+    }
+    nx_ui_comp_rec *rec = nxui_comp_find(ctx);
+    if (rec == NULL) {
+        nxui_comps.items = nxui_grow(nxui_comps.items, &nxui_comps.cap,
+                                     nxui_comps.len, sizeof(nx_ui_comp_rec));
+        rec = &nxui_comps.items[nxui_comps.len++];
+        rec->ctx = ctx;
+        rec->closure = next;
+        return;
+    }
+    nx_ui_render_closure *old = rec->closure;
+    rec->closure = next;
+    nxui_render_closure_release(old);
+}
+
+void nx_ui_component_unregister(nx_ui_component_id ctx) {
+    nx_ui_comp_rec *rec = nxui_comp_find(ctx);
+    if (rec == NULL || rec->closure == NULL) {
+        return;
+    }
+    nx_ui_render_closure *old = rec->closure;
+    rec->closure = NULL;
+    nxui_render_closure_release(old);
+}
+
+static bool nxui_node_alive(uint64_t node) {
+    return node != 0 && node <= nxui_nodes.len &&
+           nxui_nodes.items[node - 1].alive;
+}
+
+bool nx_ui_node_is_alive(uint64_t node) {
+    return nxui_node_alive(node);
+}
+
+static bool nxui_has_state_or_hook(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        if (!nxui_states.items[i].destroyed &&
+            nxui_states.items[i].ctx == ctx) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < nxui_erased_hooks.len; i++) {
+        if (nxui_erased_hooks.items[i].ctx == ctx &&
+            nxui_erased_hooks.items[i].closure != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool nxui_is_component_ctx(nx_ui_component_id ctx) {
+    if (ctx == 0) {
+        return false;
+    }
+    if (ctx == nxui_tree_root_ctx) {
+        return true;
+    }
+    if (nxui_comp_find_live(ctx) != NULL) {
+        return true;
+    }
+    if (nxui_read_find(ctx) != NULL) {
+        return true;
+    }
+    return nxui_has_state_or_hook(ctx);
+}
+
+static void nxui_comp_node_set(nx_ui_component_id ctx, uint64_t node) {
+    if (ctx == 0 || node == 0) {
+        return;
+    }
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_comp_nodes.items[i].ctx == ctx) {
+            nxui_comp_nodes.items[i].node = node;
+            return;
+        }
+    }
+    nxui_comp_nodes.items = nxui_grow(nxui_comp_nodes.items,
+                                      &nxui_comp_nodes.cap,
+                                      nxui_comp_nodes.len,
+                                      sizeof(nx_ui_comp_node_rec));
+    nx_ui_comp_node_rec *rec = &nxui_comp_nodes.items[nxui_comp_nodes.len++];
+    rec->ctx = ctx;
+    rec->node = node;
+}
+
+static void nxui_comp_node_remove(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_comp_nodes.items[i].ctx != ctx) {
+            continue;
+        }
+        if (i + 1 < nxui_comp_nodes.len) {
+            memmove(&nxui_comp_nodes.items[i], &nxui_comp_nodes.items[i + 1],
+                    (nxui_comp_nodes.len - i - 1) *
+                        sizeof(nx_ui_comp_node_rec));
+        }
+        nxui_comp_nodes.len--;
+        return;
+    }
+}
+
+static uint64_t nxui_comp_node_get(nx_ui_component_id ctx) {
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_comp_nodes.items[i].ctx == ctx) {
+            uint64_t n = nxui_comp_nodes.items[i].node;
+            return nxui_node_alive(n) ? n : 0;
+        }
+    }
+    return 0;
+}
+
+static bool nxui_is_proper_ancestor(nx_ui_component_id ancestor,
+                                    nx_ui_component_id ctx) {
+    if (ancestor == 0 || ctx == 0 || ancestor == ctx) {
+        return false;
+    }
+    uint64_t cur = nx_ui_context_parent(ctx);
+    while (cur != 0) {
+        if (cur == ancestor) {
+            return true;
+        }
+        cur = nx_ui_context_parent(cur);
+    }
+    return false;
+}
+
+/* Walk a subtree pre-order, optionally refreshing parent links, collecting
+ * all unique node handles, and collecting/binding component roots (without
+ * letting a passed-down child element built by an ancestor overwrite that
+ * ancestor's outermost root node). */
+static void nxui_walk_subtree(uint64_t node, uint64_t expected_parent,
+                              nx_ui_component_id root_ctx_override,
+                              bool repair_parents, bool bind_comps,
+                              nx_ui_id_set *active_stack,
+                              nx_ui_id_set *out_nodes,
+                              nx_ui_id_set *out_comps) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    if (out_nodes != NULL && nxui_id_set_contains(out_nodes, node)) {
+        return;
+    }
+    if (out_nodes != NULL) {
+        nxui_id_set_add(out_nodes, node);
+    }
+    nx_ui_node_rec *rec = &nxui_nodes.items[node - 1];
+    if (repair_parents) {
+        rec->parent = expected_parent;
+    }
+    bool pushed_override = false;
+    bool pushed_owner = false;
+    if (root_ctx_override != 0 &&
+        !nxui_id_set_contains(active_stack, root_ctx_override)) {
+        nxui_id_set_add(active_stack, root_ctx_override);
+        pushed_override = true;
+        if (out_comps != NULL) {
+            nxui_id_set_add(out_comps, root_ctx_override);
+        }
+        if (bind_comps) {
+            nxui_comp_node_set(root_ctx_override, node);
+        }
+    }
+    uint64_t own = rec->owner_ctx;
+    bool own_is_comp =
+        own != 0 && (rec->is_render_owner || nxui_is_component_ctx(own));
+    if (own_is_comp && !nxui_id_set_contains(active_stack, own)) {
+        nxui_id_set_add(active_stack, own);
+        pushed_owner = true;
+        if (out_comps != NULL) {
+            nxui_id_set_add(out_comps, own);
+        }
+        if (bind_comps) {
+            nxui_comp_node_set(own, node);
+        }
+    }
+    size_t nchildren = rec->nchildren;
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = nxui_nodes.items[node - 1].children[i];
+        nxui_walk_subtree(child, node, 0, repair_parents, bind_comps,
+                          active_stack, out_nodes, out_comps);
+    }
+    if (pushed_owner) {
+        nxui_id_set_remove(active_stack, own);
+    }
+    if (pushed_override) {
+        nxui_id_set_remove(active_stack, root_ctx_override);
+    }
+}
+
+void nx_ui_tree_set_root(nx_ui_component_id root_ctx, uint64_t root_node) {
+    if (!nx_ui_context_is_valid(root_ctx)) {
+        nx_panic_cstr("invalid ui root component context", "<nxr-ui>", 0);
+    }
+    if (!nxui_node_alive(root_node)) {
+        nx_panic_cstr("invalid ui root node handle", "<nxr-ui>", 0);
+    }
+    nxui_tree_root_ctx = root_ctx;
+    nxui_tree_root_node = root_node;
+    nxui_comp_nodes.len = 0;
+
+    nx_ui_id_set active;
+    nx_ui_id_set visited;
+    memset(&active, 0, sizeof active);
+    memset(&visited, 0, sizeof visited);
+    nxui_walk_subtree(root_node, 0, root_ctx, true, true, &active, &visited,
+                      NULL);
+    nxui_id_set_free(&active);
+    nxui_id_set_free(&visited);
+}
+
+uint64_t nx_ui_tree_root(void) {
+    return nxui_node_alive(nxui_tree_root_node) ? nxui_tree_root_node : 0;
+}
+
+static uint64_t nxui_find_node_by_ctx(uint64_t node, nx_ui_component_id target,
+                                      nx_ui_id_set *visited) {
+    if (!nxui_node_alive(node) || nxui_id_set_contains(visited, node)) {
+        return 0;
+    }
+    nxui_id_set_add(visited, node);
+    const nx_ui_node_rec *rec = &nxui_nodes.items[node - 1];
+    if (rec->owner_ctx == target || rec->ctx == target) {
+        return node;
+    }
+    for (size_t i = 0; i < rec->nchildren; i++) {
+        uint64_t found =
+            nxui_find_node_by_ctx(rec->children[i], target, visited);
+        if (found != 0) {
+            return found;
+        }
+    }
+    return 0;
+}
+
+uint64_t nx_ui_node_for_component(nx_ui_component_id ctx) {
+    if (ctx == 0) {
+        return 0;
+    }
+    uint64_t bound = nxui_comp_node_get(ctx);
+    if (bound != 0) {
+        return bound;
+    }
+    if (ctx == nxui_tree_root_ctx && nxui_node_alive(nxui_tree_root_node)) {
+        return nxui_tree_root_node;
+    }
+    if (nxui_node_alive(nxui_tree_root_node)) {
+        nx_ui_id_set visited;
+        memset(&visited, 0, sizeof visited);
+        uint64_t found =
+            nxui_find_node_by_ctx(nxui_tree_root_node, ctx, &visited);
+        nxui_id_set_free(&visited);
+        if (found != 0) {
+            nxui_comp_node_set(ctx, found);
+            return found;
+        }
+    }
+    return 0;
+}
+
+bool nx_ui_tree_replace_node(uint64_t old_node, uint64_t new_node) {
+    if (!nxui_node_alive(old_node) || !nxui_node_alive(new_node)) {
+        return false;
+    }
+    if (old_node == new_node) {
+        return true;
+    }
+    if (old_node == nxui_tree_root_node) {
+        nxui_tree_root_node = new_node;
+        nxui_nodes.items[new_node - 1].parent = 0;
+        nxui_nodes.items[old_node - 1].parent = 0;
+        return true;
+    }
+    uint64_t parent = nxui_nodes.items[old_node - 1].parent;
+    if (!nxui_node_alive(parent)) {
+        return false;
+    }
+    nx_ui_node_rec *prec = &nxui_nodes.items[parent - 1];
+    for (size_t i = 0; i < prec->nchildren; i++) {
+        if (prec->children[i] == old_node) {
+            prec->children[i] = new_node;
+            nxui_nodes.items[new_node - 1].parent = parent;
+            nxui_nodes.items[old_node - 1].parent = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    uint64_t state_id;
+    uint64_t ordinal;
+} nxui_state_drop_entry;
+
+static int nxui_state_drop_cmp(const void *a, const void *b) {
+    const nxui_state_drop_entry *lhs = (const nxui_state_drop_entry *)a;
+    const nxui_state_drop_entry *rhs = (const nxui_state_drop_entry *)b;
+    /* Reverse declaration order: highest ordinal first. */
+    if (lhs->ordinal != rhs->ordinal) {
+        return lhs->ordinal > rhs->ordinal ? -1 : 1;
+    }
+    if (lhs->state_id != rhs->state_id) {
+        return lhs->state_id > rhs->state_id ? -1 : 1;
+    }
+    return 0;
+}
+
+static void nxui_state_destroy_for_ctx(nx_ui_component_id ctx) {
+    size_t count = 0;
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        if (!nxui_states.items[i].destroyed &&
+            nxui_states.items[i].ctx == ctx) {
+            count++;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    nxui_state_drop_entry *entries =
+        nx_alloc(count * sizeof(nxui_state_drop_entry));
+    size_t pos = 0;
+    for (size_t i = 0; i < nxui_states.len; i++) {
+        if (!nxui_states.items[i].destroyed &&
+            nxui_states.items[i].ctx == ctx) {
+            entries[pos].state_id = (uint64_t)(i + 1);
+            entries[pos].ordinal = nxui_states.items[i].ordinal;
+            pos++;
+        }
+    }
+    if (count > 1) {
+        qsort(entries, count, sizeof(nxui_state_drop_entry),
+              nxui_state_drop_cmp);
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint64_t state_id = entries[i].state_id;
+        nx_ui_state_rec *rec = &nxui_states.items[state_id - 1];
+        if (rec->destroyed) {
+            continue;
+        }
+        if (rec->with_depth > 0 || rec->updating || rec->dropping) {
+            nx_free(entries);
+            nx_panic_cstr("cannot destroy ui state slot while active",
+                          "<nxr-ui>", 0);
+        }
+        nx_ui_dependency_remove_state(state_id);
+        rec = &nxui_states.items[state_id - 1];
+        nx_ui_drop_fn drop_fn = rec->drop_fn;
+        uint8_t *bytes = rec->bytes;
+        bool was_init = rec->initialized;
+        rec->initialized = false;
+        rec->fresh = false;
+        rec->dropping = true;
+        rec->destroyed = true;
+        rec->drop_fn = NULL;
+        rec->bytes = NULL;
+        rec->size = 0;
+        if (was_init && drop_fn != NULL && bytes != NULL) {
+            /* Destructor may allocate slots and move `nxui_states.items`. */
+            drop_fn(bytes);
+            rec = &nxui_states.items[state_id - 1];
+        }
+        rec->dropping = false;
+        nx_free(bytes);
+    }
+    nx_free(entries);
+}
+
+static void nxui_node_free_single(uint64_t node) {
+    if (!nxui_node_alive(node)) {
+        return;
+    }
+    nx_ui_node_rec *rec = &nxui_nodes.items[node - 1];
+    nx_ui_prop *props = rec->props;
+    size_t nprops = rec->nprops;
+    uint64_t *children = rec->children;
+    rec->alive = false;
+    rec->parent = 0;
+    rec->kind = NULL;
+    rec->ctx = 0;
+    rec->owner_ctx = 0;
+    rec->is_render_owner = false;
+    rec->props = NULL;
+    rec->nprops = 0;
+    rec->children = NULL;
+    rec->nchildren = 0;
+
+    for (size_t i = 0; i < nprops; i++) {
+        if (props[i].kind == NX_UIV_HANDLER &&
+            nx_ui_href_unpack(props[i].v.handle).gen != 0) {
+            nx_ui_handler_drop(props[i].v.handle);
+        }
+    }
+    nx_free(props);
+    nx_free(children);
+}
+
+static int nxui_depth_desc_cmp(const void *a, const void *b) {
+    nx_ui_component_id lhs = *(const nx_ui_component_id *)a;
+    nx_ui_component_id rhs = *(const nx_ui_component_id *)b;
+    size_t dl = nx_ui_context_depth(lhs);
+    size_t dr = nx_ui_context_depth(rhs);
+    if (dl != dr) {
+        return dl > dr ? -1 : 1;
+    }
+    return lhs > rhs ? -1 : (lhs < rhs ? 1 : 0);
+}
+
+static int nxui_depth_asc_cmp(const void *a, const void *b) {
+    nx_ui_component_id lhs = *(const nx_ui_component_id *)a;
+    nx_ui_component_id rhs = *(const nx_ui_component_id *)b;
+    size_t dl = nx_ui_context_depth(lhs);
+    size_t dr = nx_ui_context_depth(rhs);
+    if (dl != dr) {
+        return dl < dr ? -1 : 1;
+    }
+    return lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
+}
+
+static void nxui_collect_post_hooks(uint64_t node,
+                                    const nx_ui_id_set *mounted,
+                                    const nx_ui_id_set *updated,
+                                    nx_ui_id_set *visited_nodes,
+                                    nx_ui_id_set *emitted_comps,
+                                    nx_ui_id_set *out_ctxs,
+                                    nx_ui_id_set *out_kinds) {
+    if (!nxui_node_alive(node) || nxui_id_set_contains(visited_nodes, node)) {
+        return;
+    }
+    nxui_id_set_add(visited_nodes, node);
+    size_t nchildren = nxui_nodes.items[node - 1].nchildren;
+    for (size_t i = 0; i < nchildren; i++) {
+        uint64_t child = nxui_nodes.items[node - 1].children[i];
+        nxui_collect_post_hooks(child, mounted, updated, visited_nodes,
+                                emitted_comps, out_ctxs, out_kinds);
+    }
+    /* Emit components rooted at this node deepest-first so wrapper
+     * components (e.g. `view { D() }`) run after their wrapped child. */
+    size_t matched = 0;
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_comp_nodes.items[i].node == node) {
+            matched++;
+        }
+    }
+    if (matched == 0) {
+        return;
+    }
+    nx_ui_component_id *here = nx_alloc(matched * sizeof(nx_ui_component_id));
+    size_t pos = 0;
+    for (size_t i = 0; i < nxui_comp_nodes.len; i++) {
+        if (nxui_comp_nodes.items[i].node == node) {
+            here[pos++] = nxui_comp_nodes.items[i].ctx;
+        }
+    }
+    if (matched > 1) {
+        qsort(here, matched, sizeof(nx_ui_component_id), nxui_depth_desc_cmp);
+    }
+    for (size_t i = 0; i < matched; i++) {
+        nx_ui_component_id c = here[i];
+        if (nxui_id_set_contains(emitted_comps, c)) {
+            continue;
+        }
+        bool is_mount = nxui_id_set_contains(mounted, c);
+        bool is_update = nxui_id_set_contains(updated, c);
+        if (is_mount || is_update) {
+            nxui_id_set_add(emitted_comps, c);
+            /* Preserve parallel ctx/kind arrays (id_set deduplicates ctxs, so
+             * push directly into out_ctxs/out_kinds with matched length). */
+            out_ctxs->items = nxui_grow(out_ctxs->items, &out_ctxs->cap,
+                                        out_ctxs->len, sizeof(uint64_t));
+            out_ctxs->items[out_ctxs->len++] = c;
+            out_kinds->items = nxui_grow(out_kinds->items, &out_kinds->cap,
+                                         out_kinds->len, sizeof(uint64_t));
+            out_kinds->items[out_kinds->len++] =
+                is_mount ? NX_UI_HOOK_MOUNT : NX_UI_HOOK_UPDATE;
+        }
+    }
+    nx_free(here);
+}
+
+static void nxui_append_hook_fallback(const nx_ui_id_set *set, int kind,
+                                      nx_ui_id_set *emitted_comps,
+                                      nx_ui_id_set *out_ctxs,
+                                      nx_ui_id_set *out_kinds) {
+    for (size_t i = 0; i < set->len; i++) {
+        nx_ui_component_id c = set->items[i];
+        if (nxui_id_set_contains(emitted_comps, c)) {
+            continue;
+        }
+        nxui_id_set_add(emitted_comps, c);
+        out_ctxs->items = nxui_grow(out_ctxs->items, &out_ctxs->cap,
+                                    out_ctxs->len, sizeof(uint64_t));
+        out_ctxs->items[out_ctxs->len++] = c;
+        out_kinds->items = nxui_grow(out_kinds->items, &out_kinds->cap,
+                                     out_kinds->len, sizeof(uint64_t));
+        out_kinds->items[out_kinds->len++] = (uint64_t)kind;
+    }
+}
+
+size_t nx_ui_schedule_execute(void) {
+    if (nxui_render_stack.len > 0) {
+        nx_panic_cstr("ui schedule executed during render", "<nxr-ui>", 0);
+    }
+    if (nxui_executing) {
+        nx_panic_cstr("reentrant ui schedule execution", "<nxr-ui>", 0);
+    }
+
+    size_t sched_len = nx_ui_schedule_compute(NULL, 0);
+    if (sched_len == 0) {
+        return 0;
+    }
+    nx_ui_component_id *sched =
+        nx_alloc(sched_len * sizeof(nx_ui_component_id));
+    (void)nx_ui_schedule_compute(sched, sched_len);
+
+    nxui_executing = true;
+    nxui_trace_active = true;
+    nxui_commit_trace.len = 0;
+
+    nx_ui_id_set rendered_roots;
+    nx_ui_id_set mounted;
+    nx_ui_id_set updated;
+    nx_ui_id_set unmounts;
+    nx_ui_id_set detached_nodes;
+    nx_ui_id_set all_new_nodes;
+    memset(&rendered_roots, 0, sizeof rendered_roots);
+    memset(&mounted, 0, sizeof mounted);
+    memset(&updated, 0, sizeof updated);
+    memset(&unmounts, 0, sizeof unmounts);
+    memset(&detached_nodes, 0, sizeof detached_nodes);
+    memset(&all_new_nodes, 0, sizeof all_new_nodes);
+
+    size_t succeeded = 0;
+
+    /* Phase 1: render and attach in schedule order (parents before children).
+     * Covered descendants are skipped and their dirty flags cleared so they
+     * render at most once per frame (§11 rule 6). */
+    for (size_t i = 0; i < sched_len; i++) {
+        nx_ui_component_id entry = sched[i];
+        bool covered = false;
+        for (size_t r = 0; r < rendered_roots.len; r++) {
+            if (nxui_is_proper_ancestor(rendered_roots.items[r], entry)) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) {
+            (void)nx_ui_dirty_take(entry);
+            continue;
+        }
+        nx_ui_comp_rec *comp = nxui_comp_find_live(entry);
+        uint64_t old_node = nx_ui_node_for_component(entry);
+        if (comp == NULL || old_node == 0) {
+            continue;
+        }
+
+        /* Collect old subtree nodes and component instances (pre-order)
+         * before invoking the render function. */
+        nx_ui_id_set old_nodes;
+        nx_ui_id_set old_comps;
+        nx_ui_id_set active;
+        memset(&old_nodes, 0, sizeof old_nodes);
+        memset(&old_comps, 0, sizeof old_comps);
+        memset(&active, 0, sizeof active);
+        nxui_walk_subtree(old_node, 0, entry, false, false, &active,
+                          &old_nodes, &old_comps);
+        nxui_id_set_free(&active);
+
+        /* Also include any component bindings mapped to old_nodes (e.g.
+         * wrapper `view { D() }` sharing a node handle), ordered parents
+         * before children for §8.1 unmount semantics. */
+        nx_ui_id_set extra_old;
+        memset(&extra_old, 0, sizeof extra_old);
+        for (size_t k = 0; k < nxui_comp_nodes.len; k++) {
+            if (nxui_id_set_contains(&old_nodes, nxui_comp_nodes.items[k].node) &&
+                !nxui_id_set_contains(&old_comps, nxui_comp_nodes.items[k].ctx)) {
+                nxui_id_set_add(&extra_old, nxui_comp_nodes.items[k].ctx);
+            }
+        }
+        if (extra_old.len > 1) {
+            qsort(extra_old.items, extra_old.len, sizeof(uint64_t),
+                  nxui_depth_asc_cmp);
+        }
+        for (size_t k = 0; k < extra_old.len; k++) {
+            nxui_id_set_add(&old_comps, extra_old.items[k]);
+        }
+        nxui_id_set_free(&extra_old);
+
+        /* §5.1: remove from pending dirty set when render attempt begins. */
+        (void)nx_ui_dirty_take(entry);
+
+        nx_ui_render_closure *closure = comp->closure;
+        nx_ui_render_fn render_fn = closure->render_fn;
+        void *env = closure->env;
+        closure->refs += 1;
+
+        size_t saved_stack = nxui_render_stack.len;
+        size_t saved_trace = nxui_commit_trace.len;
+        uint64_t new_node = render_fn(entry, env);
+        nxui_render_closure_release(closure);
+
+        if (new_node == 0 || !nxui_node_alive(new_node)) {
+            /* Failed/aborted render: unwind any leaked temporary frame and
+             * preserve the old subtree, state, hooks, and read set (§4). */
+            while (nxui_render_stack.len > saved_stack) {
+                nx_ui_component_id top =
+                    nxui_render_stack.items[nxui_render_stack.len - 1].ctx;
+                nx_ui_render_abort(top);
+            }
+            nxui_commit_trace.len = saved_trace;
+            nxui_id_set_free(&old_nodes);
+            nxui_id_set_free(&old_comps);
+            continue;
+        }
+
+        if (!nx_ui_tree_replace_node(old_node, new_node)) {
+            nxui_commit_trace.len = saved_trace;
+            nxui_id_set_free(&old_nodes);
+            nxui_id_set_free(&old_comps);
+            continue;
+        }
+
+        nx_ui_id_set new_nodes;
+        nx_ui_id_set new_comps;
+        memset(&new_nodes, 0, sizeof new_nodes);
+        memset(&new_comps, 0, sizeof new_comps);
+        memset(&active, 0, sizeof active);
+        nxui_walk_subtree(new_node, nxui_nodes.items[new_node - 1].parent,
+                          entry, true, true, &active, &new_nodes, &new_comps);
+        nxui_id_set_free(&active);
+
+        /* Include components committed during this render (covers wrapper
+         * `view { D() }` where C and D share the same root node handle). */
+        for (size_t t = saved_trace; t < nxui_commit_trace.len; t++) {
+            nx_ui_component_id c = nxui_commit_trace.items[t];
+            nxui_id_set_add(&new_comps, c);
+            uint64_t bound = nxui_comp_node_get(c);
+            if (bound == 0 || nxui_id_set_contains(&old_nodes, bound)) {
+                nxui_comp_node_set(c, new_node);
+            }
+        }
+        nxui_id_set_add(&new_comps, entry);
+        nxui_comp_node_set(entry, new_node);
+
+        for (size_t n = 0; n < new_nodes.len; n++) {
+            nxui_id_set_add(&all_new_nodes, new_nodes.items[n]);
+        }
+        for (size_t n = 0; n < old_nodes.len; n++) {
+            uint64_t old_n = old_nodes.items[n];
+            if (!nxui_id_set_contains(&new_nodes, old_n)) {
+                nxui_id_set_add(&detached_nodes, old_n);
+            }
+        }
+
+        /* Diff old vs new component identities: disappeared -> unmount,
+         * survived -> update, new -> mount. */
+        for (size_t k = 0; k < old_comps.len; k++) {
+            nx_ui_component_id c = old_comps.items[k];
+            if (nxui_id_set_contains(&new_comps, c)) {
+                nxui_id_set_add(&updated, c);
+            } else {
+                nxui_id_set_add(&unmounts, c);
+            }
+        }
+        for (size_t k = 0; k < new_comps.len; k++) {
+            nx_ui_component_id c = new_comps.items[k];
+            if (!nxui_id_set_contains(&old_comps, c)) {
+                nxui_id_set_add(&mounted, c);
+            }
+        }
+
+        nxui_id_set_add(&rendered_roots, entry);
+        succeeded++;
+
+        nxui_id_set_free(&old_nodes);
+        nxui_id_set_free(&old_comps);
+        nxui_id_set_free(&new_nodes);
+        nxui_id_set_free(&new_comps);
+    }
+
+    nxui_trace_active = false;
+
+    /* Remove any node that survived in another committed branch from
+     * detached_nodes before freeing. */
+    for (size_t i = 0; i < detached_nodes.len;) {
+        if (nxui_id_set_contains(&all_new_nodes, detached_nodes.items[i])) {
+            nxui_id_set_remove(&detached_nodes, detached_nodes.items[i]);
+        } else {
+            i++;
+        }
+    }
+
+    /* Phase 2: unmount disappeared component instances (parent before
+     * children per UI_LANGUAGE §8.1), then tear down their hooks, state
+     * slots (reverse declaration order), dependency edges, and closures,
+     * and free detached node records (releasing retained handler refs). */
+    for (size_t i = 0; i < unmounts.len; i++) {
+        nx_ui_hook_invoke(unmounts.items[i], NX_UI_HOOK_UNMOUNT);
+    }
+    for (size_t i = 0; i < unmounts.len; i++) {
+        nx_ui_component_id u = unmounts.items[i];
+        nx_ui_hook_clear(u, NX_UI_HOOK_MOUNT);
+        nx_ui_hook_clear(u, NX_UI_HOOK_UPDATE);
+        nx_ui_hook_clear(u, NX_UI_HOOK_UNMOUNT);
+        nxui_state_destroy_for_ctx(u);
+        nx_ui_dependency_remove_component(u);
+        nx_ui_component_unregister(u);
+        nxui_comp_node_remove(u);
+    }
+    for (size_t i = 0; i < detached_nodes.len; i++) {
+        nxui_node_free_single(detached_nodes.items[i]);
+    }
+
+    /* Phase 3: fire `on mount` / `on update` hooks in §8.1 post-order
+     * (children first, siblings in source order).  Writes made by these
+     * hooks enqueue in `nxui_dirty` for the next frame tick (§5.1). */
+    nx_ui_id_set visited_nodes;
+    nx_ui_id_set emitted_comps;
+    nx_ui_id_set hook_ctxs;
+    nx_ui_id_set hook_kinds;
+    memset(&visited_nodes, 0, sizeof visited_nodes);
+    memset(&emitted_comps, 0, sizeof emitted_comps);
+    memset(&hook_ctxs, 0, sizeof hook_ctxs);
+    memset(&hook_kinds, 0, sizeof hook_kinds);
+
+    if (nxui_node_alive(nxui_tree_root_node)) {
+        nxui_collect_post_hooks(nxui_tree_root_node, &mounted, &updated,
+                                &visited_nodes, &emitted_comps, &hook_ctxs,
+                                &hook_kinds);
+    }
+    nxui_append_hook_fallback(&mounted, NX_UI_HOOK_MOUNT, &emitted_comps,
+                              &hook_ctxs, &hook_kinds);
+    nxui_append_hook_fallback(&updated, NX_UI_HOOK_UPDATE, &emitted_comps,
+                              &hook_ctxs, &hook_kinds);
+
+    for (size_t i = 0; i < hook_ctxs.len; i++) {
+        nx_ui_hook_invoke(hook_ctxs.items[i], (int)hook_kinds.items[i]);
+    }
+
+    nxui_id_set_free(&visited_nodes);
+    nxui_id_set_free(&emitted_comps);
+    nxui_id_set_free(&hook_ctxs);
+    nxui_id_set_free(&hook_kinds);
+    nxui_id_set_free(&rendered_roots);
+    nxui_id_set_free(&mounted);
+    nxui_id_set_free(&updated);
+    nxui_id_set_free(&unmounts);
+    nxui_id_set_free(&detached_nodes);
+    nxui_id_set_free(&all_new_nodes);
+    nx_free(sched);
+
+    nxui_executing = false;
+    return succeeded;
 }
 
 /* Graph-only cleanup.  The existing runtime intentionally retains context and
@@ -1197,7 +2097,7 @@ void nx_ui_hook_clear(uint64_t ctx, int kind) {
 /* -- inspection ----------------------------------------------------------- */
 
 static const nx_ui_node_rec *nxui_node(uint64_t node) {
-    if (node == 0 || node > nxui_nodes.len) {
+    if (!nxui_node_alive(node)) {
         nx_panic_cstr("invalid ui node handle", "<nxr-ui>", 0);
     }
     return &nxui_nodes.items[node - 1];
@@ -1213,7 +2113,7 @@ size_t nx_ui_node_count(uint64_t node) {
 }
 
 const char *nx_ui_node_kind(uint64_t node) {
-    if (node == 0 || node > nxui_nodes.len) {
+    if (!nxui_node_alive(node)) {
         return NULL;
     }
     return nxui_nodes.items[node - 1].kind;

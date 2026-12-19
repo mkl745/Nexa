@@ -428,9 +428,75 @@ written slots, so reader targeting considers all slots owned by a dirty
 owner; a reader of an owner's unwritten slot may be scheduled
 unnecessarily. This errs toward extra work, never toward a missed update.
 
-**Not yet implemented:** executing the schedule — calling each scheduled
-ctx's render function and replacing its node subtree — is 9B.3c-2. This
-session only computes the ordered list.
+#### Re-render schedule execution (STATE_MODEL §§4, 5, 8, 11 / 9B.3c-2)
+
+`nx_ui_schedule_execute` executes one logical frame tick of the schedule
+computed by `nx_ui_schedule_compute`:
+
+```c
+typedef uint64_t (*nx_ui_render_fn)(nx_ui_component_id ctx, void *env);
+
+void nx_ui_component_register(nx_ui_component_id ctx,
+                              nx_ui_render_fn render_fn,
+                              nx_ui_erased_drop drop_fn,
+                              const void *env, size_t env_size);
+void nx_ui_component_unregister(nx_ui_component_id ctx);
+
+void nx_ui_tree_set_root(nx_ui_component_id root_ctx, uint64_t root_node);
+uint64_t nx_ui_tree_root(void);
+uint64_t nx_ui_node_for_component(nx_ui_component_id ctx);
+bool nx_ui_node_is_alive(uint64_t node);
+bool nx_ui_tree_replace_node(uint64_t old_node, uint64_t new_node);
+
+size_t nx_ui_schedule_execute(void);
+```
+
+- **Execution order (§5.2, §11 rule 6).** Renders entries in schedule order,
+  skipping descendants covered by an ancestor already re-rendered in the same
+  frame (clearing their dirty bits). Unregistered/unmounted entries are
+  skipped without consuming dirty bits. Calling during an active render or
+  reentrantly panics.
+- **Dirty clearing (§5.1).** `nx_ui_dirty_take(entry)` runs at render-attempt
+  begin, so writes from later `on mount`/`on update` hooks enqueue for the next
+  frame tick rather than looping within the current frame.
+- **Subtree replacement & failed render (§4).** The replacement subtree is
+  built before swapping into the parent's `children` list (or committed tree
+  root). A render callback returning `0` (Rust `None`) signals a failed or
+  aborted render: leaked render frames are unwound with `nx_ui_render_abort`,
+  the old subtree, state slots, hooks, and committed dependency graph remain
+  intact, and no post-commit hook fires for that entry.
+- **Unmount & ownership cleanup (9B.1/9B.2/§8.1).** Disappeared component
+  instances run `on unmount` parent-before-children, then clear erased hooks
+  (`MOUNT`/`UPDATE`/`UNMOUNT`), drop state slots in reverse declaration order
+  (`ordinal` descending, removing dependency edges before running `drop_fn`),
+  remove component dependency edges, and unregister render closures. Detached
+  node records are freed flatly and release retained erased handler references
+  (`nx_ui_element` retains `gen != 0` handles; legacy `gen == 0` handles are
+  untouched for `test_nxr_ui.c`). Reading/writing a destroyed state slot or
+  calling a detached-only erased handler panics as stale.
+- **Post-commit hooks (§5.3, §8.1).** After all renders, commits, and unmounts
+  complete, `on mount` (newly appearing instances) and `on update` (surviving
+  re-rendered instances) fire in committed-tree post-order (children first,
+  siblings in source order; inner child before wrapper sharing a root node).
+- **Context interning & element prop ownership fixes (9B.3c-2 integration).**
+  - `nx_ui_context_child` / `nx_ui_context_keyed` now intern `(parent, slot,
+    key)` so repeated renders of nested generated components resolve to the
+    same stable instance identity (matching `UI_LANGUAGE.md` §4.6 and the Rust
+    mirror's path-equality `Context`), preserving child state slots and avoiding
+    spurious unmount/remount on every parent re-render.
+  - In `compiler/nexa-codegen-c/src/emit.rs` (`RuntimeOp::UiElement`), because
+    `lower_ui_operand` moves by-value operands into an untracked temporary,
+    moved `NX_UIV_HANDLER` handles are dropped via `nx_ui_handler_drop` (leaving
+    the node's retained ref at `1 -> 0` on detach) and moved `NX_UIV_NODES`
+    buffers are freed via `nx_free` immediately after `nx_ui_element` copies
+    their child handles. Borrowed (`MirTy::Ref`) props are untouched.
+- **Rust mirror (`runtime/nexa-ui/src/lib.rs`).** Exposes `component_register`,
+  `component_unregister`, `tree_set_root`, `tree_root`, and `schedule_execute`
+  on `UiRuntime` without altering `Node`'s public fields; `StateCell<T>` adds
+  a `destroyed` guard and drops values in descending `ordinal` order on
+  unmount.
+- **Not yet implemented:** `ui::run`'s outer platform frame loop and real
+  input-event dispatch/routing to stored handlers remain 9B.4.
 
 ### Escaping UI handlers (ADR-0020 / STATE_MODEL §14.1)
 

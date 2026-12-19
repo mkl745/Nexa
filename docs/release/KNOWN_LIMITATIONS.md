@@ -1,5 +1,47 @@
 # Known Limitations
 
+## Re-render schedule execution (Phase 09 9B.3c-2)
+
+`nx_ui_schedule_execute` (C ABI) and `UiRuntime::schedule_execute` (Rust
+mirror) now execute one frame tick of the 9B.3c-1 schedule, including subtree
+replacement, failed-render rollback (§4), unmount/teardown of disappeared
+subtrees (reverse-ordinal state slot drops, erased hook clearing, dependency
+cleanup, detached node freeing, and erased handler ref release), and post-order
+`on mount` / `on update` firing (§8.1).
+
+Remaining boundaries:
+
+- **No `ui::run` loop or real event dispatch yet.** Both remain 9B.4. Generated
+  components do not automatically register themselves with
+  `nx_ui_component_register`; host/test drivers currently register component
+  render closures explicitly and invoke `nx_ui_handler_call` /
+  `nx_ui_schedule_execute`.
+- **Legacy `gen == 0` handler handles are not retained by `nx_ui_element`.**
+  Only erased generation-checked handles (`gen != 0`, ADR-0020) are retained on
+  element attach and released on node free, preserving compatibility with the
+  legacy `nx_ui_handler_new(thunk)` ABI.
+- **Borrowed `children` slice (`NX_UIV_NODES`).** `nx_ui_element` copies child
+  handles out of the caller's `Vec<Node>` without freeing the caller's vector
+  buffer; `NX_UIV_STATE` remains non-owning.
+- **Process-lifetime UI arenas.** Detached nodes, hooks, handlers, and
+  unmounted state payloads are freed/dropped cleanly under ASan + LSan
+  (`detect_leaks=1`), while the top-level global arena arrays themselves stay
+  allocated for the lifetime of the process (still reachable at exit).
+- **Root-level / unmounted teardown not triggered automatically.** Cleanup runs
+  when a subtree disappears during `nx_ui_schedule_execute`; shutting down the
+  entire root tree at process exit remains 9B.4 (`ui::run`).
+- **Pre-existing `borrow State<T>` parameter mismatch in C codegen.** While
+  building the 9B.3c-2 generated-C fixture, `shared: State<I32>` (default
+  borrow mode) lowered to `const uint64_t *` and was passed directly to
+  `nx_ui_state_read` without dereferencing, failing `-Werror=int-conversion`.
+  Using `take shared: State<I32>` works cleanly (as `State<T>` is a copyable
+  handle); fixing borrow-mode `State<T>` dereferencing in `emit.rs` is left
+  as a small follow-up outside 9B.3c-2.
+- **Fresh `nx_ui_context_root()` per call.** Only `(parent, slot, key)` in
+  `nx_ui_context_child`/`nx_ui_context_keyed` is interned; each call to
+  `nx_ui_context_root()` still allocates a fresh root handle for C test
+  isolation.
+
 ## State `get_clone` (Phase 09 9B.1f-impl-b)
 
 The generated-C backend now wires `State<T>::get_clone` through
