@@ -79,3 +79,22 @@ No blocking ambiguity found in `STATE_MODEL.md` §5/§8 or `UI_LANGUAGE.md` §8.
   `detect_leaks=1`) and `cargo test --offline -p nexa-codegen-c --test
   native_tests v01_toggle` (1 passed / 0 failed; V-01 printed handle
   unchanged).
+
+## 6. Step 2 — Safe-Rust Mirror (`runtime/nexa-ui/src/lib.rs`)
+
+- **Files changed:**
+  - `runtime/nexa-ui/src/lib.rs` — mirrored 9B.3c-2 without altering `Node`'s
+    public fields: added `destroyed` + `Option<T>` teardown on `StateCell<T>`
+    (reverse-ordinal slot destruction via `destroy_states_for_ctx`),
+    `component_register`, `component_unregister`, `tree_set_root`, `tree_root`,
+    and `schedule_execute` (with `RefCell`-backed commit tracing so
+    `render_commit(&self, ...)` remains backwards-compatible, plus drop-guard
+    reentrancy protection and render-frame unwinding on failed renders).
+  - Unit tests (7 new): empty & single dirty owner, parent reconciliation (C)
+    + both-dirty (G) + dirty child / clean parent (F), reader-not-covered (D)
+    with tree source-order hooks, unmount/reverse-ordinal slot drop/stale-slot
+    panic/fresh re-mount, failed render preserving old subtree & read set, hook
+    write enqueueing next frame + wrapper `view { D() }` hook order, and
+    execute-during-active-render panic.
+- **Verification:** `cargo test --offline -p nexa-ui --lib` (45 passed /
+  0 failed, +7 from Step 1).
