@@ -1088,6 +1088,11 @@ fn rewrite_term_targets(kind: &mut TerminatorKind, map: &impl Fn(BlockId) -> Blo
 fn dce_fn(types: &MirTypeArena, f: &mut MirFn) -> usize {
     let mut used = BTreeSet::new();
     used.insert(LocalId(0)); // return place is observable
+    if f.async_frame.is_some() {
+        // The generated C frame reads drop flags and locals in its cancel-drop
+        // path (9B.5b), outside MIR uses. Keep every async assignment alive.
+        used.extend(f.locals.iter().map(|l| l.id));
+    }
     for bb in &f.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {

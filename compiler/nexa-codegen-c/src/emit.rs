@@ -158,8 +158,12 @@ impl<'a> CEmitter<'a> {
             );
             return;
         }
+        // 9B.5b: async fns and `await` lower to generated frames when the
+        // profile provides `ui` (every non-core profile). The `core` profile
+        // keeps the E0801 rejection.
+        let async_supported = self.options.runtime_profile.provides_ui();
         for f in &self.program.functions {
-            if f.is_async {
+            if f.is_async && !async_supported {
                 self.err(
                     E_UNSUPPORTED_PROFILE,
                     f.span,
@@ -174,7 +178,7 @@ impl<'a> CEmitter<'a> {
                     continue;
                 };
                 match &term.kind {
-                    TerminatorKind::Suspend { .. } => {
+                    TerminatorKind::Suspend { .. } if !async_supported => {
                         self.err(
                             E_UNSUPPORTED_PROFILE,
                             term.span,
@@ -1624,7 +1628,13 @@ impl<'a> CEmitter<'a> {
                 if !self.enter_def(&key) {
                     return;
                 }
-                let _ = writeln!(self.out, "struct {key} {{ uint32_t state; }};");
+                // Type-erased handle to a heap frame (9B.5b): `poll`/`drop`
+                // are the async fn's generated functions, `out` points at the
+                // frame's output slot, and `size` is the frame size in bytes.
+                let _ = writeln!(
+                    self.out,
+                    "struct {key} {{ nx_ui_task_poll_fn poll; nx_ui_erased_drop drop; void *frame; void *out; size_t size; }};"
+                );
                 self.leave_def(&key);
             }
             _ => {}
@@ -1747,6 +1757,13 @@ impl<'a> CEmitter<'a> {
         match self.types().get(tid).clone() {
             MirTy::String => {
                 self.out.push_str("    nx_string_drop(p);\n");
+            }
+            MirTy::Future(_) => {
+                self.out.push_str("    if (p->frame != NULL) {\n");
+                self.out.push_str("        p->drop(p->frame);\n");
+                self.out.push_str("        nx_free(p->frame);\n");
+                self.out.push_str("        p->frame = NULL;\n");
+                self.out.push_str("    }\n");
             }
             MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => {
                 self.out.push_str("    nx_ui_handler_drop(*p);\n");
@@ -1878,7 +1895,11 @@ impl<'a> CEmitter<'a> {
             Linkage::Exported => "NX_EXPORT ",
             Linkage::Internal => "static ",
         };
-        let ret = self.c_ty(f.locals[0].ty);
+        let ret_ty = match &f.async_frame {
+            Some(af) => af.future_ty,
+            None => f.locals[0].ty,
+        };
+        let ret = self.c_ty(ret_ty);
         let _ = write!(self.out, "{vis}{ret} {}(", f.mangled_name);
         if f.arg_count == 0 {
             self.out.push_str("void");
@@ -2220,6 +2241,10 @@ impl<'a> CEmitter<'a> {
     fn emit_fn_def(&mut self, f: &MirFn) {
         self.reset_line_directive();
         self.emit_line_directive(f.span);
+        if f.async_frame.is_some() {
+            self.emit_async_fn(f);
+            return;
+        }
         self.emit_fn_sig(f, true);
         self.out.push_str(" {\n");
         let r_ty = self.c_ty(f.locals[0].ty);
@@ -2272,6 +2297,16 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    goto bb{};", target.0);
             }
             TerminatorKind::Return => {
+                if let Some(af) = &f.async_frame {
+                    // Normal completion: the output stays in the frame for the
+                    // awaiting caller or the spawn drop (`RETURNED` state).
+                    let _ = writeln!(
+                        self.out,
+                        "    fr->state = {}u; return NX_UI_TASK_READY;",
+                        af.state_count - 1
+                    );
+                    return;
+                }
                 if let Some(ctx) = self.component_context(f) {
                     // Component render has no recoverable error return: every
                     // ordinary MIR return is a successful render/commit.
@@ -2366,10 +2401,264 @@ impl<'a> CEmitter<'a> {
             } => {
                 self.emit_call(f, func, args, destination, *target, term.span);
             }
-            TerminatorKind::Suspend { .. } => {
-                self.out.push_str("    NX_UNREACHABLE();\n");
+            TerminatorKind::Suspend {
+                value,
+                state,
+                destination,
+                resume,
+            } => {
+                // Store the awaited future in its frame slot, record the resume
+                // state, then poll it. Re-entry (`goto sus_N`) skips the store.
+                let fut_ty = operand_ty(self.types(), f, value).unwrap_or(MirTyId(0));
+                let out_ty = match self.types().get(fut_ty).clone() {
+                    MirTy::Future(t) => t,
+                    _ => {
+                        self.err(
+                            E_CODEGEN,
+                            term.span,
+                            "`await` operand is not a Future".to_string(),
+                        );
+                        return;
+                    }
+                };
+                let out_c = self.c_ty(out_ty);
+                let Some(af) = f.async_frame.as_ref() else {
+                    self.err(E_CODEGEN, term.span, "`await` outside an async fn".to_string());
+                    return;
+                };
+                let taken = af.state_count;
+                let v = self.emit_operand(f, value);
+                let dst = self.emit_place(f, destination);
+                let _ = writeln!(self.out, "    fr->await_{state} = {v};");
+                let _ = writeln!(self.out, "    fr->state = {}u;", state + 1);
+                let _ = writeln!(self.out, "  sus_{state}:;");
+                let _ = writeln!(
+                    self.out,
+                    "    if (fr->await_{state}.poll(fr->await_{state}.frame, false) == NX_UI_TASK_PENDING) return NX_UI_TASK_PENDING;"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = *({out_c} *)fr->await_{state}.out;"
+                );
+                // The output is moved out; mark the callee frame TAKEN so its
+                // drop glue frees the frame without dropping the output again.
+                let _ = writeln!(
+                    self.out,
+                    "    *(uint32_t *)fr->await_{state}.frame = {taken}u;"
+                );
+                let _ = writeln!(self.out, "    nx_drop_{}(&fr->await_{state});", fut_ty.0);
+                let _ = writeln!(self.out, "    goto bb{};", resume.0);
             }
         }
+    }
+
+    /// C name of local `id` in the body of `f`: a plain C local for ordinary
+    /// functions, a field of the heap frame `fr` for async functions.
+    fn lref(&self, f: &MirFn, id: u32) -> String {
+        if f.async_frame.is_some() {
+            format!("fr->_l{id}")
+        } else {
+            format!("_l{id}")
+        }
+    }
+
+    /// Lowers one `async fn` (9B.5b). Emits, in order: the heap frame struct
+    /// (state word, every MIR local, one await slot per `Suspend`), the poll and
+    /// drop functions, and the constructor that the callers use (it keeps the
+    /// MIR function's name and returns the `Future<T>` handle).
+    ///
+    /// Protocol (`nxr_ui.h`, NX_UI_TASK_*): `poll(env, cancelled)` returns
+    /// `READY` once the frame is returned or cancelled. A cancelled poll does
+    /// no further work, so cancellation is observed at the entry check. `drop`
+    /// runs exactly once when the handle or task completes. It frees the state
+    /// that is still live: the output of a returned, not-yet-taken frame; or
+    /// the drop-flagged locals and the await slot of a frame that never
+    /// finished. Freeing the frame block itself is left to the caller.
+    fn emit_async_fn(&mut self, f: &MirFn) {
+        let af = f.async_frame.clone().expect("async frame");
+        let frame = format!("nx_afr_{}", f.id.0);
+        let poll = format!("{}__poll", f.mangled_name);
+        let drop_name = format!("{}__drop", f.mangled_name);
+        let fut_ty = af.future_ty;
+        let fut_c = self.c_ty(fut_ty);
+        let out_ty = af.output_ty;
+        let returned = af.state_count - 1;
+        let taken = af.state_count;
+
+        // Parameters. HIR lowers a `Copy` parameter to a shared borrow of the
+        // caller's storage. A task outlives that storage, so such a parameter
+        // is copied into the frame (`_vN`), and its pointer is re-pointed at
+        // the frame on every poll. Any other borrow parameter is rejected.
+        let mut value_params: Vec<(u32, MirTyId)> = Vec::new();
+        let mut params_ok = true;
+        for i in 1..=f.arg_count {
+            let pty = f.locals[i].ty;
+            match self.types().get(pty).clone() {
+                MirTy::Ref(inner) if self.types().is_copy(inner) => {
+                    value_params.push((i as u32, inner));
+                }
+                MirTy::Ref(_) | MirTy::MutRef(_) => {
+                    params_ok = false;
+                    self.err(
+                        E_CODEGEN,
+                        f.span,
+                        format!(
+                            "async fn `{}` parameter `{}` is a borrow of a non-Copy type; async parameters must be owned or Copy (9B.5b)",
+                            f.source_name,
+                            f.locals[i].name.clone().unwrap_or_default()
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if !params_ok {
+            return;
+        }
+
+        // Every suspension point in block order: (state, future type, resume).
+        let mut suspends: Vec<(u32, MirTyId, BlockId)> = Vec::new();
+        for bb in &f.blocks {
+            if let Some(nexa_mir::Terminator {
+                kind:
+                    TerminatorKind::Suspend {
+                        value,
+                        state,
+                        resume,
+                        ..
+                    },
+                ..
+            }) = &bb.terminator
+            {
+                let ty = operand_ty(self.types(), f, value).unwrap_or(MirTyId(0));
+                suspends.push((*state, ty, *resume));
+            }
+        }
+
+        // Frame struct.
+        let _ = writeln!(self.out, "struct {frame} {{");
+        self.out.push_str("    uint32_t state;\n");
+        for l in &f.locals {
+            let lt = self.c_ty(l.ty);
+            let _ = writeln!(self.out, "    {lt} _l{};", l.id.0);
+        }
+        for &(i, inner) in &value_params {
+            let vt = self.c_ty(inner);
+            let _ = writeln!(self.out, "    {vt} _v{i};");
+        }
+        for &(state, ty, _) in &suspends {
+            let tc = self.c_ty(ty);
+            let _ = writeln!(self.out, "    {tc} await_{state};");
+        }
+        self.out.push_str("};\n");
+
+        let _ = writeln!(
+            self.out,
+            "static int {poll}(void *env, bool cancelled);"
+        );
+        let _ = writeln!(self.out, "static void {drop_name}(void *env);");
+
+        // Poll: entry dispatch on the saved state.
+        let _ = writeln!(self.out, "static int {poll}(void *env, bool cancelled) {{");
+        let _ = writeln!(self.out, "    struct {frame} *fr = (struct {frame} *)env;");
+        self.out
+            .push_str("    if (cancelled) return NX_UI_TASK_READY;\n");
+        for &(i, _) in &value_params {
+            let _ = writeln!(self.out, "    fr->_l{i} = &fr->_v{i};");
+        }
+        self.out
+            .push_str("    switch (fr->state) {\n        case 0: goto bb0;\n");
+        for &(state, _, _) in &suspends {
+            let _ = writeln!(self.out, "        case {}u: goto sus_{state};", state + 1);
+        }
+        self.out
+            .push_str("        default: return NX_UI_TASK_READY;\n    }\n");
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            let _ = writeln!(self.out, "bb{bi}:;");
+            for stmt in &bb.statements {
+                self.emit_stmt(f, stmt);
+            }
+            if let Some(term) = &bb.terminator {
+                self.emit_term(f, term);
+            }
+        }
+        self.out.push_str("}\n");
+
+        // Drop: output of a returned frame, or the live state of an unfinished one.
+        let _ = writeln!(self.out, "static void {drop_name}(void *env) {{");
+        let _ = writeln!(self.out, "    struct {frame} *fr = (struct {frame} *)env;");
+        let _ = writeln!(self.out, "    if (fr->state == {returned}u) {{");
+        if self.types().needs_drop(out_ty) {
+            let _ = writeln!(self.out, "        nx_drop_{}(&fr->_l0);", out_ty.0);
+        }
+        self.out.push_str("        return;\n    }\n");
+        let _ = writeln!(self.out, "    if (fr->state == {taken}u) return;");
+        self.out.push_str("    switch (fr->state) {\n");
+        for &(state, ty, _) in &suspends {
+            let _ = writeln!(
+                self.out,
+                "        case {}u: nx_drop_{}(&fr->await_{state}); break;",
+                state + 1,
+                ty.0
+            );
+        }
+        self.out.push_str("        default: break;\n    }\n");
+        let flags: Vec<(LocalId, LocalId)> = af.drop_flags.clone();
+        for &(local, flag) in flags.iter().rev() {
+            let lty = f.locals[local.0 as usize].ty;
+            if self.types().needs_drop(lty) {
+                let _ = writeln!(
+                    self.out,
+                    "    if (fr->_l{}) nx_drop_{}(&fr->_l{});",
+                    flag.0, lty.0, local.0
+                );
+            }
+        }
+        self.out.push_str("}\n");
+
+        // Constructor: the user-visible call. Arguments move into the frame,
+        // and each owned (`take`) argument is marked initialized.
+        let vis = match f.linkage {
+            Linkage::Exported => "NX_EXPORT ",
+            Linkage::Internal => "static ",
+        };
+        let _ = write!(self.out, "{vis}{fut_c} {}(", f.mangled_name);
+        if f.arg_count == 0 {
+            self.out.push_str("void");
+        } else {
+            for i in 0..f.arg_count {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                let pt = self.c_ty(f.locals[1 + i].ty);
+                let _ = write!(self.out, "{pt} _l{}", 1 + i);
+            }
+        }
+        self.out.push_str(") {\n");
+        let _ = writeln!(
+            self.out,
+            "    struct {frame} *fr = (struct {frame} *)nx_alloc(sizeof(struct {frame}));"
+        );
+        let _ = writeln!(self.out, "    *fr = (struct {frame}){{0}};");
+        for i in 0..f.arg_count {
+            let idx = (1 + i) as u32;
+            if let Some(&(_, _)) = value_params.iter().find(|(v, _)| *v == idx) {
+                let _ = writeln!(self.out, "    fr->_v{idx} = *_l{idx};");
+                let _ = writeln!(self.out, "    fr->_l{idx} = &fr->_v{idx};");
+            } else {
+                let _ = writeln!(self.out, "    fr->_l{idx} = _l{idx};");
+            }
+        }
+        for &(local, flag) in &flags {
+            if (local.0 as usize) >= 1 && (local.0 as usize) <= f.arg_count {
+                let _ = writeln!(self.out, "    fr->_l{} = 1;", flag.0);
+            }
+        }
+        let _ = writeln!(
+            self.out,
+            "    {fut_c} r = {{ {poll}, {drop_name}, fr, (void *)&fr->_l0, sizeof(struct {frame}) }};"
+        );
+        self.out.push_str("    return r;\n}\n");
     }
 
     fn format_switch_val(&self, ty: MirTyId, val: u128) -> String {
@@ -2483,6 +2772,24 @@ impl<'a> CEmitter<'a> {
             let tid = self.next_tmp();
             let _ = writeln!(self.out, "    {act} _a{tid} = {av};");
             arg_vars.push((format!("_a{tid}"), aty));
+        }
+        // A `State<T>` handle parameter is lowered as a borrow (HIR passes Copy
+        // parameters by reference). The runtime state ABI takes the handle by
+        // value, so the receiver is read through the borrow (9B.5b; this also
+        // fixes sync helpers that take a `State<T>` parameter).
+        if let Callee::Runtime(
+            RuntimeOp::UiStateGet
+            | RuntimeOp::UiStateGetClone { .. }
+            | RuntimeOp::UiStateSet
+            | RuntimeOp::UiStateReplace
+            | RuntimeOp::UiStateWith { .. }
+            | RuntimeOp::UiStateUpdate { .. },
+        ) = func
+            && let Some((recv, recv_ty)) = arg_vars.first_mut()
+            && let MirTy::Ref(inner) | MirTy::MutRef(inner) = self.types().get(*recv_ty).clone()
+        {
+            *recv = format!("(*{recv})");
+            *recv_ty = inner;
         }
         let arg_list: Vec<String> = arg_vars.iter().map(|(n, _)| n.clone()).collect();
         match func {
@@ -3254,6 +3561,21 @@ impl<'a> CEmitter<'a> {
                 }
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
             }
+            RuntimeOp::UiSpawn => {
+                // The runtime copies the frame (`size` bytes) at spawn, so the
+                // heap block is freed here. Frame ownership moves to the task.
+                let c = &args[0].0;
+                let fut = &args[1].0;
+                let fut_c = self.c_ty(args[1].1);
+                let tid = self.next_tmp();
+                let _ = writeln!(self.out, "    {fut_c} _fs{tid} = {fut};");
+                let _ = writeln!(
+                    self.out,
+                    "    nx_ui_spawn({c}, _fs{tid}.poll, _fs{tid}.drop, _fs{tid}.frame, _fs{tid}.size);"
+                );
+                let _ = writeln!(self.out, "    nx_free(_fs{tid}.frame);");
+                let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
             RuntimeOp::UiHook { kind } => {
                 let c = &args[0].0;
                 let closure = &args[1].0;
@@ -3646,7 +3968,7 @@ impl<'a> CEmitter<'a> {
     }
 
     fn emit_place(&mut self, f: &MirFn, place: &Place) -> String {
-        let mut expr = format!("_l{}", place.local.0);
+        let mut expr = self.lref(f, place.local.0);
         let mut cur_ty = f.locals[place.local.0 as usize].ty;
         for proj in &place.projections {
             match proj {
@@ -3685,11 +4007,11 @@ impl<'a> CEmitter<'a> {
                 }
                 Projection::Index(idx_local) => match self.types().get(cur_ty).clone() {
                     MirTy::Array(elem, _) => {
-                        expr = format!("({expr}).data[_l{}]", idx_local.0);
+                        expr = format!("({expr}).data[{}]", self.lref(f, idx_local.0));
                         cur_ty = elem;
                     }
                     MirTy::Slice(elem) | MirTy::MutSlice(elem) | MirTy::Vec(elem) => {
-                        expr = format!("({expr}).ptr[_l{}]", idx_local.0);
+                        expr = format!("({expr}).ptr[{}]", self.lref(f, idx_local.0));
                         cur_ty = elem;
                     }
                     _ => {}

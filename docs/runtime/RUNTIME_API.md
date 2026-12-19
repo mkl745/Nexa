@@ -648,10 +648,11 @@ parent-first before `nx_ui_hook_clear` ×3.
 
 ### Instance task scopes and `ui::spawn` (STATE_MODEL §§8, 13.1 / 9B.5)
 
-Spawned work is a C-ABI future owned by a component instance. This is the
-C-level contract only: generated code does not yet emit `ui::__spawn` (no
-codegen path), and async lowering is not implemented (UI_LANGUAGE §7.4.4,
-E0801 still applies). The Rust `nexa-ui` mirror has no spawn API yet.
+Spawned work is a C-ABI future owned by a component instance. The C contract
+below is the target of generated code: since 9B.5b, `ui::spawn(f)` in a
+component body is lowered to `ui::__spawn(__ctx, f)` and emitted as
+`nx_ui_spawn` (see "Async fn lowering" below and ADR-0022). The Rust `nexa-ui`
+mirror has no spawn API yet.
 
 ```c
 #define NX_UI_TASK_PENDING 0
@@ -711,6 +712,48 @@ zero-size env path, and the bounded-drain diagnostic.
 **9B.4 host runner update.** Step 6 of the host-runner sequence now cancels
 every instance scope, then drains tasks before the state-slot drops described
 above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
+
+### Async fn lowering and `ui::__spawn` emission (STATE_MODEL §§8, 13.1 / 9B.5b)
+
+9B.5b lowers the async subset that the Nexa-source async state sample needs.
+ADR-0022 records the decision and the narrow HIR exception. The C shape of each
+`async fn F` is:
+
+- **Environment (frame).** `struct nx_afr_K { uint32_t state; …; }` holds
+  `state`, every MIR local (`_lN`), each copied value parameter (`_vN`), and one
+  `nx_fut_X await_J` per await point. `state` is `0` before the first poll, `J+1`
+  when suspended at await `J`, `returned` after the output is written, and
+  `taken` once a caller has consumed a returned frame.
+- **Constructor.** `nx_fut_N F(args)` allocates the frame (`nx_alloc`), zeroes
+  it, and moves the arguments in. A Copy parameter is copied into `_vN`, and
+  `_lN` points at `&fr->_vN`. An owned (`take`) parameter is moved into `_lN`
+  and its drop flag is set. It returns `{ poll, drop, frame, out, size }`.
+- **Poll.** `static int F__poll(void *env, bool cancelled)`. A cancelled poll
+  returns `NX_UI_TASK_READY` at once and changes no state. Otherwise it
+  re-points every copied-parameter `_lN` to `&fr->_vN` (the frame may have been
+  copied by spawn), switches on `state`, and runs the body. At an `.await` the
+  child future is stored in `fr->await_J` and `state` is set to `J+1`. The child
+  is polled; PENDING returns PENDING. READY reads the child output, marks the
+  child frame `taken`, and drops the child. Returning sets `state` to `returned`
+  and returns READY.
+- **Drop.** `static void F__drop(void *env)`. If `returned`, it drops the output
+  and returns. If `taken`, it returns. If suspended, it drops `await_J`. Then, in
+  reverse order, it drops each owned local whose per-local drop flag
+  (`if (fr->_lFLAG) nx_drop_T(&fr->_lN)`) is set. The drop glue
+  `nx_drop_N(nx_fut_N *p)` calls `p->drop(p->frame)` and frees `p->frame` once.
+- **Spawn.** `ui::__spawn(__ctx, f)` emits
+  `nx_ui_spawn(ctx, f.poll, f.drop, f.frame, f.size); nx_free(f.frame);`. The
+  runtime copies the `size` bytes into its task record (§ above), so the original
+  heap frame is freed without a drop. Ownership of owned locals moves to the
+  task.
+- **Cancel path.** A cancelled task is polled once with `cancelled = true`. That
+  poll returns READY, and the runtime then runs the drop glue once. Locals that
+  were not yet initialized are not dropped, because their flags are clear.
+
+Restrictions (E0920, unlowerable): a non-Copy or mutable `borrow` parameter of
+an async fn is rejected, because caller-owned storage cannot outlive the frame.
+Async handlers (`Handler::new_async`) and async blocks remain E0801
+(`nxr-async`). Verified under ASan+LSan by `compiler/nexa-codegen-c/tests/async_e2e.rs`.
 
 ### Reactive sync verification and Handler clone (9B.6a)
 

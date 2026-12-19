@@ -1050,6 +1050,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
         }
         let async_frame = if self.is_async {
+            let output_ty = self.locals[0].ty;
+            let future_ty = self.mono.program.types.intern(MirTy::Future(output_ty));
+            let mut drop_flags: Vec<(LocalId, LocalId)> =
+                self.drop_flags.iter().map(|(l, f)| (*l, *f)).collect();
+            drop_flags.sort_by_key(|(l, _)| l.0);
             Some(AsyncFrameInfo {
                 state_count: self.suspend_counter + 2,
                 captured_locals: self
@@ -1058,7 +1063,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     .filter(|l| l.id.0 > 0 && !l.ownership.is_temp)
                     .map(|l| l.id)
                     .collect(),
-                output_ty: self.locals[0].ty,
+                output_ty,
+                future_ty,
+                drop_flags,
             })
         } else {
             None
@@ -3992,6 +3999,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let ops = self.lower_ui_args(args);
                 (
                     self.emit_rt_call(RuntimeOp::UiHook { kind }, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // `ui::__spawn(__ctx, future)` (9B.5b): `ui::spawn(f)` inside a
+            // component body, rewritten by HIR lowering (UI_LANGUAGE §7.4).
+            "ui::__spawn" => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::UiSpawn, ops, ret_ty, span),
                     ret_ty,
                 )
             }

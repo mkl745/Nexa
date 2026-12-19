@@ -163,12 +163,11 @@ bounded root-exit drain, and retired state slots (see
 [Runtime API](../runtime/RUNTIME_API.md), "Instance task scopes"). The
 following limits apply:
 
-- **Generated code cannot spawn yet.** No codegen path emits `ui::__spawn`.
-  The C ABI is exercised by hand-written C tests with manual futures. A
-  component written in Nexa source cannot start a spawned task.
-- **No async lowering.** Async handlers (`Handler::new_async`) and async blocks
-  are not emitted. Core E0801 still applies (UI_LANGUAGE §7.4.4). Async
-  handler lifetime is covered only through the C-ABI spawn tests.
+- **Generated code spawn: resolved in 9B.5b.** `ui::spawn` in a component body
+  now emits `nx_ui_spawn` (see the 9B.5b section below). The C-ABI tests in
+  `runtime/nexa-ui/tests/` remain as the lower-level contract.
+- **Async lowering covers only the 9B.5b subset (see below).** Async handlers
+  (`Handler::new_async`) and async blocks are still rejected with E0801.
 - **No first-class async-state syntax (OQ-UI-20 stays OPEN).** Async values
   use an ordinary app enum in `State<T>`. Nothing in the language enforces
   `Loading` / `Ready` / `Error` shape.
@@ -189,6 +188,45 @@ following limits apply:
   (`arena-rust-toolchain` 1.97.0) omits `rustdoc` by design. The 28 doctest
   targets therefore cannot execute here, and `cargo test --workspace` exits
   nonzero. The non-doctest suite is unaffected.
+
+## Async fn lowering and `ui::spawn` emission (Phase 09 9B.5b)
+
+Implemented in 9B.5b (see `reports/PHASE_09_9B5B_REPORT.md` and ADR-0022). The
+subset the async state sample needs is lowered to C. The rest of async stays
+rejected with E0801.
+
+- **Supported.** `async fn` items with Copy or `take` (owned) parameters,
+  `.await` on an async fn, and `ui::spawn(future)` inside a component's `on
+  mount` or hook/handler bodies. Each spawn runs on the instance's task scope.
+- **`Handler::new_async` is not available (runtime/profile limitation, not a
+  9B.5b blocker).** The `move |e| async move { … }` handler form needs the
+  `nxr-async` runtime profile, which is not in the codegen profile set.
+  Diagnostic: E0801 "`Handler::new_async` requires `nxr-async`". Async handler
+  lifetime per OQ-UI-7 is therefore implemented only through `ui::spawn` in
+  hooks; the handler route stays open until `nxr-async` is provided.
+- **Async blocks are not lowered.** `async move { … }` as a value (outside an
+  `async fn` or a handler) is still E0801 (`nxr-async`).
+- **Borrow parameters of an async fn must be Copy or `take`.** A non-Copy or
+  mutable `borrow` parameter of an async fn is rejected in codegen with E0920
+  (unlowerable construct). Caller-owned storage cannot outlive the frame.
+- **`Future<T>` cannot be named in source (sema E0101).** An async fn is called
+  and awaited, but cannot be stored in a typed parameter or field.
+- **Cancellation drops the frame only through the scope's drain.** A cancelled
+  task is polled once with `cancelled = true`, which returns READY at once, and
+  its drop glue frees the frame and the initialized locals. Verified under
+  ASan+LSan: a task cancelled before its first poll (e2e, owned-argument sample)
+  and a task cancelled while suspended at an await (C-level test
+  `suspended_frame_cancel_drops_awaited_child_once_under_asan_lsan`). The second
+  case uses a hand-built pending child, because no Nexa-source await can pend.
+  A pending child cannot be made from Nexa source, so an end-to-end suspended
+  cancel is not available until a Nexa-level pending future exists.
+- **Node-holding `take` pin walk (documented limitation, not changed in 9B.5b).**
+  A `take` type that holds node handles beyond a direct `Vec<ui::Node>` is not
+  pinned. The 9B.6a-pin section above describes the open shapes. Async tasks
+  do not change this.
+- **The `ui::spawn` ctx capture depends on the HIR exception.** `ui::spawn` in
+  a component body lowers to `ui::__spawn(__ctx, f)` (ADR-0022). Only
+  `ui::spawn` is rewritten. Any other frozen-stage change needs its own record.
 
 ## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
 

@@ -33,3 +33,4 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0019](ADR-0019-async-io-policy.md) | Async I/O Policy: Task-Level Concurrency Only, All I/O Blocking | **Accepted** | Phases 08–10 |
 | [ADR-0020](ADR-0020-erased-escaping-closures.md) | Erased Escaping Closures for `Handler<E>` | **Accepted** | Phase 09 (9B.2) |
 | [ADR-0021](ADR-0021-composed-props-and-empty-pager.md) | Composed Props (borrow across element sites, child-owned `take`/`children` storage) and the Empty Pager guard | **Accepted** (Q1, Q3 implemented; Q2 implementation BLOCKED) | Phase 09 (9B.6a-spec) |
+| [ADR-0022](ADR-0022-async-fn-lowering-and-ui-spawn-emission.md) | Async Function Lowering and `ui::__spawn` Emission (narrow HIR exception for `__ctx`) | **Accepted** | Phase 09 (9B.5b) |
