@@ -96,6 +96,14 @@ jobs:
   msrv-floor-1-97:
     name: "MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests"
     runs-on: ubuntu-latest
+    # Hygiene F-01 follow-up (observed in run 50543242553): the repository's
+    # rust-toolchain.toml pins channel 1.100.1, and a toolchain-file directory
+    # override outranks the dtolnay default — so `rustc --version` reported
+    # 1.100.1 and "Verify MSRV toolchain" (grep 1.97.0) failed. Force the MSRV
+    # channel for this job so the floor is genuinely exercised on 1.97.0; the
+    # pinned-channel gate is covered separately by OQ-1 below.
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
