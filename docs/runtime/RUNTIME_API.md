@@ -579,7 +579,9 @@ render_fn, env_drop, env, env_size, pump, host)`:
 6. shuts down via `nx_ui_tree_shutdown`: unmount hooks parent-before-children
    (§8.1), then `nx_ui_hook_clear` ×3, state-slot drops in reverse
    declaration order, dependency-edge removal, render-closure unregister,
-   and node-record frees (releasing owned erased handler refs).
+   and node-record frees (releasing owned erased handler refs). Since 9B.5 the
+   sequence first cancels every task scope and drains tasks (see the 9B.5
+   section above); tasks run their drop glue on completion.
 
 `nx_ui_tree_shutdown()` is also callable directly (preview/test teardown).
 
@@ -643,6 +645,72 @@ functions are driven by the 9B.4 lifecycle loop: `nx_ui_run` fires `on
 mount` after the initial commit and `on update` after each re-render (via
 `nx_ui_schedule_execute`), and `nx_ui_tree_shutdown` invokes `on unmount`
 parent-first before `nx_ui_hook_clear` ×3.
+
+### Instance task scopes and `ui::spawn` (STATE_MODEL §§8, 13.1 / 9B.5)
+
+Spawned work is a C-ABI future owned by a component instance. This is the
+C-level contract only: generated code does not yet emit `ui::__spawn` (no
+codegen path), and async lowering is not implemented (UI_LANGUAGE §7.4.4,
+E0801 still applies). The Rust `nexa-ui` mirror has no spawn API yet.
+
+```c
+#define NX_UI_TASK_PENDING 0
+#define NX_UI_TASK_READY 1
+#define NX_UI_SHUTDOWN_DRAIN_TURNS 50
+typedef int (*nx_ui_task_poll_fn)(void *env, bool cancelled);
+void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
+                 const void *env, size_t env_size);
+size_t nx_ui_task_poll_turn(void);
+size_t nx_ui_task_live_count(void);
+size_t nx_ui_task_draining_count(void);
+```
+
+- **Executor ABI.** `poll(env, cancelled)` returns `NX_UI_TASK_PENDING` at an
+  await point or `NX_UI_TASK_READY` on completion. `cancelled` reports whether
+  the owning scope has been cancelled. `env` (`env_size` bytes) is copied into
+  runtime-owned storage at spawn. `drop` (may be NULL) runs exactly once with
+  that copy. A zero-size env has no storage, so `poll` and `drop` receive NULL
+  and the drop glue is never invoked with NULL.
+- **Scope.** Each instance owns one task scope, created lazily by its first
+  spawn from a live hook or handler body (`ctx` is the spawning component).
+  Spawns from the instance's own on-unmount hook, or into a cancelled scope,
+  are no-ops: the future is dropped unpolled (§7.4.2). Tasks are not serialized
+  or de-duplicated (the §7.4.5 generation-counter idiom is recommended).
+- **Frame execution.** `nx_ui_run` calls `nx_ui_task_poll_turn` once per frame
+  tick, between event dispatch and schedule execution. Each live task is polled
+  once per turn, in spawn order. A task that completes is removed and its
+  `drop` runs.
+- **Unmount (§8).** When an instance is unmounted, its scope is cancelled
+  before the on-unmount hook runs. If the scope still has live tasks, the
+  instance's state slots are retired into the draining scope (`retired_scope`
+  tag): they stay readable and writable, but writes mark nothing dirty. A
+  re-mounted identity gets fresh slots and a new scope. Slot storage is dropped
+  in reverse declaration order only when the scope has drained; with no live
+  tasks, the slots are released immediately as before (9B.3c-2).
+- **Root exit (§8.1).** `nx_ui_tree_shutdown` (and therefore `nx_ui_run`'s
+  return) cancels every scope, runs the unmount sequence, then drains with at
+  most `NX_UI_SHUTDOWN_DRAIN_TURNS` (50) turns. A task still pending after that
+  is a contract violation: the runtime panics, naming the pending instance
+  (ADR-0005). It does not leak silently.
+- **Async state.** An async value is an ordinary `State<T>` enum slot
+  (`Loading` / `Ready(T)` / `Failed(E)`, §9). A task completes by writing the
+  slot (`nx_ui_state_write` or `nx_ui_state_write_drop` for owned payloads),
+  which schedules the owner's re-render through the normal dirty path. Errors
+  are values rendered through `match` / `if` (§10); there is no error
+  boundary and no first-class async syntax (OQ-UI-20 stays OPEN).
+- **Threading.** The executor is single-threaded on the UI thread. Futures need
+  not be `Send` here; worker offload and the X-29 / E0603 Send classification
+  are out of scope for 9B.5.
+
+The C tests (`tests/test_nxr_ui_spawn.c`, `tests/spawn_abi_smoke.rs`) use
+manual futures with worker and await gates to cover spawn-on-mount completion
+(Ready and Error), cancel-on-unmount with drain across frames, re-mount during
+drain, spawn-from-unmount no-op, root-exit drain, owned error-value drop, the
+zero-size env path, and the bounded-drain diagnostic.
+
+**9B.4 host runner update.** Step 6 of the host-runner sequence now cancels
+every instance scope, then drains tasks before the state-slot drops described
+above. Before 9B.5, `ui::spawn` did not exist and nothing was cancelled.
 
 ## Rust runtime core
 

@@ -475,16 +475,70 @@ nx_ui_event nx_ui_event_make(uint64_t target, const char *kind,
  * discarded. */
 bool nx_ui_event_dispatch(nx_ui_event ev);
 
+/* -- spawned tasks (`ui::spawn`, UI_LANGUAGE §7.4 / STATE_MODEL §13.1; 9B.5) --
+ *
+ * A spawned future is a poll-driven state machine owned by the runtime.
+ *  - `poll(env, cancelled)` runs one synchronous segment on the UI executor.
+ *    It returns NX_UI_TASK_PENDING at an await point, or NX_UI_TASK_READY when
+ *    the future completes.  `cancelled` is true once cancellation was requested
+ *    for the owning instance (unmount, or root exit).  A cancelled future must
+ *    observe that at its await point and complete without further work.
+ *  - `env` (`env_size` bytes) is copied into runtime-owned storage at spawn.
+ *    `drop` (may be NULL) runs exactly once with that copy: on completion, or
+ *    immediately when the spawn is a no-op because the instance is detached
+ *    (§7.4.2).  A zero-size env has no storage and no captures, so `poll` and
+ *    `drop` receive NULL and the drop glue is never invoked with NULL.
+ *
+ * Scope (§7.4.2): each component instance owns one task scope, created lazily
+ * by its first spawn from a live hook or handler.  A spawn issued from the
+ * instance's own on-unmount hook, or from a task of a cancelled scope, is a
+ * no-op.  Tasks are not serialized or de-duplicated; every live task is polled
+ * once per frame tick (nx_ui_task_poll_turn, called by nx_ui_run between event
+ * dispatch and schedule execution).
+ *
+ * Lifetime (§8.1 / §7.4.2): unmount requests cancellation before the on-unmount
+ * hook runs.  If the instance still has live tasks, its state slots are
+ * retired to the draining scope: they stay readable and writable, but writes
+ * mark nothing dirty and a re-mounted identity gets fresh slots.  The slots
+ * are dropped (reverse declaration order) only after the last task completes.
+ * Root exit (nx_ui_tree_shutdown, and therefore nx_ui_run's return) cancels
+ * every scope and drains with at most NX_UI_SHUTDOWN_DRAIN_TURNS turns; a task
+ * that is still pending after that aborts the process (ADR-0005).
+ *
+ * Scope limits (9B.5): tasks run only on the UI executor (no worker offload;
+ * the X-29 / E0603 Send classification is a Core prerequisite).  Generated
+ * `async` lowering does not exist yet (UI_LANGUAGE §7.4.4), so this ABI is
+ * exercised by C tests with manual futures (STATE_MODEL §12). */
+#define NX_UI_TASK_PENDING 0
+#define NX_UI_TASK_READY 1
+#define NX_UI_SHUTDOWN_DRAIN_TURNS 50
+
+typedef int (*nx_ui_task_poll_fn)(void *env, bool cancelled);
+
+/* `ui::__spawn(__ctx, future)` target: spawns on the instance scope of `ctx`. */
+void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
+                 const void *env, size_t env_size);
+/* One executor turn: polls each live task once in spawn order, finishes
+ * drained scopes, and returns the number of segments polled.  Panics when
+ * called during render, schedule execution, or reentrantly. */
+size_t nx_ui_task_poll_turn(void);
+/* Live (not yet completed) tasks across all scopes. */
+size_t nx_ui_task_live_count(void);
+/* Instance scopes that are cancelled but not yet finished (detached and
+ * draining). */
+size_t nx_ui_task_draining_count(void);
+
 /* -- host runner (provisional `ui::run`, STATE_MODEL §13.2 / OQ-UI-21) ----
  *
  * Provisional contract recorded per the 9B.4 re-run authorization; OQ-UI-21
  * stays OPEN for 9G/Phase 10:
  *   - Blocking; returns `i32` (0 clean, nonzero error).  No handle.
  *   - One root per call.
- *   - `nx_ui_run` owns the application task scope (ADR-0011); spawned tasks
- *     would cancel on return (no `ui::spawn` exists before 9B.5).
- *   - Internal: initial render, frame loop, event dispatch, schedule
- *     execution.  Shutdown = program exit / host termination (no signal API).
+ *   - `nx_ui_run` owns the application task scope (ADR-0011): on return every
+ *     instance scope is cancelled and drained (9B.5).
+ *   - Internal: initial render, frame loop (dispatch, task turn, schedule
+ *     execution), event dispatch.  Shutdown = program exit / host termination
+ *     (no signal API).
  *   - Preview (Phase 10) uses `nx_ui_schedule_compute`/`_execute` directly,
  *     not `nx_ui_run`. */
 

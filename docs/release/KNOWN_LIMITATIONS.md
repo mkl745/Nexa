@@ -156,6 +156,40 @@ Current boundaries:
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
 
+## Instance task scopes and `ui::spawn` (Phase 09 9B.5)
+
+The C ABI now has instance-scoped spawn, executor turns, cancel-on-unmount,
+bounded root-exit drain, and retired state slots (see
+[Runtime API](../runtime/RUNTIME_API.md), "Instance task scopes"). The
+following limits apply:
+
+- **Generated code cannot spawn yet.** No codegen path emits `ui::__spawn`.
+  The C ABI is exercised by hand-written C tests with manual futures. A
+  component written in Nexa source cannot start a spawned task.
+- **No async lowering.** Async handlers (`Handler::new_async`) and async blocks
+  are not emitted. Core E0801 still applies (UI_LANGUAGE §7.4.4). Async
+  handler lifetime is covered only through the C-ABI spawn tests.
+- **No first-class async-state syntax (OQ-UI-20 stays OPEN).** Async values
+  use an ordinary app enum in `State<T>`. Nothing in the language enforces
+  `Loading` / `Ready` / `Error` shape.
+- **No error boundaries.** Errors are values rendered by ordinary `match` or
+  `if` (§10). Panics still abort (panic = abort).
+- **Single-threaded executor only.** Tasks run on the UI thread. There is no
+  worker offload (`spawn_blocking`). Send classification (X-29 / E0603) is a
+  Core prerequisite and is not implemented. Futures are `!Send` by convention.
+- **Rust mirror has no spawn API.** `runtime/nexa-ui/src/lib.rs` does not yet
+  implement `ui::spawn`, task scopes, or the drain path. Parity is covered by
+  the C tests only.
+- **Bounded drain aborts the process.** A task that ignores cancellation for
+  more than `NX_UI_SHUTDOWN_DRAIN_TURNS` (50) turns panics at root exit. There
+  is no per-task timeout, and nothing can be recovered.
+- **No task de-duplication.** Each spawn creates a new task. The §7.4.5
+  generation-counter idiom is the recommended guard, and it is the app's job.
+- **Doctest gap in this environment.** The provisioned toolchain
+  (`arena-rust-toolchain` 1.97.0) omits `rustdoc` by design. The 28 doctest
+  targets therefore cannot execute here, and `cargo test --workspace` exits
+  nonzero. The non-doctest suite is unaffected.
+
 ## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
 
 **Status: temporary and partially scoped; this is not a Core enum fix.**
