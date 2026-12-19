@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile, TargetSpec,
-    discover_toolchain,
+    discover_toolchain, ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile,
+    TargetSpec,
 };
 use nexa_codegen_c::emit_c11;
 use nexa_hir::{lower_to_hir, verify_hir};
-use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
+use nexa_mir::{compile_hir_to_verified_mir, OptLevel};
 use nexa_parser::parse;
 use nexa_sema::analyze_full;
 use nexa_sema::model::SourceUnit;
@@ -121,18 +121,36 @@ fn run_ok(tag: &str, c_source: &str) -> String {
 }
 
 fn emit_server_c(tag: &str, nx_source: &str) -> String {
-    emit_server_result(tag, nx_source)
+    emit_server_surface(tag, nx_source, Surface::Mixed)
         .unwrap_or_else(|diags| panic!("emit failed for {tag}:\n{}", diags.join("\n")))
+}
+
+/// Compact/Pro pair helper (STATE_MODEL §12): the same pipeline with an
+/// explicit surface.
+fn emit_server_surface(
+    tag: &str,
+    nx_source: &str,
+    surface: Surface,
+) -> Result<String, Vec<String>> {
+    emit_server_result_with(tag, nx_source, surface)
 }
 
 /// Same pipeline as [`emit_server_c`]; returns the rendered diagnostics when
 /// C emission fails (the Q1 gate reports here).
 fn emit_server_result(tag: &str, nx_source: &str) -> Result<String, Vec<String>> {
+    emit_server_result_with(tag, nx_source, Surface::Mixed)
+}
+
+fn emit_server_result_with(
+    tag: &str,
+    nx_source: &str,
+    surface: Surface,
+) -> Result<String, Vec<String>> {
     let dir = tmp_dir(&format!("emit_{tag}"));
     let obj = dir.join("out.o");
     let mut sources = SourceMap::new();
     let file = sources.add_file(PathBuf::from(format!("{tag}.nx")), nx_source.to_string());
-    let parsed = parse(file, nx_source, Surface::Mixed);
+    let parsed = parse(file, nx_source, surface);
     assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
     let analysis = analyze_full(
         vec![SourceUnit {
@@ -141,7 +159,7 @@ fn emit_server_result(tag: &str, nx_source: &str) -> Result<String, Vec<String>>
             program: parsed.program,
         }],
         &mut sources,
-        Surface::Mixed,
+        surface,
     );
     assert!(
         !analysis.diagnostics.has_errors(),
@@ -346,7 +364,7 @@ async fn fetch_value(id: I32) -> Result<I32, I32> {
 }
 
 async fn load(id: I32, remote: State<Remote>) -> () {
-    let outcome = fetch_value(id).await;
+    let outcome: Result<I32, I32> = fetch_value(id).await;
     match outcome {
         Ok(v) => remote.set(Remote::Ready(v)),
         Err(e) => remote.set(Remote::Failed(e)),
@@ -519,6 +537,35 @@ fn async_card_source_compiles_past_e0801_and_emits_frame_protocol() {
         .filter(|l| l.trim_start().starts_with("nx_ui_spawn("))
         .count();
     assert_eq!(spawn_calls, 2, "{c}");
+    // Residual 9B.5b (c): the spawn ctx is the captured `__ctx`, not a constant.
+    // Each `nx_ui_spawn` takes its ctx from a local that is loaded from the
+    // mount/handler closure environment (`((*(_l1))).fN`) immediately before the
+    // call, so the instance a task belongs to is the one the closure captured.
+    for (k, line) in c.lines().enumerate() {
+        let t = line.trim_start();
+        if !t.starts_with("nx_ui_spawn(") {
+            continue;
+        }
+        let arg = t
+            .trim_start_matches("nx_ui_spawn(")
+            .split(',')
+            .next()
+            .expect("ctx arg")
+            .trim()
+            .to_string();
+        assert!(arg.starts_with("_a"), "ctx must be a temp: {line}");
+        let lines: Vec<&str> = c.lines().collect();
+        let window = lines[k.saturating_sub(12)..k].join("\n");
+        let def = format!("uint64_t {arg} = ");
+        let def_line = window
+            .lines()
+            .find(|l| l.trim_start().starts_with(&def))
+            .unwrap_or_else(|| panic!("no ctx definition for {arg} before: {line}\n{window}"));
+        assert!(
+            def_line.contains("_l") && def_line.trim_end().ends_with(';'),
+            "ctx must come from a local: {def_line}"
+        );
+    }
     // Copy parameters are copied into the frame and re-pointed on every poll.
     assert!(c.contains("fr->_v1 = *_l1;"), "{c}");
     assert!(c.contains("fr->_l1 = &fr->_v1;"), "{c}");
@@ -612,15 +659,17 @@ fn async_owned_argument_is_dropped_on_normal_completion() {
     );
 }
 
+/// Owned `String` argument, removed in the tick after it was spawned. The
+/// task takes its first turn before the removal commits (see
+/// `async_hide_after_first_poll_completes_then_unmounts_without_visible_write`),
+/// so the body completes and the frame drop frees the moved `String`. The
+/// write is not rendered. The unpolled-cancel case is the root-exit test.
 #[test]
-fn async_unmount_cancels_unstarted_task_and_drops_owned_argument() {
-    let c = emit_server_c("async_cancel_owned", ASYNC_OWNED_HOST);
-    // Frame 0: Card is mounted and its task is spawned but not yet polled.
-    // The click unmounts Card before the task turn, so the task is cancelled
-    // and its frame drop frees the owned `String`. No task writes state.
+fn async_hide_next_tick_owned_argument_is_freed_without_visible_write() {
+    let c = emit_server_c("async_hide_owned", ASYNC_OWNED_HOST);
     let steps: [Step; 2] = [("hide", false, -1), ("", true, -1)];
     let src = driver(&c, "", &steps, HOST_ROOT, RUN_NX_UI_RUN);
-    let stdout = run_ok("async_cancel_owned", &src);
+    let stdout = run_ok("async_hide_owned", &src);
     let f = frames(&stdout);
     assert!(
         texts(&tree_at(&f, 0)).contains(&"Loading".to_string()),
@@ -629,7 +678,7 @@ fn async_unmount_cancels_unstarted_task_and_drops_owned_argument() {
     assert!(!tree_at(&f, 1).contains("Text("), "card removed: {stdout}");
     assert!(
         !stdout.contains("Ready"),
-        "cancelled task must not write: {stdout}"
+        "completed write is not rendered: {stdout}"
     );
     assert!(stdout.contains("DRIVER_OK"), "{stdout}");
 }
@@ -785,3 +834,397 @@ static uint64_t render_root(nx_ui_component_id ctx, void *env) {
     return nx_u_Card(ctx, 3);
 }
 "#;
+
+// ---------------------------------------------------------------------------
+// 9B.6b: async reactive end-to-end sample (sequences, unmount, consistency).
+// ---------------------------------------------------------------------------
+
+/// Sequence card: every completion writes `Remote` and a `String` note slot.
+/// Refresh starts a load for the next round (ready); Break starts a load for
+/// the negated round (failed). Each click sets `Loading` before spawning, so
+/// every frame shows exactly one branch and the value of the latest request.
+const SEQ_CARD: &str = r#"
+use ui::State;
+
+#[derive(Clone, Copy)]
+enum Remote {
+    Loading,
+    Ready(I32),
+    Failed(I32),
+}
+
+async fn fetch_value(id: I32) -> Result<I32, I32> {
+    if id > 0 {
+        Ok(id * 10)
+    } else {
+        Err(0 - id)
+    }
+}
+
+async fn load(id: I32, remote: State<Remote>, note: State<String>) -> () {
+    let outcome: Result<I32, I32> = fetch_value(id).await;
+    match outcome {
+        Ok(v) => remote.set(Remote::Ready(v)),
+        Err(e) => remote.set(Remote::Failed(e)),
+    }
+    note.set(String::from("loaded"))
+}
+
+pub component Card(take id: I32) {
+    state remote: Remote = Remote::Loading
+    state round: I32 = 0
+    state note: String = String::from("idle")
+
+    on mount {
+        ui::spawn(load(id, remote, note))
+    }
+
+    view {
+        Column(gap: 6.0) {
+            match remote.get_clone() {
+                Remote::Loading => Text(text: "Loading"),
+                Remote::Ready(10) => Text(text: "ready 10"),
+                Remote::Ready(20) => Text(text: "ready 20"),
+                Remote::Ready(30) => Text(text: "ready 30"),
+                Remote::Ready(v) => Text(text: "ready other"),
+                Remote::Failed(e) => Text(text: "failed"),
+            }
+            Button(label: "Refresh", on_click: move |_| {
+                round.set(round.get() + 1)
+                remote.set(Remote::Loading)
+                ui::spawn(load(round.get(), remote, note))
+            })
+            Button(label: "Break", on_click: move |_| {
+                round.set(round.get() + 1)
+                remote.set(Remote::Loading)
+                ui::spawn(load(0 - round.get(), remote, note))
+            })
+        }
+    }
+}
+"#;
+
+/// Host with a card that can be unmounted and remounted. `Card` prints from
+/// its task body (`BODY`) and from its `on unmount` hook (`UNMOUNT`), so the
+/// test can see whether a cancelled task ever ran its body.
+const CANCEL_HOST: &str = r#"
+use ui::State;
+
+#[derive(Clone, Copy)]
+enum Remote {
+    Loading,
+    Ready(I32),
+}
+
+async fn hold(take text: String, remote: State<Remote>, note: State<String>) -> () {
+    let ignored = std::console::write("BODY\n");
+    if text.is_empty() {
+        remote.set(Remote::Ready(0))
+    } else {
+        remote.set(Remote::Ready(1))
+    }
+    note.set(String::from("loaded"))
+}
+
+pub component Card() {
+    state remote: Remote = Remote::Loading
+    state note: String = String::from("idle")
+
+    on mount {
+        let name = String::from("card")
+        ui::spawn(hold(name, remote, note))
+    }
+
+    on unmount {
+        let ignored = std::console::write("UNMOUNT\n")
+    }
+
+    view {
+        Column(gap: 6.0) {
+            match remote.get_clone() {
+                Remote::Loading => Text(text: "Loading"),
+                Remote::Ready(v) => Text(text: "Ready"),
+            }
+        }
+    }
+}
+
+pub component Host() {
+    state show: Bool = true
+
+    view {
+        Column(gap: 2.0) {
+            Button(label: "hide", on_click: move |_| show.set(false))
+            Button(label: "show", on_click: move |_| show.set(true))
+            if show.get() {
+                Card()
+            }
+        }
+    }
+}
+"#;
+
+const SEQ_ROOT: &str = r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    return nx_u_Card(ctx, 3);
+}
+"#;
+
+const CANCEL_HOST_ROOT: &str = r#"
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {
+    (void)env;
+    return nx_u_Host(ctx);
+}
+"#;
+
+/// Mount (id 3) → Loading → ready 30 → Refresh (round 1) → ready 10 → Break
+/// (round 2) → failed → Refresh (round 3) → ready 30 → Refresh (round 4) →
+/// ready 40. Each frame shows exactly one branch whose value matches the
+/// latest request, and the owned `note` slot is rewritten by every completion.
+#[test]
+fn async_sequence_completions_keep_state_consistent() {
+    let c = emit_server_c("async_sequence", SEQ_CARD);
+    let steps: [Step; 5] = [
+        ("", true, -1),
+        ("Refresh", false, -1),
+        ("Break", false, -1),
+        ("Refresh", false, -1),
+        ("Refresh", false, -1),
+    ];
+    let src = driver(&c, "", &steps, SEQ_ROOT, RUN_NX_UI_RUN);
+    let stdout = run_ok("async_sequence", &src);
+    let f = frames(&stdout);
+    assert_eq!(f.len(), 6, "{stdout}");
+    let expected = [
+        "Loading",
+        "ready 30",
+        "ready 10",
+        "failed",
+        "ready 30",
+        "ready other",
+    ];
+    for (k, want) in expected.iter().enumerate() {
+        let t = texts(&tree_at(&f, k));
+        assert_eq!(t, vec![want.to_string()], "frame {k}:\n{stdout}");
+    }
+    assert!(stdout.contains("DRIVER_OK"), "{stdout}");
+}
+
+/// Regression (9B.6b): a `State::get()` result passed directly to a `borrow`
+/// parameter, of a user fn or a builtin, must read the payload `T`, not a
+/// pointer to it. Before the fix the read used `sizeof(const int32_t *)` and
+/// the runtime panicked with "ui state read with mismatched size".
+#[test]
+fn state_get_as_borrow_argument_reads_payload_value() {
+    let nx = r#"
+use ui::State;
+fn twice(x: I32) -> I32 {
+    x * 2
+}
+fn show(x: I32) -> () {
+    let y = x
+}
+pub component Card() {
+    state round: I32 = 1
+    view {
+        Column(gap: 6.0) {
+            Text(text: "x")
+            Button(label: "Refresh", on_click: move |_| {
+                show(round.get())
+                show(twice(round.get()))
+                round.set(round.get() + 1)
+            })
+        }
+    }
+}
+"#;
+    let c = emit_server_c("state_get_arg", nx);
+    let steps: [Step; 2] = [("", true, -1), ("Refresh", false, -1)];
+    let src = driver(&c, "", &steps, OWNED_CARD_ROOT, RUN_NX_UI_RUN);
+    let stdout = run_ok("state_get_arg", &src);
+    assert!(stdout.contains("DRIVER_OK"), "{stdout}");
+}
+
+/// Hide after the first task turn. The runtime order per input tick is
+/// event dispatch → task turn → schedule execute, and the instance leaves the
+/// committed tree at schedule execute. So the spawned task is polled once
+/// before the removal commits: its body runs, its write lands in the live slot
+/// and marks it dirty, and the removal then retires the slot. The write has no
+/// visible effect, and `on unmount` runs after the body.
+#[test]
+fn async_hide_after_first_poll_completes_then_unmounts_without_visible_write() {
+    let c = emit_server_c("async_hide_after_poll", CANCEL_HOST);
+    let steps: [Step; 2] = [("hide", false, -1), ("", true, -1)];
+    let src = driver(&c, "", &steps, CANCEL_HOST_ROOT, RUN_NX_UI_RUN);
+    let stdout = run_ok("async_hide_after_poll", &src);
+    assert_eq!(stdout.matches("BODY").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("UNMOUNT").count(), 1, "{stdout}");
+    let body = stdout.find("BODY").expect("body ran");
+    let unmount = stdout.find("UNMOUNT").expect("unmount ran");
+    assert!(
+        body < unmount,
+        "body runs before the removal commits:\n{stdout}"
+    );
+    let f = frames(&stdout);
+    assert!(texts(&tree_at(&f, 1)).is_empty(), "card removed: {stdout}");
+    assert!(
+        !stdout.contains("Ready"),
+        "completed write is not rendered: {stdout}"
+    );
+    assert!(stdout.contains("DRIVER_OK"), "{stdout}");
+}
+
+/// Unmount before the first poll, through root exit. The pump ends at its
+/// first call, so `nx_ui_run` never takes a task turn. The mount-spawned task
+/// is cancelled by tree shutdown and drained with `cancelled = true`: its body
+/// never runs, `on unmount` runs, and the owned `String` argument and the
+/// `note` slot are freed by the drop glue (ASan+LSan).
+#[test]
+fn async_root_exit_before_first_poll_cancels_task_and_drops_slots() {
+    let c = emit_server_c("async_root_exit", CANCEL_HOST);
+    let steps: [Step; 1] = [("", true, -1)];
+    const END_PUMP_RUN: &str = "    uint64_t root = nx_ui_context_root();\n    int rc = nx_ui_run(root, render_root, NULL, NULL, 0, end_pump, NULL);\n    assert(rc == 0);";
+    let extra = "static int end_pump(void *host, nx_ui_event *out) {\n    (void)host;\n    (void)out;\n    return 0;\n}\n";
+    let src = driver(&c, extra, &steps, CANCEL_HOST_ROOT, END_PUMP_RUN);
+    let stdout = run_ok("async_root_exit", &src);
+    assert!(
+        !stdout.contains("BODY"),
+        "cancelled task must not run its body:\n{stdout}"
+    );
+    assert_eq!(stdout.matches("UNMOUNT").count(), 1, "{stdout}");
+    assert!(!stdout.contains("Ready"), "{stdout}");
+    assert!(stdout.contains("DRIVER_OK"), "{stdout}");
+}
+
+/// Hide, then remount. The first instance's task ran once before the removal;
+/// the remounted instance gets fresh slots and its own task, which runs its
+/// body once and completes to `Ready`. Two bodies, two slots, no shared state.
+#[test]
+fn async_remount_gets_fresh_slots_and_its_own_task() {
+    let c = emit_server_c("async_remount", CANCEL_HOST);
+    let steps: [Step; 4] = [
+        ("hide", false, -1),
+        ("show", false, -1),
+        ("", true, -1),
+        ("", true, -1),
+    ];
+    let src = driver(&c, "", &steps, CANCEL_HOST_ROOT, RUN_NX_UI_RUN);
+    let stdout = run_ok("async_remount", &src);
+    assert_eq!(
+        stdout.matches("BODY").count(),
+        2,
+        "one body per instance:\n{stdout}"
+    );
+    // One unmount for the hide, and one for the remounted card at root exit.
+    assert_eq!(stdout.matches("UNMOUNT").count(), 2, "{stdout}");
+    let f = frames(&stdout);
+    assert!(texts(&tree_at(&f, 1)).is_empty(), "card hidden: {stdout}");
+    assert_eq!(
+        texts(&tree_at(&f, 2)),
+        vec!["Loading".to_string()],
+        "{stdout}"
+    );
+    assert_eq!(
+        texts(&tree_at(&f, 3)),
+        vec!["Ready".to_string()],
+        "{stdout}"
+    );
+    assert!(stdout.contains("DRIVER_OK"), "{stdout}");
+}
+
+/// Pro twin of `ASYNC_CARD` (STATE_MODEL §12: every Compact/Pro pair must have
+/// equivalent observable traces). Same states, same `load`/`fetch_value`
+/// semantics, and the same `Retry` path. Pro requires explicit local types,
+/// `;`-terminated statements, `,` between match arms, and no `;` on a block's
+/// tail expression.
+const ASYNC_CARD_PRO: &str = r#"
+use ui::{State, ClickEvent};
+
+#[derive(Clone, Copy)]
+enum Remote {
+    Loading,
+    Ready(I32),
+    Failed(I32),
+}
+
+async fn fetch_value(id: I32) -> Result<I32, I32> {
+    if id > 0 {
+        Ok(id * 10)
+    } else {
+        Err(0 - id)
+    }
+}
+
+async fn load(id: I32, remote: State<Remote>) -> () {
+    let outcome: Result<I32, I32> = fetch_value(id).await;
+    match outcome {
+        Ok(v) => remote.set(Remote::Ready(v)),
+        Err(e) => remote.set(Remote::Failed(e)),
+    }
+}
+
+pub component Card(take id: I32) {
+    state remote: Remote = Remote::Loading;
+
+    on mount {
+        ui::spawn(load(id, remote));
+    }
+
+    view {
+        Column(gap: 6.0) {
+            match remote.get_clone() {
+                Remote::Loading => Text(text: "Loading"),
+                Remote::Ready(v) => Text(text: "Ready"),
+                Remote::Failed(e) => {
+                    Text(text: "Failed");
+                    Button(label: "Retry", on_click: move |e: ClickEvent| {
+                        remote.set(Remote::Loading);
+                        ui::spawn(load(0 - id, remote));
+                    });
+                };
+            };
+        };
+    };
+}
+"#;
+
+/// Compact/Pro equivalence (STATE_MODEL §12): the Pro twin of the loading→ready
+/// sample produces the same observable trace as the Compact source.
+#[test]
+fn async_loading_ready_compact_and_pro_traces_are_equivalent() {
+    let steps: [Step; 2] = [("", true, -1), ("", true, -1)];
+    let cc = emit_server_c("pair_ready_compact", ASYNC_CARD);
+    let cp = emit_server_surface("pair_ready_pro", ASYNC_CARD_PRO, Surface::Pro)
+        .unwrap_or_else(|d| panic!("pro emit failed:\n{}", d.join("\n")));
+    let oc = run_ok(
+        "pair_ready_compact",
+        &driver(&cc, "", &steps, CARD_ROOT_ID3, RUN_NX_UI_RUN),
+    );
+    let op = run_ok(
+        "pair_ready_pro",
+        &driver(&cp, "", &steps, CARD_ROOT_ID3, RUN_NX_UI_RUN),
+    );
+    assert_eq!(frames(&oc), frames(&op), "compact:\n{oc}\npro:\n{op}");
+    assert!(op.contains("DRIVER_OK"), "{op}");
+}
+
+/// Compact/Pro equivalence for the loading→error sample, including the Retry
+/// path (`id = -4` fails, then the Retry handler reloads with `4`).
+#[test]
+fn async_loading_error_compact_and_pro_traces_are_equivalent() {
+    let steps: [Step; 3] = [("", true, -1), ("", true, -1), ("Retry", false, -1)];
+    let cc = emit_server_c("pair_err_compact", ASYNC_CARD);
+    let cp = emit_server_surface("pair_err_pro", ASYNC_CARD_PRO, Surface::Pro)
+        .unwrap_or_else(|d| panic!("pro emit failed:\n{}", d.join("\n")));
+    let oc = run_ok(
+        "pair_err_compact",
+        &driver(&cc, "", &steps, CARD_ROOT_ID_NEG4, RUN_NX_UI_RUN),
+    );
+    let op = run_ok(
+        "pair_err_pro",
+        &driver(&cp, "", &steps, CARD_ROOT_ID_NEG4, RUN_NX_UI_RUN),
+    );
+    assert_eq!(frames(&oc), frames(&op), "compact:\n{oc}\npro:\n{op}");
+    assert!(op.contains("DRIVER_OK"), "{op}");
+}

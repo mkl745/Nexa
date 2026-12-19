@@ -755,6 +755,15 @@ an async fn is rejected, because caller-owned storage cannot outlive the frame.
 Async handlers (`Handler::new_async`) and async blocks remain E0801
 (`nxr-async`). Verified under ASan+LSan by `compiler/nexa-codegen-c/tests/async_e2e.rs`.
 
+Task-turn order (9B.6b, verified). `nx_ui_run` runs, per input tick, event
+dispatch, then one `nx_ui_task_poll_turn`, then `nx_ui_schedule_execute`. A task
+spawned in `on mount` is polled on the first tick after mount. An instance is
+removed in `nx_ui_schedule_execute` (Phase 2), so a hide that is the next event
+runs the task's first poll before the removal commits. A task that is still
+unpolled when the pump ends is cancelled by the shutdown drain
+(`nxui_drain_at_shutdown`, called after the frame loop) with `cancelled = true`.
+Its body does not run, and its frame drop glue frees the locals.
+
 ### Reactive sync verification and Handler clone (9B.6a)
 
 - `Handler::clone()` lowers to `RuntimeOp::UiHandlerClone` (MIR) and emits
@@ -797,6 +806,23 @@ Async handlers (`Handler::new_async`) and async blocks remain E0801
   `docs/release/KNOWN_LIMITATIONS.md`.
 - Tests: `compiler/nexa-codegen-c/tests/sync_reactive_e2e.rs` (V-01, V-12, V-13
   roots through `nx_ui_run`, same-frame coalescing, the guarded Pager deviation).
+
+### Async state end-to-end and State read typing (9B.6b)
+
+- No ABI change. The C runtime and the generated-C surface are unchanged from
+  9B.5b. Async state samples run through `nx_ui_spawn`, `nx_ui_run`, and the
+  scripted pump under ASan+LSan.
+- `State<T>` read operands (MIR, semantic change). `State::get`, `get_clone`,
+  and `replace` now type the read operand as the payload `T` (helper
+  `state_value_ty` strips one reference from sema's `borrow T`). Before, a read
+  passed to a `borrow` parameter was emitted at pointer size
+  (`sizeof(const int32_t *)`) and panicked at runtime with "ui state read with
+  mismatched size". The fix is in MIR lowering only. Parser, sema, and HIR are
+  unchanged.
+- Tests: `compiler/nexa-codegen-c/tests/async_e2e.rs` (loading→ready, loading→error
+  with Retry, sequence consistency, hide after first poll, root exit before the
+  first poll, remount, the `State::get` regression, and Compact/Pro trace
+  equivalence for ready and error).
 
 ## Rust runtime core
 

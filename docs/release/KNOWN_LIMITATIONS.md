@@ -214,12 +214,13 @@ rejected with E0801.
 - **Cancellation drops the frame only through the scope's drain.** A cancelled
   task is polled once with `cancelled = true`, which returns READY at once, and
   its drop glue frees the frame and the initialized locals. Verified under
-  ASan+LSan: a task cancelled before its first poll (e2e, owned-argument sample)
+  ASan+LSan: a task cancelled before its first poll (root exit before the first
+  tick, 9B.6b test `async_root_exit_before_first_poll_cancels_task_and_drops_slots`)
   and a task cancelled while suspended at an await (C-level test
   `suspended_frame_cancel_drops_awaited_child_once_under_asan_lsan`). The second
   case uses a hand-built pending child, because no Nexa-source await can pend.
-  A pending child cannot be made from Nexa source, so an end-to-end suspended
-  cancel is not available until a Nexa-level pending future exists.
+  An end-to-end suspended cancel is not available until a Nexa-level pending
+  future exists (see 9B.6b).
 - **Node-holding `take` pin walk (documented limitation, not changed in 9B.5b).**
   A `take` type that holds node handles beyond a direct `Vec<ui::Node>` is not
   pinned. The 9B.6a-pin section above describes the open shapes. Async tasks
@@ -227,6 +228,46 @@ rejected with E0801.
 - **The `ui::spawn` ctx capture depends on the HIR exception.** `ui::spawn` in
   a component body lowers to `ui::__spawn(__ctx, f)` (ADR-0022). Only
   `ui::spawn` is rewritten. Any other frozen-stage change needs its own record.
+
+## Async state end-to-end and the `State<T>` read fix (Phase 09 9B.6b)
+
+Verified in 9B.6b (see `reports/PHASE_09_9B6B_REPORT.md`): the Nexa-source
+async state sample under ASan+LSan covers loading→ready, loading→error with
+the Retry path, state consistency across a sequence of completions, unmount
+and remount, and root exit before the first poll. Each sample has a Compact
+and Pro twin with identical traces (STATE_MODEL §12, §17).
+
+- **No Nexa-level pending future (gap, documented; not added in 9B.6b).**
+  Every Nexa-source `await` completes on its first poll, because the language
+  has no builtin that returns PENDING. A suspended frame, and so the cancel of
+  an in-flight `await`, exists only in C. The C-level test
+  `suspended_frame_cancel_drops_awaited_child_once_under_asan_lsan` checks the
+  three facts directly: a cancelled poll returns READY without polling the
+  child, and the child drops once. An end-to-end suspended cancel waits on a
+  Nexa-level pending future. Adding one needs a builtin, and sema is frozen,
+  so it is a separate decision (not made here).
+- **`Future<T>` is not nameable in source (sema E0101).** Unchanged from 9B.5b.
+- **Task-turn order decides what "before the first poll" means.** Each input
+  tick runs event dispatch, then one task turn, then schedule execute, and the
+  instance is removed at schedule execute. A `ui::spawn` in `on mount` is
+  therefore polled on the first tick after mount, before any event-driven
+  removal can commit. The body runs, and its write lands in a slot that is
+  then retired. A task is cancelled before its first poll only when
+  `nx_ui_run` exits before any tick, which the root-exit e2e test covers.
+- **`Handler::new_async` stays gated behind `nxr-async` (unchanged).** The
+  `move |e| async move { … }` handler form still raises E0801. Its soundness
+  for `!Send` captures depends on Core Send classification (STATE_MODEL §18,
+  X-29), which is BLOCKED. OQ-UI-7 is served only by `ui::spawn` in hooks and
+  handlers. OQ-UI-20 and OQ-UI-21 stay OPEN.
+- **Node-holding `take` pin walk (unchanged; documented limitation).** The
+  9B.6a-pin section above describes it. Async tasks do not change it.
+- **`State<T>` read through a borrow argument (fixed in 9B.6b, MIR-only).** A
+  `State::get`, `get_clone`, or `replace` result passed to a `borrow` parameter
+  used to read at the pointer size, and the runtime panicked with "ui state read
+  with mismatched size". The defect predates 9B.6b: it reproduces at base
+  `742196b` with a synchronous `show(round.get())`. The fix changes the MIR
+  operand type to the payload `T`. It is a semantic change in MIR, covered by
+  the regression test `state_get_as_borrow_argument_reads_payload_value`.
 
 ## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
 
