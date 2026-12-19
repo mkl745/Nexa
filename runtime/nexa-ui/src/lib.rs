@@ -9,21 +9,21 @@
 //!
 //! * **C ABI** (`runtime/nexa-ui/nxr_ui.{h,c}`): embedded into generated C by
 //!   `nexa-codegen-c`; the normative artifact-facing implementation.
-//! * **Rust surface** (this crate): safe-Rust mirror of the same semantics,
-//!   unit-tested here and usable by host tooling (tests, preview drivers). It
-//!   also contains the 9C fixed-point and text-measure foundation in
-//!   [`layout`]; the measure/arrange pass is blocked on a documented design
-//!   contradiction (see `reports/PHASE_09_9C_IMPL_REPORT.md`).
+//! * **Rust surface** (this crate): safe-Rust host API, unit-tested here and
+//!   usable by tooling (tests, preview drivers). It includes committed-tree
+//!   construction, state/dependency tracking, scheduling and handler/hook
+//!   lifecycle APIs, plus the pure 9C layout module in [`layout`].
 //!
 //! ## Scope (Phase 09)
 //!
-//! Construction and inspection of an in-memory node tree, context paths,
-//! keys, state slots, handler storage and lifecycle-hook registration. The C
-//! ABI remains tree-only; it does not expose a layout or rendering call. This
-//! build does **not** implement reactive updates (9B), rendering (9D), or
-//! generated-C lifecycle/event dispatch. Handler and hook tables can be
-//! invoked explicitly through this Rust host API; OQ-UI-16's erased
-//! escaping-closure representation is resolved by ADR-0020.
+//! The Rust surface implements the runtime's state and reactive scheduling
+//! paths, along with node inspection, context paths, keys, handler storage,
+//! lifecycle hooks, and the in-house fixed-point layout pass. It does not
+//! implement rendering (9D) or generated-C lifecycle/event dispatch. The C
+//! ABI remains tree-only; it does not expose a layout or rendering call.
+//! Handler and hook tables can be invoked explicitly through this Rust host
+//! API; OQ-UI-16's erased escaping-closure representation is resolved by
+//! ADR-0020.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -31,7 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-/// Fixed-point model and deterministic text-measure foundation for 9C layout.
+/// Pure fixed-point layout engine, canonical IR, and deterministic text
+/// metrics for 9C.
 pub mod layout;
 
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.

@@ -1,8 +1,9 @@
 # ADR-0023: Layout Model and Cross-Host Layout Parity
 
 - **Status:** Accepted as-is (approved 2026-12-19, Phase 09 9C).
-  The model and arithmetic decisions are accepted; implementation remains subject
-  to the stop condition recorded in `LAYOUT_ENGINE.md` §7.5.
+  The model and arithmetic decisions are accepted; implementation follows the
+  fixed-size Spacer overflow rule recorded in `LAYOUT_ENGINE.md` §§7.3.1, 7.5,
+  and INV-3.
 - **Date:** 2026-12-19
 - **Related:** ADR-0008 (hybrid rendering, pure-CPU layout), `UI_LANGUAGE.md`
   §§1.2, 4.7, `UI_ARCHITECTURE.md` §§3–4, `NON_FUNCTIONAL_REQUIREMENTS.md`
@@ -10,8 +11,9 @@
   for Android metrics), ADR-0005 (abort on unhandled panic).
 - **Design document:** `docs/ui/LAYOUT_ENGINE.md`.
 - **Resolved alongside acceptance:** OQ-LAY-01 (embedded HarfBuzz target in 9E;
-  deterministic Latin-only stub in 9C), OQ-LAY-05 (recommended defaults),
-  OQ-LAY-09 (recommended defaults), and OQ-LAY-15 (9C producer / 9D consumer).
+  deterministic Latin-only stub in 9C), OQ-LAY-05 (absent alignment = Start;
+  unbounded Stretch = content cross), OQ-LAY-09 (gap/padding defaults = 0;
+  Stack children at top-start), and OQ-LAY-15 (9C producer / 9D consumer).
 - **Still open:** OQ-LAY-02 (host text rendering), OQ-LAY-03, OQ-LAY-04,
   OQ-LAY-06–08, and OQ-LAY-10–14. OQ-UI-20 and OQ-UI-21 stay OPEN.
 
@@ -95,10 +97,12 @@ with custom, native, or hybrid controls.
   in 9E. The 9C Latin stub does not establish production text-geometry parity;
   that portion of NFR-LAY-02 is pending 9E. NFR-LAY-01 box-model parity is
   unconditional in 9C.
-- **Implementation stop condition.** `LAYOUT_ENGINE.md` §7.3.1's bounded
-  main-axis child constraint conflicts with V-LAY-C's oversized fixed Spacer
-  expectation. The implementation must not select a precedence without an
-  explicit resolution; see `reports/PHASE_09_9C_IMPL_REPORT.md`.
+- **Fixed-size overflow rule (approved after clarification).** V-LAY-C takes
+  precedence for `Spacer(Some(s))`: its actual main-axis constraint is tight
+  (`min = max = s`) and it retains that extent even when it exceeds its flow
+  parent's maximum. The parent clamps its own frame and reports `overflow =
+  true`; when parent overflow is false, fixed child extents fit the parent
+  content bound. See `LAYOUT_ENGINE.md` §§7.3.1, 7.5, INV-3.
 - **Layout IR.** 9C produces and versions the schema; 9D/Phase 10 consume it.
   No rendering approach is selected here.
 - **Platform scope.** iOS parity is specified, not verified. iOS is Tier 3
@@ -108,8 +112,8 @@ with custom, native, or hybrid controls.
 
 ## Implementation verification obligations
 
-- Resolve the §7.3.1 / V-LAY-C constraint conflict documented above before
-  measure/arrange behavior is implemented.
+- Test the resolved fixed-size Spacer overflow rule in §7.3.1/INV-3 together
+  with the parent overflow flag and non-overflow constraint case.
 - Hand-derived vectors `V-LAY-A`–`V-LAY-D` (`LAYOUT_ENGINE.md` §13.4) become golden
   tests.
 - Property tests for INV-3 through INV-7 and INV-9.

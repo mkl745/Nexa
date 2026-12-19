@@ -7,6 +7,16 @@
 
 use std::fmt;
 
+mod engine;
+mod ir;
+
+pub use engine::{layout, layout_committed, layout_under_constraints};
+pub use ir::{
+    Align, Axis, Constraints, Direction, LAYOUT_MODEL_VERSION, LayoutBox, LayoutElementKind,
+    LayoutError, LayoutIr, LayoutMeasurements, LayoutNode, LayoutNodeKind, NodeId, NodeIdFrame,
+    Rect, Size, Viewport,
+};
+
 /// Number of layout units in one dp. A layout unit is exactly 1/64 dp.
 pub const LU_PER_DP: i32 = 64;
 

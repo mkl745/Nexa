@@ -1,10 +1,11 @@
 # Layout Engine (Phase 09 9C — Design and Implementation Contract)
 
-- **Status:** Design accepted; implementation is **blocked** on the §7.3 / V-LAY-C
-  main-axis constraint contradiction. The fixed-point conversion and deterministic
-  text-measure foundation exist in `runtime/nexa-ui/src/layout.rs`; the measure/
-  arrange engine and output IR are not yet implemented. See
-  `reports/PHASE_09_9C_IMPL_REPORT.md` for the exact stop question.
+- **Status:** Design accepted; the 9C measure/arrange engine and producer-owned
+  Layout IR are implemented. V-LAY-A through V-LAY-D and the listed local
+  invariant/edge tests pass; see `reports/PHASE_09_9C_IMPL_REPORT.md` for the
+  verified baseline, exact commands, remaining open questions, and platform
+  limits. The approved V-LAY-C rule is recorded in §7.3.1 and INV-3. Production
+  text-geometry parity remains pending 9E.
 - **Date:** 2026-12-19
 - **Owner:** Phase 09 9C (`UI_LANGUAGE.md` §1.2). 9C owns and versions the
   Layout IR schema; 9D and Phase 10 consume it losslessly. 9D may change the
@@ -308,22 +309,36 @@ On each axis, where `padding_total` is `2 × padding` for that axis and
 ### 7.3 Column and Row (flow)
 
 Let `p` be the padding (uniform in the source language). Let `g` be the `gap`
-(absent means `0`, see OQ-LAY-09). Let `children` be the flattened child list
-(§5.8).
+(absent means `0`, as resolved under OQ-LAY-09). Let `children` be the flattened
+child list (§5.8).
 
 **Measure:**
 
-1. Measure each child in source order with the **same** constraint on the cross
-   axis (`max` = content cross maximum) and the **same** constraint on the main
-   axis (`max` = content main maximum, unbounded if the parent is unbounded).
-   Each child is measured against the full content box, not against the space
-   remaining after its siblings. Siblings therefore never affect a child's
-   constraint, and the result does not depend on the order of measurement.
-   *[Proposed.]*
-2. Children with `align = Stretch` are measured in a second pass (§7.3.2).
-3. `content_main = sum(child_main) + g × (n − 1)` for `n ≥ 1`, and `0` for `n = 0`.
-   `content_cross = max(child_cross)` over non-stretch children, `0` if none.
-4. The box size comes from §7.2.
+1. Measure ordinary children in source order with the **same** cross-axis
+   constraint (`min = 0`, `max` = the parent's content cross maximum) and the
+   same main-axis constraint (`min = 0`, `max` = the parent's content main
+   maximum, unbounded when the parent is unbounded). Each is measured against
+   the full content box, not the space remaining after siblings, so siblings
+   never affect another ordinary child's constraint.
+2. A flow child `Spacer(size: Some(s))` has an explicit fixed main-axis extent.
+   Its **actual child constraint** is tight on that axis (`min = max = s`),
+   even when `s` exceeds the parent's bounded main-axis maximum. Its cross-axis
+   constraint is the same as other children, or tight to the content cross
+   size when `align = Stretch`. The Spacer keeps its requested extent; it is
+   not clamped or shrunk to the parent's main-axis maximum. All children are
+   still measured independently of remaining sibling space.
+3. Children with `align = Stretch` are measured in a second pass (§7.3.2).
+4. `content_main = sum(child_main) + g × (n − 1)` for `n ≥ 1`, and `0` for
+   `n = 0`. `content_cross = max(child_cross)` over non-stretch children, `0`
+   if none. The parent computes its size by clamping `content_size + padding`
+   against its constraints (§7.2).
+5. If fixed child extents make aggregate content exceed a bounded parent
+   maximum, the **parent** sets `overflow = true` and clamps its own frame to
+   that maximum; fixed children retain their measured frames and may extend
+   beyond the parent content box (V-LAY-C). `overflow = false` means aggregate
+   content does not exceed the bounded maximum; fixed main-axis children
+   therefore remain within the parent's content bounds. This is the approved
+   9C-impl resolution for the §7.3.1 / INV-3 case.
 
 #### 7.3.1 Cross alignment
 
@@ -332,7 +347,7 @@ clamp below):
 
 | `align` | Cross offset |
 |---|---|
-| `Start` (or absent, see OQ-LAY-05) | `0` (inline-start for `Column`; top for `Row`) |
+| `Start` (or absent, as resolved under OQ-LAY-05) | `0` (inline-start for `Column`; top for `Row`) |
 | `Center` | `floor(free / 2)` (§5.4) |
 | `End` | `free` |
 | `Stretch` | the child is measured again with tight cross constraint `= content_cross` (§7.3.2) |
@@ -350,8 +365,9 @@ is known from non-stretch children. The container's cross content size is
 computed first from the non-stretch children (stretch children contribute
 zero). Each stretch child is then measured with a tight cross constraint equal
 to that content cross size. This removes the circular dependency between a
-stretch child and its container. The behaviour when the cross maximum is
-unbounded is **[OPEN OQ-LAY-05]**.
+stretch child and its container. As resolved under OQ-LAY-05, an unbounded
+cross maximum uses the computed content cross extent (zero when there are no
+non-stretch children).
 
 **Arrange:** the main-axis cursor starts at the padding start and advances by
 each child's main size plus `g`. Children are packed from the start. There is no
@@ -368,22 +384,18 @@ handle silently.
 
 If `content_size + padding_total > max` on an axis (bounded `max`):
 
-- the box's size on that axis is `max` (the clamp), and
+- the box's size on that axis is `max` (the clamp),
 - `overflow = true` on that axis for that box, and
-- children are still positioned using the full content size. They extend beyond
-  the box.
+- children are still positioned using the full measured content size. Explicit
+  fixed-size flow children such as `Spacer(Some(s))` keep their size and may
+  extend beyond the parent's frame; the parent overflow flag reports this
+  exceeded bound. Ordinary children use the constraints specified in §7.3.
 
+When `overflow = false`, aggregate content is within the bounded parent maximum,
+and fixed-size main-axis children remain inside the parent's content bounds.
 Overflow is **visible** unless the box is inside a `Scroll` viewport, where it
 is clipped (§7.6). Each overflow emits a lint or diagnostic whose code is
 allocated in OQ-LAY-12.
-
-**9C-impl stop condition (unresolved):** §7.3.1 says a flow child receives the
-parent's bounded main-axis maximum, which together with INV-3 requires its frame
-to fit that maximum. V-LAY-C (§13.4) instead requires a fixed `Spacer(25 dp)`
-child to keep height 25 dp inside a 20 dp `Column`, with the parent reporting
-overflow. Those outcomes cannot both hold for the same child constraint. 9C
-must not silently choose a precedence; see the exact question in
-`reports/PHASE_09_9C_IMPL_REPORT.md`.
 
 ### 7.6 Scroll
 
@@ -396,8 +408,12 @@ must not silently choose a precedence; see the exact question in
   case is **[OPEN OQ-LAY-06]**.
 - The scroll offset is **not** part of the layout function. Its value and owner
   are **[OPEN OQ-LAY-06]**. A scroll offset is an input, not a result of layout.
-- Output sets `clip` to the scroll box viewport, and positions the child at
-  `viewport_origin − offset`.
+- Output sets `clip` to the scroll box viewport. The offset is a non-negative
+  distance from logical scroll start: for vertical scrolling,
+  `child_y = viewport.y − offset`; for horizontal LTR,
+  `child_x = viewport.x − offset`; for horizontal RTL,
+  `child_x = viewport.x + viewport.w − child.w + offset`. The horizontal RTL
+  form preserves the mirror invariant (INV-7).
 
 ### 7.7 Stack (overlay)
 
@@ -406,8 +422,8 @@ must not silently choose a precedence; see the exact question in
 - Each child is measured with constraint `max = content max` on both axes.
   *[Proposed.]*
 - `content_w = max(child_w)` and `content_h = max(child_h)`; `0` with no children.
-- All children are placed at the content origin (top-start). *[Proposed;
-  OQ-LAY-09 covers the alternatives.]*
+- All children are placed at the content origin (top-start), as resolved under
+  OQ-LAY-09.
 
 ### 7.8 Fragment
 
@@ -419,7 +435,10 @@ in place (§5.8), so a `Fragment` is transparent to layout. *[Decided:
 
 - `Spacer(size: Option<F32>)`: `size = Some(s)` gives extent `s` along the
   **parent's** main axis and `0` along the cross axis. The parent-axis dependence
-  is **[Proposed]**. `None` is **[OPEN OQ-LAY-03]**.
+  is **[Proposed]**. `None` is **[OPEN OQ-LAY-03]**. A nonzero fixed Spacer
+  outside a flow parent has no main axis (for example, in a Stack or at a
+  single-node root); 9C returns a typed layout error rather than inventing an
+  axis. `Some(0)` remains a zero-size box.
 - `Text(text, role)`: intrinsic size from the text measurement (§8) with
   `max_width` equal to the constraint maximum on the inline axis.
   **[OPEN OQ-LAY-07]** font size per `role`, line height, wrapping, truncation.
@@ -521,8 +540,8 @@ settled here.
 
 | Element | Property | Type | Semantics | Status |
 |---|---|---|---|---|
-| `Column` / `Row` | `gap` | `Option<F32>` | Space between children along the main axis. Absent is `0`. | Decided shape; absent default OQ-LAY-09 |
-| `Column` / `Row` | `padding` | `Option<F32>` | Uniform inset on all four edges. | Decided shape; absent default OQ-LAY-09 |
+| `Column` / `Row` | `gap` | `Option<F32>` | Space between children along the main axis. Absent is `0`. | Decided shape; default resolved under OQ-LAY-09 |
+| `Column` / `Row` | `padding` | `Option<F32>` | Uniform inset on all four edges. | Decided shape; default resolved under OQ-LAY-09 |
 | `Column` / `Row` | `align` | `Option<ui::Align>` | Cross-axis alignment (§7.3.1). | Decided shape; semantics §7.3 |
 | `Stack` | `padding` | `Option<F32>` | As for flow. | Decided shape |
 | `Scroll` | `axis` | `Option<ui::Axis>` | Scroll axis. | OQ-LAY-06 |
@@ -562,7 +581,7 @@ Each invariant is required of every implementation and is a test target (§13).
 |---|---|
 | INV-1 | **Purity.** Output depends only on the §3 inputs (LAY-R-01). |
 | INV-2 | **Bitwise determinism.** Equal inputs give equal serialized output (LAY-R-02). |
-| INV-3 | **Constraint compliance.** Every box size lies within the constraint it was measured against (§7.1). |
+| INV-3 | **Constraint compliance.** Every box size lies within its actual measurement constraint (§7.1, §7.3.1). Ordinary flow children receive the parent's content maximum; a fixed-size `Spacer(Some(s))` receives a tight main-axis constraint `min = max = s`, even when `s` exceeds that parent maximum. The parent clamps its own frame and sets `overflow = true` when aggregate content exceeds its bound. Therefore `overflow = false` on a flow parent guarantees its aggregate content and fixed-size child extents do not exceed that parent bound; `overflow = true` explicitly declares the excess. |
 | INV-4 | **Non-negative geometry.** `w ≥ 0` and `h ≥ 0`. A negative offset or extent is a violated invariant. |
 | INV-5 | **Containment or declared overflow.** A child lies within its parent's content box, or the parent has `overflow = true` on that axis, or the parent is a `Scroll` with a clip. |
 | INV-6 | **Fragment transparency.** Wrapping children in a `Fragment` gives identical geometry to not wrapping them. |
@@ -678,8 +697,9 @@ default is OPEN (OQ-LAY-06).
   `0` across it. It is positioned at `y = 0 − offset`, and the offset is `0` here.
 - The child extends beyond the clip (`25 > 20`). Renderers must clip it.
 
-These vectors constrain implementations. Their expected bytes are produced
-by the implementation test and compared with these values before merge.
+These vectors constrain implementations. The 9C tests compare the required
+raw-LU frames and child positions; V-LAY-C additionally locks canonical JSON
+bytes.
 
 ---
 
@@ -687,9 +707,10 @@ by the implementation test and compared with these values before merge.
 
 ### 14.1 Baseline status
 
-**No layout measurement exists.** No layout implementation exists. This document
-records **no** timing, memory, or throughput figure. Every figure appears only
-after measurement, following `PERFORMANCE_TARGETS.md` §3.
+**No performance measurement exists.** The in-house 9C implementation is now
+present, but this document records **no** timing, memory, or throughput figure.
+Every performance figure appears only after measurement, following
+`PERFORMANCE_TARGETS.md` §3.
 
 ### 14.2 What is measured
 
@@ -738,10 +759,11 @@ a failing test, not a performance matter.
 
 ---
 
-## 16. Handoff to 9C-impl
+## 16. 9C implementation handoff
 
-The approved design decisions unblock 9C-impl, but the measure/arrange engine
-is **currently blocked** by the explicit §7.3 / V-LAY-C constraint conflict.
-The exact question and implementation status are in
-`reports/PHASE_09_9C_IMPL_REPORT.md`. Do not start 9D until that blocker is
-resolved and the Layout IR producer/tests are complete.
+The approved design decisions, including V-LAY-C precedence for fixed-size
+Spacers, are implemented and verified for the supported 9C contract. The
+producer/schema gate is complete; full 9D rendering remains blocked by OQ-LAY-02
+(host use of measured text and line breaks) and other deferred policies listed
+in `reports/PHASE_09_9C_IMPL_REPORT.md`. No 9D implementation is part of this
+handoff.
