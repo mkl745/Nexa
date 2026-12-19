@@ -46,6 +46,10 @@ pub mod graphics;
 /// Accessibility: Semantics IR v1 and the focus model (Phase 09 9E).
 pub mod a11y;
 
+/// Rendering architecture: Scene builder, display list, renderer interface,
+/// hit-testing, and input dispatch (Phase 09 9D).
+pub mod render;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
