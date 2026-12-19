@@ -298,6 +298,16 @@ uint64_t nx_ui_context_root(void) {
 }
 
 uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key) {
+    /* Intern `(parent, slot, key)` so repeated renders of the same component
+     * resolve to the same instance identity (UI_LANGUAGE §4.6 / §9.3.2),
+     * matching the Rust mirror's path-equality `Context`. */
+    for (size_t i = 0; i < nxui_ctxs.len; i++) {
+        const nx_ui_ctx_rec *existing = &nxui_ctxs.items[i];
+        if (existing->parent == ctx && existing->slot == slot &&
+            existing->key == key) {
+            return (uint64_t)(i + 1);
+        }
+    }
     nxui_ctxs.items = nxui_grow(nxui_ctxs.items, &nxui_ctxs.cap, nxui_ctxs.len,
                                 sizeof(nx_ui_ctx_rec));
     nx_ui_ctx_rec *rec = &nxui_ctxs.items[nxui_ctxs.len++];
@@ -308,13 +318,7 @@ uint64_t nx_ui_context_child(uint64_t ctx, uint64_t slot, uint64_t key) {
 }
 
 uint64_t nx_ui_context_keyed(uint64_t ctx, uint64_t key) {
-    nxui_ctxs.items = nxui_grow(nxui_ctxs.items, &nxui_ctxs.cap, nxui_ctxs.len,
-                                sizeof(nx_ui_ctx_rec));
-    nx_ui_ctx_rec *rec = &nxui_ctxs.items[nxui_ctxs.len++];
-    rec->parent = ctx;
-    rec->slot = 0;
-    rec->key = key;
-    return (uint64_t)nxui_ctxs.len;
+    return nx_ui_context_child(ctx, 0, key);
 }
 
 /* -- context tree navigation (STATE_MODEL §5 / 9B.3c-1) ------------------ */

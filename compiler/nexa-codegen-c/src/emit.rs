@@ -2401,6 +2401,7 @@ impl<'a> CEmitter<'a> {
                         "    {dst} = nx_ui_element({ctx}, \"{name}\", 0, NULL);"
                     );
                 } else {
+                    let mut moved_cleanup: Vec<String> = Vec::new();
                     let _ = writeln!(self.out, "    {{ nx_ui_prop _up{h}[{n}];");
                     for (i, (pname, (expr, ty))) in
                         prop_names.iter().zip(args[1..].iter()).enumerate()
@@ -2409,11 +2410,58 @@ impl<'a> CEmitter<'a> {
                             return;
                         };
                         let _ = writeln!(self.out, "        _up{h}[{i}] = {init};");
+                        // `lower_ui_operand` moves by-value operands into an
+                        // untracked temp; release moved Handler/Nodes buffers
+                        // after `nx_ui_element` retains/copies them (9B.3c-2).
+                        let (base, deref) = self.strip_ref_ty(*ty);
+                        if !deref {
+                            let inner_ty = match *self.types().get(base) {
+                                MirTy::Adt(aid)
+                                    if self.types().adt(aid).role == AdtRole::Option =>
+                                {
+                                    self.types()
+                                        .adt(aid)
+                                        .variants
+                                        .iter()
+                                        .find(|v| !v.fields.is_empty())
+                                        .map(|v| v.fields[0])
+                                }
+                                _ => Some(base),
+                            };
+                            if let Some(it) = inner_ty {
+                                match *self.types().get(it) {
+                                    MirTy::Adt(aid)
+                                        if self.is_ui_handle_adt(aid)
+                                            && self
+                                                .types()
+                                                .adt(aid)
+                                                .display_name
+                                                .split('<')
+                                                .next()
+                                                == Some("Handler") =>
+                                    {
+                                        moved_cleanup.push(format!(
+                                            "if (_up{h}[{i}].kind == NX_UIV_HANDLER) nx_ui_handler_drop(_up{h}[{i}].v.handle);"
+                                        ));
+                                    }
+                                    MirTy::Vec(elem) if self.is_ui_handle_ty(elem) => {
+                                        moved_cleanup.push(format!(
+                                            "if (_up{h}[{i}].kind == NX_UIV_NODES) nx_free(_up{h}[{i}].v.nodes.ptr);"
+                                        ));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                     let _ = writeln!(
                         self.out,
-                        "        {dst} = nx_ui_element({ctx}, \"{name}\", {n}, _up{h}); }}"
+                        "        {dst} = nx_ui_element({ctx}, \"{name}\", {n}, _up{h});"
                     );
+                    for stmt in moved_cleanup {
+                        let _ = writeln!(self.out, "        {stmt}");
+                    }
+                    let _ = writeln!(self.out, "    }}");
                 }
             }
             RuntimeOp::UiContextChild => {
