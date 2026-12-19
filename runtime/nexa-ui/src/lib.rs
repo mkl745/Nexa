@@ -1111,6 +1111,55 @@ struct StateSlotRecord {
     destroy: Option<Box<dyn FnOnce()>>,
 }
 
+/// Runtime-owned input event (mirror of the C `nx_ui_event`, STATE_MODEL
+/// §7.1 / 9B.4): identifies the target committed element and the event
+/// kind/property name, and carries the owned payload bytes.
+///
+/// The C ABI targets elements by arena node handle; the safe-Rust mirror
+/// targets them by the element's exact [`Context`] (its `(slot, key)` frame).
+/// `value_drop` is the in-place type-specific value destruction glue; see
+/// [`UiRuntime::event_dispatch`] for the routed/discarded drop semantics.
+pub struct Event {
+    /// Target committed element identity.
+    pub target: Context,
+    /// Event property name (`"on_click"`).
+    pub kind: String,
+    /// Owned event value bytes (must match the handler's event type).
+    pub payload: Vec<u8>,
+    /// Type-specific value drop glue, or `None` for trivially copyable
+    /// payloads.
+    pub value_drop: Option<Box<dyn FnOnce(Vec<u8>)>>,
+}
+
+impl Event {
+    /// Build a runtime-owned event payload (mirror of `nx_ui_event_make`).
+    #[must_use]
+    pub fn make(
+        target: Context,
+        kind: &str,
+        payload: Vec<u8>,
+        value_drop: Option<Box<dyn FnOnce(Vec<u8>)>>,
+    ) -> Self {
+        Self {
+            target,
+            kind: kind.to_string(),
+            payload,
+            value_drop,
+        }
+    }
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Event")
+            .field("target", &self.target)
+            .field("kind", &self.kind)
+            .field("payload", &self.payload)
+            .field("has_value_drop", &self.value_drop.is_some())
+            .finish()
+    }
+}
+
 /// The UI runtime: arenas/registries backing the builtins, plus the
 /// builtins themselves. One instance per host (tests, preview driver);
 /// generated C talks to the C ABI instead, which holds equivalent
@@ -1119,6 +1168,7 @@ struct StateSlotRecord {
 pub struct UiRuntime {
     states: Vec<StateSlotRecord>,
     next_handler: Handle,
+    handlers: HandlerTable,
     hooks: HookTable,
     dependencies: DependencyTable,
     renderers: BTreeMap<ComponentInstanceId, RenderCallback>,
@@ -1133,6 +1183,7 @@ impl std::fmt::Debug for UiRuntime {
         f.debug_struct("UiRuntime")
             .field("states", &self.states.len())
             .field("next_handler", &self.next_handler)
+            .field("handlers", &self.handlers)
             .field("hooks", &self.hooks.len())
             .field("dependencies", &self.dependencies)
             .field("renderers", &self.renderers.len())
@@ -1322,6 +1373,15 @@ impl UiRuntime {
         f: impl Fn(&mut UiRuntime, &Context) -> Option<Node> + 'static,
     ) {
         self.renderers.insert(ctx.clone(), Rc::new(f));
+    }
+
+    /// Invoke a registered render closure directly — host composition of a
+    /// nested component inside its parent's render (the mirror of a
+    /// generated `Child()` call running the child's render within the
+    /// parent's render frame).
+    pub fn render_component(&mut self, ctx: &Context) -> Option<Node> {
+        let f = self.renderers.get(ctx).cloned()?;
+        f(self, ctx)
     }
 
     /// Remove a component's registered render callback (mirror of
@@ -1660,10 +1720,218 @@ impl UiRuntime {
     pub fn hook_registered(&self, ctx: &Context, kind: HookKind) -> bool {
         self.hooks.is_registered(ctx, kind)
     }
+
+    /// Shared access to the ADR-0020 erased-handler table used by
+    /// [`UiRuntime::event_dispatch`] routing (test/preview wiring of
+    /// `PropValue::Handler` properties).
+    #[must_use]
+    pub fn handlers(&self) -> &HandlerTable {
+        &self.handlers
+    }
+
+    /// `nx_ui_event_dispatch` (STATE_MODEL §7.1): resolve `(target, kind)`
+    /// against the last committed tree and invoke the stored `on_*` handler
+    /// through the ADR-0020 table. Returns `true` when a handler was invoked,
+    /// `false` when the event was discarded (unmounted/detached target,
+    /// unknown kind, or absent optional handler — the handler is not called).
+    ///
+    /// The mirror's erased adapters borrow the payload bytes
+    /// (`Fn(&[u8])`), so the runtime-owned value is destroyed exactly once by
+    /// dispatch in both the routed and discarded paths via `value_drop`. The
+    /// C ABI instead transfers the value into the invocation (§14.1: the
+    /// closure is invoked with `E` by value) and runs `payload_drop` only on
+    /// discard and stale rejection — the drop side of that transfer belongs
+    /// to the frozen Core call-argument ownership path (see
+    /// KNOWN_LIMITATIONS.md, 5th Core debt).
+    pub fn event_dispatch(&self, ev: Event) -> bool {
+        let Event {
+            target,
+            kind,
+            payload,
+            value_drop,
+        } = ev;
+        let mut routed: Option<Handle> = None;
+        if let Some((_, root)) = self.root.as_ref()
+            && let Some(node) = find_node_by_ctx(root, &target)
+        {
+            for (name, value) in &node.props {
+                if name == &kind
+                    && let PropValue::Handler(handle) = value
+                {
+                    // A `None`/absent optional handler is `PropValue::None`;
+                    // a null handle is not invocable (mirrors the C discard).
+                    if *handle != 0 {
+                        routed = Some(*handle);
+                    }
+                    break;
+                }
+            }
+        }
+        let Some(handle) = routed else {
+            if let Some(drop) = value_drop {
+                drop(payload);
+            }
+            return false;
+        };
+        self.handlers.call(handle, &payload);
+        if let Some(drop) = value_drop {
+            drop(payload);
+        }
+        true
+    }
+
+    /// `nx_ui_tree_shutdown` (9B.4): tear down the whole committed tree —
+    /// unmounts every component instance parent-before-children (§8.1),
+    /// clears hooks, drops state slots in reverse declaration order, removes
+    /// dependency edges, and unregisters render closures. No-op without a
+    /// committed tree.
+    pub fn tree_shutdown(&mut self) {
+        assert!(
+            self.dependencies.inner.borrow().render_stack.is_empty(),
+            "tree_shutdown called during active render"
+        );
+        assert!(!self.executing, "tree_shutdown called reentrantly");
+        self.executing = true;
+        let mut comps: Vec<ComponentInstanceId> = std::mem::take(&mut self.mounted).into_iter().collect();
+        // §8.1: unmount runs parent before children.
+        comps.sort_by(|a, b| a.depth().cmp(&b.depth()).then_with(|| a.cmp(b)));
+        for ctx in &comps {
+            self.hooks.invoke(ctx, HookKind::Unmount);
+        }
+        for ctx in &comps {
+            self.hooks.clear(ctx, HookKind::Mount);
+            self.hooks.clear(ctx, HookKind::Update);
+            self.hooks.clear(ctx, HookKind::Unmount);
+            self.destroy_states_for_ctx(ctx);
+            self.dependencies.remove_component(ctx);
+            self.component_unregister(ctx);
+        }
+        self.root = None;
+        self.executing = false;
+    }
+
+    /// Fire `on mount` for every component instance of a freshly committed
+    /// tree in §8.1 post-order (children first, siblings in source order),
+    /// reusing the hook-ordering machinery of [`UiRuntime::schedule_execute`].
+    fn fire_initial_mounts(&self) {
+        let Some((_, root)) = self.root.as_ref() else {
+            return;
+        };
+        let mut by_path: BTreeMap<Vec<usize>, Vec<ComponentInstanceId>> = BTreeMap::new();
+        for ctx in &self.mounted {
+            if let Some(p) = find_component_path(root, ctx) {
+                by_path.entry(p).or_default().push(ctx.clone());
+            }
+        }
+        for list in by_path.values_mut() {
+            list.sort_by(|a, b| b.depth().cmp(&a.depth()).then_with(|| a.cmp(b)));
+        }
+        let mut hook_order: Vec<ComponentInstanceId> = Vec::new();
+        let mut path_buf = Vec::new();
+        collect_post_order_hooks(root, &mut path_buf, &by_path, &mut hook_order);
+        for ctx in &self.mounted {
+            if !hook_order.contains(ctx) {
+                hook_order.push(ctx.clone());
+            }
+        }
+        for ctx in &hook_order {
+            self.hooks.invoke(ctx, HookKind::Mount);
+        }
+    }
+
+    /// Provisional `ui::run` (STATE_MODEL §13.2 / OQ-UI-21 — documented
+    /// provisional contract per the 9B.4 re-run authorization; OQ-UI-21
+    /// stays OPEN). Blocking; returns `i32` (0 clean, 1 initial-render
+    /// failure). One root per call. Owns the application task scope
+    /// (ADR-0011; no `ui::spawn` exists before 9B.5, so nothing cancels).
+    ///
+    /// Runs the initial render and install, fires `on mount` (§8.1
+    /// post-order), then loops: one input event per iteration —
+    /// [`UiRuntime::event_dispatch`] then one [`UiRuntime::schedule_execute`]
+    /// frame tick. The loop ends when `pump` returns `None` (host
+    /// termination) or the committed root unmounts (§5.3). Pending frames
+    /// scheduled by hook writes (§5.1) are drained at shutdown under the
+    /// §5.3 runaway guard (panic after 50 consecutive input-free frames,
+    /// naming the pending component). Shutdown runs
+    /// [`UiRuntime::tree_shutdown`].
+    ///
+    /// The C pump can also fail with a nonzero status (return 2); the Rust
+    /// pump reports errors through its own captured state instead.
+    pub fn run(
+        &mut self,
+        root_ctx: &Context,
+        render: impl Fn(&mut UiRuntime, &Context) -> Option<Node> + 'static,
+        mut pump: impl FnMut(&mut UiRuntime) -> Option<Event>,
+    ) -> i32 {
+        assert!(
+            self.dependencies.inner.borrow().render_stack.is_empty(),
+            "run called during active render"
+        );
+        assert!(!self.executing, "run called reentrantly");
+        self.component_register(root_ctx, render);
+        let render_fn = self
+            .renderers
+            .get(root_ctx)
+            .cloned()
+            .expect("render closure just registered");
+        let node = render_fn(self, root_ctx);
+        let Some(node) = node else {
+            // A failed initial render leaves no committed tree (nonzero).
+            self.component_unregister(root_ctx);
+            return 1;
+        };
+        self.tree_set_root(root_ctx, node);
+        self.fire_initial_mounts();
+
+        loop {
+            if self.root.is_none() {
+                break; /* root unmounted ends the loop (§5.3) */
+            }
+            let Some(ev) = pump(self) else {
+                break;
+            };
+            let _ = self.event_dispatch(ev);
+            self.schedule_execute();
+        }
+
+        // Drain frames pending from hook writes (§5.1) with the §5.3
+        // provisional runaway guard (N = 50 input-free frames).
+        let mut drained = 0usize;
+        while self.root.is_some() && self.dependencies.dirty_count() > 0 {
+            if drained >= 50 {
+                let culprit = self
+                    .dependencies
+                    .dirty_components()
+                    .into_iter()
+                    .next()
+                    .map_or_else(|| "<unknown>".to_string(), |c| format!("{c:?}"));
+                panic!(
+                    "ui frame loop exceeded 50 consecutive input-free frames \
+                     (runaway update loop); pending component {culprit}"
+                );
+            }
+            self.schedule_execute();
+            drained += 1;
+        }
+
+        self.tree_shutdown();
+        0
+    }
 }
 
 fn entry_covers(entry: &Context, ctx: &Context) -> bool {
     entry == ctx || entry.is_ancestor_of(ctx)
+}
+
+/// Pre-order search for the node built under exactly `ctx` (dispatch target
+/// resolution for [`Event::target`]).
+fn find_node_by_ctx<'a>(node: &'a Node, ctx: &Context) -> Option<&'a Node> {
+    if &node.ctx == ctx {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_node_by_ctx(child, ctx))
 }
 
 fn find_component_path(node: &Node, ctx: &Context) -> Option<Vec<usize>> {
@@ -3230,5 +3498,495 @@ mod tests {
         let root = Context::root();
         rt.render_begin(&root);
         let _ = rt.schedule_execute();
+    }
+
+    // -- 9B.4 (re-run): provisional ui::run, event dispatch, lifecycle ------
+
+    use std::cell::Cell;
+
+    /// Counts drops of captured hook/state/handler environments.
+    struct DropCounter(Rc<Cell<i32>>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    #[test]
+    fn run_initial_render_mount_and_shutdown() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let child = root.child(1, Key::none());
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+
+        let c_log = Rc::clone(&log);
+        let child_ctx = child.clone();
+        rt.component_register(&child, move |rt, _ctx| {
+            c_log.borrow_mut().push("render:child".into());
+            rt.hook_mount(&child_ctx, {
+                let l = Rc::clone(&c_log);
+                move || l.borrow_mut().push("M:child".into())
+            });
+            rt.hook_unmount(&child_ctx, {
+                let l = Rc::clone(&c_log);
+                move || l.borrow_mut().push("X:child".into())
+            });
+            Some(rt.element(
+                &child_ctx.child(0, Key::none()),
+                "Text",
+                vec![("text".into(), PropValue::Str("kid".into()))],
+            ))
+        });
+
+        let r_log = Rc::clone(&log);
+        let root_ctx = root.clone();
+        let child_for_root = child.clone();
+        let rc = rt.run(
+            &root,
+            move |rt, _ctx| {
+                r_log.borrow_mut().push("render:root".into());
+                rt.hook_mount(&root_ctx, {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("M:root".into())
+                });
+                rt.hook_unmount(&root_ctx, {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("X:root".into())
+                });
+                let kid = rt
+                    .render_component(&child_for_root)
+                    .expect("child render succeeds");
+                Some(rt.element(
+                    &root_ctx.child(0, Key::none()),
+                    "Column",
+                    vec![("children".into(), PropValue::Nodes(vec![kid]))],
+                ))
+            },
+            |_| None,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "render:root",
+                "render:child",
+                "M:child", // §8.1 post-order: children first
+                "M:root",
+                "X:root", // §8.1: unmount parent before children
+                "X:child",
+            ]
+        );
+        assert!(rt.tree_root().is_none());
+        // Shutdown cleared the hooks.
+        assert!(!rt.hook_registered(&root, HookKind::Mount));
+        assert!(!rt.hook_registered(&child, HookKind::Unmount));
+    }
+
+    #[test]
+    fn run_dispatch_state_write_rerender_update() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let btn_ctx = root.child(0, Key::none());
+        let counts = Rc::new(RefCell::new(Vec::new()));
+
+        let r_log = Rc::clone(&log);
+        let btn_for_render = btn_ctx.clone();
+        let pump_btn = btn_ctx.clone();
+        let pump_counts = Rc::clone(&counts);
+        let mut step = 0;
+        let rc = rt.run(
+            &root,
+            move |rt, ctx| {
+                let count = rt.state_slot(ctx, 0, || 0i32);
+                rt.hook_mount(&ctx.clone(), {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("M".into())
+                });
+                rt.hook_update(&ctx.clone(), {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("U".into())
+                });
+                let handler_state = count.clone();
+                let handle = rt.handlers().new_erased(move |_: &[u8]| {
+                    handler_state.set(handler_state.get() + 1);
+                });
+                let btn = rt.element(
+                    &btn_for_render,
+                    "Button",
+                    vec![
+                        ("label".into(), PropValue::Str("click".into())),
+                        ("on_click".into(), PropValue::Handler(handle)),
+                    ],
+                );
+                let mut kids = vec![btn];
+                if count.get() > 0 {
+                    kids.push(rt.element(
+                        &ctx.child(1, Key::none()),
+                        "Text",
+                        vec![("text".into(), PropValue::Str("clicked".into()))],
+                    ));
+                }
+                Some(rt.element(
+                    &ctx.child(2, Key::none()),
+                    "Column",
+                    vec![("children".into(), PropValue::Nodes(kids))],
+                ))
+            },
+            move |rt| {
+                pump_counts
+                    .borrow_mut()
+                    .push(rt.tree_root().map_or(0, Node::count));
+                if step == 0 {
+                    step += 1;
+                    Some(Event::make(pump_btn.clone(), "on_click", Vec::new(), None))
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(rc, 0);
+        // Column + Button -> +conditional Text after the handler's write.
+        assert_eq!(*counts.borrow(), vec![2, 3]);
+        assert_eq!(*log.borrow(), vec!["M", "U"]);
+    }
+
+    #[test]
+    fn run_multi_event_two_handlers_independent_state() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let ctx_a = root.child(0, Key::none());
+        let ctx_b = root.child(1, Key::none());
+        let calls_a = Rc::new(Cell::new(0));
+        let calls_b = Rc::new(Cell::new(0));
+
+        let r_log = Rc::clone(&log);
+        let ca = Rc::clone(&calls_a);
+        let cb = Rc::clone(&calls_b);
+        let render_a = ctx_a.clone();
+        let render_b = ctx_b.clone();
+        let pump_a = ctx_a.clone();
+        let pump_b = ctx_b.clone();
+        let final_count = Rc::new(Cell::new(0));
+        let fc = Rc::clone(&final_count);
+        let mut step = 0;
+        let rc = rt.run(
+            &root,
+            move |rt, ctx| {
+                rt.hook_update(&ctx.clone(), {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("U".into())
+                });
+                let state_a = rt.state_slot(ctx, 0, || 0i32);
+                let state_b = rt.state_slot(ctx, 1, || 0i32);
+                let ca = Rc::clone(&ca);
+                let sa = state_a.clone();
+                let ha = rt.handlers().new_erased(move |_: &[u8]| {
+                    ca.set(ca.get() + 1);
+                    sa.set(sa.get() + 1);
+                });
+                let cb = Rc::clone(&cb);
+                let sb = state_b.clone();
+                let hb = rt.handlers().new_erased(move |_: &[u8]| {
+                    cb.set(cb.get() + 1);
+                    sb.set(sb.get() + 1);
+                });
+                let btn_a = rt.element(
+                    &render_a,
+                    "Button",
+                    vec![
+                        ("label".into(), PropValue::Str("a".into())),
+                        ("on_click".into(), PropValue::Handler(ha)),
+                    ],
+                );
+                let btn_b = rt.element(
+                    &render_b,
+                    "Button",
+                    vec![
+                        ("label".into(), PropValue::Str("b".into())),
+                        ("on_click".into(), PropValue::Handler(hb)),
+                    ],
+                );
+                let mut kids = vec![btn_a, btn_b];
+                if state_a.get() > 0 {
+                    kids.push(rt.element(
+                        &ctx.child(2, Key::none()),
+                        "Text",
+                        vec![("text".into(), PropValue::Str("a-hit".into()))],
+                    ));
+                }
+                if state_b.get() > 0 {
+                    kids.push(rt.element(
+                        &ctx.child(3, Key::none()),
+                        "Text",
+                        vec![("text".into(), PropValue::Str("b-hit".into()))],
+                    ));
+                }
+                Some(rt.element(
+                    &ctx.child(4, Key::none()),
+                    "Column",
+                    vec![("children".into(), PropValue::Nodes(kids))],
+                ))
+            },
+            move |rt| match step {
+                0 => {
+                    step += 1;
+                    Some(Event::make(pump_a.clone(), "on_click", Vec::new(), None))
+                }
+                1 => {
+                    step += 1;
+                    Some(Event::make(pump_b.clone(), "on_click", Vec::new(), None))
+                }
+                _ => {
+                    fc.set(rt.tree_root().map_or(0, Node::count));
+                    None
+                }
+            },
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(calls_a.get(), 1);
+        assert_eq!(calls_b.get(), 1);
+        // One update render per event; both independent Texts appeared.
+        assert_eq!(log.borrow().iter().filter(|l| *l == "U").count(), 2);
+        assert_eq!(final_count.get(), 5);
+    }
+
+    #[test]
+    fn run_unmount_clears_hooks_and_drops_state() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let state_drops = Rc::new(Cell::new(0));
+        let hook_drops = Rc::new(Cell::new(0));
+
+        let sd = Rc::clone(&state_drops);
+        let hd = Rc::clone(&hook_drops);
+        let rc = rt.run(
+            &root,
+            move |rt, ctx| {
+                rt.state_slot(ctx, 0, || DropCounter(sd.clone()));
+                let h1 = DropCounter(Rc::clone(&hd));
+                rt.hook_mount(&ctx.clone(), move || {
+                    let _ = &h1;
+                });
+                let h2 = DropCounter(Rc::clone(&hd));
+                rt.hook_unmount(&ctx.clone(), move || {
+                    let _ = &h2;
+                });
+                Some(rt.element(
+                    &ctx.child(0, Key::none()),
+                    "Text",
+                    vec![("text".into(), PropValue::Str("x".into()))],
+                ))
+            },
+            |_| None,
+        );
+        assert_eq!(rc, 0);
+        // Hooks cleared at shutdown (drop glue exactly once per registration).
+        assert_eq!(hook_drops.get(), 2);
+        // State slots dropped exactly once at teardown.
+        assert_eq!(state_drops.get(), 1);
+    }
+
+    #[test]
+    fn run_empty_dirty_noop_no_events_and_failed_initial_render() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let btn_ctx = root.child(0, Key::none());
+
+        // (a) No events: clean run.
+        let rc = rt.run(
+            &root,
+            |rt, ctx| {
+                Some(rt.element(
+                    &ctx.child(1, Key::none()),
+                    "Text",
+                    vec![("text".into(), PropValue::Str("t".into()))],
+                ))
+            },
+            |_| None,
+        );
+        assert_eq!(rc, 0);
+
+        // (b) A handler that writes nothing: the frame tick after dispatch is
+        // an empty-schedule no-op and the tree is unchanged.
+        let render_btn = btn_ctx.clone();
+        let pump_btn = btn_ctx.clone();
+        let observed = Rc::new(Cell::new((0usize, false)));
+        let obs = Rc::clone(&observed);
+        let mut step = 0;
+        let rc = rt.run(
+            &root,
+            move |rt, _ctx| {
+                let handle = rt.handlers().new_erased(|_: &[u8]| {});
+                Some(rt.element(
+                    &render_btn,
+                    "Button",
+                    vec![
+                        ("label".into(), PropValue::Str("noop".into())),
+                        ("on_click".into(), PropValue::Handler(handle)),
+                    ],
+                ))
+            },
+            move |rt| {
+                if step == 0 {
+                    step += 1;
+                    Some(Event::make(pump_btn.clone(), "on_click", Vec::new(), None))
+                } else {
+                    obs.set((rt.dirty_count(), rt.tree_root().map_or(0, Node::count) == 1));
+                    None
+                }
+            },
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(observed.get(), (0, true));
+
+        // (c) Failed initial render: nonzero error, no committed tree.
+        assert_eq!(rt.run(&root, |_, _| None, |_| None), 1);
+        assert!(rt.tree_root().is_none());
+    }
+
+    #[test]
+    fn event_dispatch_routing_and_discards() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let btn_ctx = root.child(0, Key::none());
+        let nh_ctx = root.child(1, Key::none());
+        let null_ctx = root.child(2, Key::none());
+        let calls = Rc::new(Cell::new(0));
+        let glue = Rc::new(Cell::new(0));
+
+        let c = Rc::clone(&calls);
+        let handle = rt.handlers().new_erased(move |_: &[u8]| {
+            c.set(c.get() + 1);
+        });
+        let btn = rt.element(
+            &btn_ctx,
+            "Button",
+            vec![
+                ("label".into(), PropValue::Str("d".into())),
+                ("on_click".into(), PropValue::Handler(handle)),
+            ],
+        );
+        let no_handler = rt.element(
+            &nh_ctx,
+            "Button",
+            vec![
+                ("label".into(), PropValue::Str("nh".into())),
+                ("on_click".into(), PropValue::None),
+            ],
+        );
+        let null_handler = rt.element(
+            &null_ctx,
+            "Button",
+            vec![("on_click".into(), PropValue::Handler(0))],
+        );
+        let kids = vec![btn, no_handler, null_handler];
+        let col = rt.element(
+            &root.child(3, Key::none()),
+            "Column",
+            vec![("children".into(), PropValue::Nodes(kids))],
+        );
+        rt.tree_set_root(&root, col);
+
+        let mk = |target: &Context, kind: &str| {
+            let g = Rc::clone(&glue);
+            Event::make(
+                target.clone(),
+                kind,
+                vec![1, 2, 3],
+                Some(Box::new(move |_payload| g.set(g.get() + 1))),
+            )
+        };
+
+        // (a) Routed: the handler runs and the value glue runs exactly once.
+        assert!(rt.event_dispatch(mk(&btn_ctx, "on_click")));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(glue.get(), 1);
+
+        // (b) Unknown kind: discarded without a call; glue runs exactly once.
+        assert!(!rt.event_dispatch(mk(&btn_ctx, "on_focus")));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(glue.get(), 2);
+
+        // (c) Absent optional handler: discarded.
+        assert!(!rt.event_dispatch(mk(&nh_ctx, "on_click")));
+        assert_eq!(glue.get(), 3);
+
+        // (d) Null handler handle: discarded.
+        assert!(!rt.event_dispatch(mk(&null_ctx, "on_click")));
+        assert_eq!(glue.get(), 4);
+
+        // (e) Detached target (not in the committed tree): discarded.
+        assert!(!rt.event_dispatch(mk(&root.child(9, Key::none()), "on_click")));
+        assert_eq!(glue.get(), 5);
+
+        // (f) Unmounted target after shutdown: discarded.
+        rt.tree_shutdown();
+        assert!(!rt.event_dispatch(mk(&btn_ctx, "on_click")));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(glue.get(), 6);
+    }
+
+    #[test]
+    fn run_mount_write_schedules_post_mount_update_render() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+
+        let r_log = Rc::clone(&log);
+        let rc = rt.run(
+            &root,
+            move |rt, ctx| {
+                let st = rt.state_slot(ctx, 0, || 0i32);
+                let write_state = st.clone();
+                rt.hook_mount(&ctx.clone(), move || {
+                    write_state.set(7);
+                });
+                rt.hook_update(&ctx.clone(), {
+                    let l = Rc::clone(&r_log);
+                    move || l.borrow_mut().push("U".into())
+                });
+                let _ = st;
+                Some(rt.element(
+                    &ctx.child(0, Key::none()),
+                    "Text",
+                    vec![("text".into(), PropValue::Str("s7".into()))],
+                ))
+            },
+            |_| None,
+        );
+        // No events: the mount write's post-mount update render (§8.1) is
+        // drained at shutdown before unmount (§5.1 next-tick delivery).
+        assert_eq!(rc, 0);
+        assert_eq!(*log.borrow(), vec!["U"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "runaway update loop")]
+    fn run_runaway_update_loop_trips_guard() {
+        let mut rt = UiRuntime::new();
+        let root = Context::root();
+        let _ = rt.run(
+            &root,
+            |rt, ctx| {
+                let st = rt.state_slot(ctx, 0, || 0i32);
+                let mount_state = st.clone();
+                rt.hook_mount(&ctx.clone(), move || mount_state.set(1));
+                let update_state = st.clone();
+                rt.hook_update(&ctx.clone(), move || {
+                    update_state.set(update_state.get() + 1);
+                });
+                let _ = st;
+                Some(rt.element(
+                    &ctx.child(0, Key::none()),
+                    "Text",
+                    vec![("text".into(), PropValue::Str("r".into()))],
+                ))
+            },
+            |_| None,
+        );
     }
 }
