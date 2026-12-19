@@ -25,7 +25,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
-          md_files = sorted(pathlib.Path(".").rglob("*.md"))
+          # Hygiene F-05: vendor/** is excluded — vendored upstream READMEs
+          # reference files their build-only-material patches drop (benches/,
+          # c-api/, CONTRIBUTING), and vendored text must stay byte-exact.
+          # First-party docs are fully checked; currently 0 broken links.
+          md_files = sorted(
+              f for f in pathlib.Path(".").rglob("*.md")
+              if "vendor" not in f.parts and "target" not in f.parts
+          )
           link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
           broken = []
           for f in md_files:
