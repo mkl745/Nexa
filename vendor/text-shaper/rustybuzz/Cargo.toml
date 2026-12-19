@@ -1,0 +1,45 @@
+[package]
+name = "rustybuzz"
+version = "0.20.1"
+authors = [
+    "Caleb Maclennan <caleb@alerque.com>",
+    "Laurenz Stampfl <laurenz.stampfl@gmail.com>",
+    "Yevhenii Reizner <razrfalcon@gmail.com>",
+    "خالد حسني (Khaled Hosny) <khaled@aliftype.com>"
+]
+edition = "2021"
+description = "A complete harfbuzz shaping algorithm port to Rust."
+documentation = "https://docs.rs/rustybuzz/"
+readme = "README.md"
+repository = "https://github.com/harfbuzz/rustybuzz"
+license = "MIT"
+keywords = ["text", "shaping", "opentype", "truetype"]
+categories = ["text-processing"]
+exclude = ["benches/", "tests/"]
+
+[dependencies]
+bitflags = { path = "../bitflags" }
+bytemuck = { path = "../bytemuck", features = ["extern_crate_alloc"] }
+core_maths = { path = "../core_maths" } # only for no_std builds
+smallvec = { path = "../smallvec" }
+unicode-bidi-mirroring = { path = "../unicode-bidi-mirroring" }
+unicode-ccc = { path = "../unicode-ccc" }
+unicode-properties = { path = "../unicode-properties", default-features = false, features = ["general-category"] }
+unicode-script = { path = "../unicode-script" }
+log = { path = "../log" }
+
+[dependencies.ttf-parser]
+path = "../ttf-parser"
+default-features = false
+features = [
+    "opentype-layout",
+    "apple-layout",
+    "variable-fonts",
+    "glyph-names",
+    "no-std-float",
+]
+
+[features]
+default = ["std"]
+std = ["ttf-parser/std"]
+

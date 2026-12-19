@@ -39,3 +39,4 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0025](ADR-0025-shared-harfbuzz-text-pipeline.md) | Shared HarfBuzz Text Pipeline and Host-Draws-Measured-Glyphs (resolves OQ-LAY-02) | **Proposed** (design only; acceptance pending) | Phase 09 (9E) |
 | [ADR-0026](ADR-0026-runtime-theme-tokens-no-source-style-syntax.md) | Runtime Theme Tokens and No Source-Level Style Syntax in MVP 4 (resolves OQ-RND-01) | **Proposed** (design only; acceptance pending) | Phase 09 (9E) |
 | [ADR-0027](ADR-0027-semantics-ir-and-a11y-requirement-wording.md) | Semantics IR Beside the Layout IR, and the NFR-A11Y-01 Wording Revision (resolves OQ-RND-02) | **Proposed** (design only; acceptance pending) | Phase 09 (9E) |
+| [ADR-0028](ADR-0028-vendored-rustybuzz-text-shaper.md) | Text Shaper Delivery: Vendored Pure-Rust `rustybuzz` (HarfBuzz Port) (resolves OQ-TXT-02) | **Proposed** (experiment complete; acceptance pending) | Phase 09 (9E) |

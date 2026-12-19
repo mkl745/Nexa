@@ -264,8 +264,16 @@ Rules:
 
 - **Engine:** one HarfBuzz implementation, embedded, per ADR-0023 decision 5 and
   OQ-LAY-01. Writing a custom shaper is forbidden (`UI_ARCHITECTURE.md` §4: "Never write a
-  custom text shaper!"). The delivery mechanism (vendored C++ vs a pure-Rust equivalent) is
-  OQ-TXT-02; the *semantic* requirement is that one implementation runs on every host.
+  custom text shaper!"). **Delivery resolved (2026-12-19, 9E-followup):** the shaper is the
+  vendored pure-Rust HarfBuzz port `rustybuzz` 0.20.1 plus its pinned closure, consumed as
+  path dependencies from `vendor/text-shaper` (ADR-0028). Measured cost: **+548 KiB** of
+  `.text` in a size-optimized mobile-style profile (`.text` 839,160 vs 278,028 for an
+  I/O-identical control), **+703 KiB** in a default release profile, x86-64, font bytes
+  excluded. It needs no NDK and no C toolchain (builds for `wasm32-unknown-unknown`, no build
+  script invokes a C compiler), and `unsafe_code = "forbid"` still holds for every
+  first-party crate; the closure's 400 third-party `unsafe` items are recorded in
+  `vendor/text-shaper/README.md` and ADR-0028. Not yet measured, and not claimed: arm64/iOS
+  size and cross-host bit-identity — those are 9E-impl verification.
 - **Scale:** the shaper is configured with an **integer** scale equal to the role's font
   size in LU (`1 LU = 1/64 dp`), so advances and offsets come back as integers in LU and no
   floating point enters the metrics path (TXT-R-07). Positions are taken exactly as the
@@ -495,7 +503,7 @@ metrics_id = "nexa-hb/1:" + hex(sha256(canonical_bytes))
 
 `canonical_bytes` covers, in fixed order:
 
-1. shaper name and version, plus the delivery-variant tag (OQ-TXT-02);
+1. shaper name and version, plus the delivery-variant tag (resolved: `rustybuzz` 0.20.1, ADR-0028);
 2. the content digest of every bundled face, **in fallback order**;
 3. the shaping configuration: script/language policy, OpenType feature list, wrap strategy
    version, bidi implementation version, line-break data version;
@@ -756,7 +764,7 @@ without the project's external-storage convention).
 | ID | Exact question | Why it is open (evidence) | Blocks | Recommendation (not a decision) | Owner |
 |---|---|---|---|---|---|
 | **OQ-TXT-01** | Does 9C accept an additive **measurement log** output (`NodeId` → `TextRequest`/`TextResult`) so the renderer can reproduce measured line breaks, or must provenance live in a **Layout IR v2** field? | `LayoutIr` has no request or `max_width`; re-wrapping at the frame width can legitimately change the line count; OQ-LAY-15 makes 9C the schema owner and 9D a lossless consumer, so 9D/9E may not add a field. | Text-bearing rendering (all of it); 9D-impl full. | **RESOLVED 2026-12-19 (9E-followup): additive 9C output value.** `MeasuredText`/`TextMeasureLog` + `*_with_text_log` entry points shipped behind unchanged entry points; `model_version` still 1, goldens unchanged, IR byte-identical. The v2 field fallback is recorded as not adopted. See §8.4. | 9C |
-| **OQ-TXT-02** | Is HarfBuzz delivered as vendored C++ plus a small `unsafe` FFI wrapper, or replaced by a pure-Rust equivalent (for example a HarfBuzz port), and which size budget absorbs it? | No crates.io in the build (ADR-0016, vendored/std-only); the workspace dependency table is path-only; `unsafe_code = "forbid"` is a workspace lint; the mobile `.so` budget **excludes** HarfBuzz (`PERFORMANCE_TARGETS.md` §4); the Android NDK is unavailable in this sandbox (ADR-0014/OQ-3). A pure-Rust substitute would also amend ADR-0023, which names HarfBuzz. | 9E-impl start; the `.so` size claim. | Vendored HarfBuzz with the OpenType backend only, subset features, `unsafe` confined to one module; decide with a bounded build-and-measure experiment; record the size as Measured and agree a budget revision. | 9E-impl + budget owner |
+| **OQ-TXT-02** | ~~Is HarfBuzz delivered as vendored C++ plus a small `unsafe` FFI wrapper, or replaced by a pure-Rust equivalent (for example a HarfBuzz port), and which size budget absorbs it?~~ | No crates.io in the build (ADR-0016, vendored/std-only); the workspace dependency table is path-only; `unsafe_code = "forbid"` is a workspace lint; the mobile `.so` budget **excludes** HarfBuzz (`PERFORMANCE_TARGETS.md` §4); the Android NDK is unavailable in this sandbox (ADR-0014/OQ-3). A pure-Rust substitute was thought to amend ADR-0023, which names HarfBuzz; ADR-0028 records why the port satisfies it instead (same algorithm). | 9E-impl start; the `.so` size claim. | **RESOLVED 2026-12-19 (9E-followup): vendored pure-Rust HarfBuzz port (`rustybuzz` 0.20.1), no `unsafe` exception.** 12 pinned crates (4.5 MiB, digests in `vendor/text-shaper/README.md`), no C toolchain, builds offline and for `wasm32-unknown-unknown`; measured +548 KiB `.text` (size-optimized) / +703 KiB (default release); feature sub-setting is not available (does not compile) and is recorded as a maintenance cost; the `.so` budget exclusion for the shaper stands, with the measured number now recorded next to it. Cross-host and arm64 numbers are 9E-impl verification (ADR-0028). | 9E-impl + budget owner |
 | **OQ-TXT-03** | Are emoji (colour fonts) and CJK in the MVP 4 bundled stack? | No colour-font pipeline and no source-level script/language selection exist; CJK faces are large; NFR-I18N-01 names CJK as expected coverage but no size budget covers it. | Script coverage claim; font payload size. | Latin/Greek/Cyrillic + Arabic/Persian/Urdu + Hebrew + Devanagari + Thai in MVP 4; emoji and CJK deferred with the labelled unsupported-text path. | 9E-impl + product |
 | **OQ-TXT-04** | Should runtime strings be NFC-normalised before shaping? | The lexer normalises identifiers, not string values; NFR-PRT-03 requires valid UTF-8 but says nothing about canonical equivalence; normalising changes the bytes a user stored. | Measurement of canonically equivalent inputs. | Do not normalise in MVP 4 (this document's default); revisit with the localisation work in OQ-TXT-05. | 9E |
 | **OQ-TXT-05** | Is shaping language fixed (`und`/script-derived) for every request, or may a later localisation layer select a language variant? | `TextRequest` carries no language and LAY-R-01/NFR-LAY-02 forbid reading locale; language-sensitive shaping (for example Han unification) needs an explicit, identity-carrying input. | Localisation beyond direction. | Fixed configuration in MVP 4, recorded in `metrics_id`; a later language input must be an explicit request field and a metrics-identity change. | 9E + i18n |
@@ -795,7 +803,9 @@ assets) remain open and are cross-referenced by OQ-GFX-03.
   to point at the resolution); NFR-I18N-01 scoped for the parity path; NFR-A11Y-01 wording
   revised in `ACCESSIBILITY.md`/ADR-0027.
 - `PERFORMANCE_TARGETS.md` §4 — budgets cited as Estimate only. The shaper/font cost is
-  **not** folded into the `.so` budget by this document (OQ-TXT-02).
+  **not** folded into the `.so` budget by this document; the shaper's own measured cost
+  (+548 KiB `.text` size-optimized, +703 KiB default release) is now recorded next to the row
+  as Measured-and-excluded (OQ-TXT-02 → ADR-0028).
 
 ---
 
@@ -806,9 +816,10 @@ assets) remain open and are cross-referenced by OQ-GFX-03.
 | Text pipeline design (fonts, bidi, shaping, wrapping, metrics, shaped output) | **Complete** | — |
 | OQ-LAY-02 (host draws what was measured) | **Resolved** (ADR-0025) | — |
 | OQ-RND-01 (paint/style vocabulary) | **Resolved** (ADR-0026: runtime-level) | — |
-| `TextMetrics` production provider design | **Complete** | OQ-TXT-01 (provenance), OQ-TXT-02 (delivery) |
-| Glyph-run output for the 9D text port | **Complete** (§9) | Same |
-| 9E-impl (shaper build, fonts, provider, theme table) | **Blocked** | OQ-TXT-02 (delivery + size); OQ-TXT-01 handoff delivered |
+| `TextMetrics` production provider design | **Complete** | — (OQ-TXT-01 delivered, OQ-TXT-02 resolved) |
+| Shaper delivery (`vendor/text-shaper`, ADR-0028) | **Vendored and buildable**; not yet a workspace dependency | 9E-impl wiring |
+| Glyph-run output for the 9D text port | **Complete** (§9) | — |
+| 9E-impl (font stack, provider, theme table) | **Unblocked** (shaper delivery + provenance resolved) | Bundle/font-stack decisions (OQ-TXT-03, OQ-TXT-04, OQ-TXT-05); arm64 size + cross-host verification |
 | 9D-impl full (text-bearing rendering) | **Blocked** | 9E-impl |
 | 9D-impl structural slice | Unaffected: still unblocked | — |
 

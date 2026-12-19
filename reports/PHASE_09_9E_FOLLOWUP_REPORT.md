@@ -73,3 +73,79 @@ source of truth. The log is not part of the canonical JSON IR, so it is not comm
 or diffed — it is an in-process handoff.
 
 **Verification.** `cargo test -p nexa-ui --lib` → 98 passed, 0 failed (9 new tests).
+
+## 3. Finding 2 — OQ-TXT-02, shaper delivery (RESOLVED: vendored pure-Rust port)
+
+**Finding.** The 9E design could not decide whether the shaper is vendored C++ HarfBuzz with a
+narrow `unsafe` FFI wrapper or a pure-Rust equivalent. The constraints that collide: no
+crates.io (ADR-0016), a path-only dependency table, `unsafe_code = "forbid"`, a mobile `.so`
+budget that *excludes* the shaper, and no Android NDK in the environment.
+
+**Method — the bounded experiment, in the order the brief set.**
+
+**(a) Vendor a pure-Rust shaper.** `rustybuzz` 0.20.1 (a faithful port of the HarfBuzz shaping
+algorithm) plus its 11 transitive crates were fetched from GitHub at pinned tags and wired as
+path dependencies. The closure builds **offline, with no registry access, and with no C
+toolchain**: no build script invokes a compiler, and no crate as built contains C/C++
+(`ttf-parser`'s `c-api/`, `testing-tools/`, `benches/` are not needed). Result: **it fits.**
+
+- **Feasible offline**: `cargo build --release --offline` succeeds from `vendor/` alone.
+- **`unsafe_code = "forbid"` compiles**: the harness crate sets the lint and builds with the
+  shaper linked. The lint is a workspace lint and therefore does not cover path dependencies —
+  so the closure's **400 third-party `unsafe` items** (bytemuck 294, smallvec 63, libm 21,
+  rustybuzz 14 `unsafe impl bytemuck::{Pod, Zeroable}`, log 6, bitflags 2; `ttf-parser` declares
+  `#![forbid(unsafe_code)]`) are recorded instead of glossed over. No first-party `unsafe` and
+  no ADR-0018 exception.
+- **No NDK for the shaper**: it builds for `wasm32-unknown-unknown`, which is the available
+  non-host target. A real `aarch64-linux-android`/iOS build cannot run here (the toolchain
+  ships host + wasm32 std only), so cross-compilation is recorded as *9E-impl verification*,
+  with the structural evidence (pure Rust, no C sources, no C-invoking build scripts) as the
+  basis for expecting it to need no NDK.
+- **Size**: measured with `tools/oq-txt-02`, two binaries with identical I/O, one linking the
+  shaper and one not, font bytes excluded:
+
+| Profile | `shape` `.text` | `control` `.text` | Δ `.text` | Δ file |
+|---|---|---|---|---|
+| `opt-level = "z"`, fat LTO, 1 CGU, `panic=abort` | 839,160 | 278,028 | **+561,132 (+548 KiB)** | +715,064 (+698 KiB) |
+| `opt-level = 3`, no LTO, 16 CGU, unwind | 1,049,192 | 329,207 | **+719,985 (+703 KiB)** | +870,792 (+850 KiB) |
+
+- **Determinism**: five runs produce a byte-identical glyph dump (`sha256 1dfade08…`,
+  `glyphs=45 advance=21940`); the Arabic face shapes an RTL string to 18 glyphs, so complex
+  shaping is present rather than assumed.
+- **Footprint of the decision**: 12 crates, 4.5 MiB of source, 388 files, all permissive
+  licenses (MIT / Apache-2.0 / Zlib / Unicode-3.0 data tables).
+
+**(b) `unsafe` exception for a C shaper — not reached, and not reachable here.** The shaper
+fits, so the exception path is unnecessary. It is also not measurable in this environment: no
+NDK, no Android target, no C HarfBuzz source available offline. Choosing it would have meant
+recording a size claim nobody measured, moving `unsafe` into first-party code, and buying no
+budget relief (the `.so` row excludes the shaper either way).
+
+**(c) NFR-LAY-02 revision — not taken.** Parity is not weakened because nothing forced it. The
+requirement stands unchanged and unverified-pending.
+
+**Decision.** Vendored pure-Rust `rustybuzz` (`vendor/text-shaper`, path dependencies). Recorded
+as **ADR-0028** with the alternatives, the measurements, the `unsafe` audit scope, and the
+follow-ups. Feature sub-setting was attempted and rejected on evidence: dropping any of
+`glyph-names` / `apple-layout` / `variable-fonts` from `ttf-parser` fails to compile against
+`rustybuzz` 0.20.1 (2 / 18 / 21 errors; all three 38), so trimming is a maintained source patch
+— recorded as a cost of this path, not hidden.
+
+**What is committed, and what is not.** `vendor/text-shaper/` (pinned sources + `README.md`
+with tarball digests, patches, licenses, audit, reproduction commands) and `tools/oq-txt-02/`
+(the harness, `unsafe_code = "forbid"`, standalone workspace) are committed. Both are `exclude`d
+from the workspace, so **no shipping crate depends on the shaper yet** — wiring it into
+`nexa-ui` is 9E-impl. The shipping build and its test counts are therefore unchanged by this
+step.
+
+**What this does and does not prove.** Proved: the delivery path builds offline, keeps the
+`unsafe` lint for first-party code, needs no NDK structurally, is deterministic, and costs
+548–703 KiB of `.text`. Not proved: arm64/iOS binary size, per-ABI compression, runtime
+shaping cost, and cross-host bit-identity of shaped output. Those need 9E-impl and real
+targets (iOS is Tier 3 per NFR-LAY-01).
+
+**Document updates.** ADR-0028 (new); ADR-0025's status line now points at it;
+`GRAPHICS_TYPOGRAPHY.md` §6 and §17 mark OQ-TXT-02 resolved with the measured numbers and the
+handoff table moves 9E-impl from Blocked to Unblocked; `PERFORMANCE_TARGETS.md` §4 records the
+measured shaper cost beside the (unchanged) `.so` row; NFR-LAY-02 gains a dated delivery note
+with the parity requirement untouched; `ROADMAP.md` and `docs/decisions/README.md` updated.

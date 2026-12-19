@@ -1,7 +1,9 @@
 # ADR-0025: Shared HarfBuzz Text Pipeline and Host-Draws-Measured-Glyphs
 
 - **Status:** **Proposed** — design recorded 2026-12-19 (Phase 09 9E); acceptance pending a
-  user decision. Implementation is not started; delivery mechanism is OQ-TXT-02.
+  user decision. Implementation is not started. The delivery mechanism is no longer open:
+  **ADR-0028** resolves OQ-TXT-02 to the vendored pure-Rust HarfBuzz port (`vendor/text-shaper`,
+  measured and buildable offline), which satisfies this ADR's "one embedded HarfBuzz" decision.
 - **Date:** 2026-12-19
 - **Resolves:** **OQ-LAY-02** (must the host draw text with the engine's measured advances
   and breaks? **Yes**), and the typography parts of OQ-LAY-07 (role sizes, line height,
