@@ -358,16 +358,59 @@ in particular the `max_width` constraint, which is not recoverable from the fina
 width. A renderer that re-shapes at the frame width can legitimately produce a different
 line count.
 
-**Proposed interface addition (9C-owned, additive, no schema change):** the layout entry
-points additionally return a **measurement log** — an ordered, owned list of
-`MeasuredText { node: NodeId, request: OwnedTextRequest, result: TextResult }` for every
-text measurement the pass performed. 9E then shapes each request once and produces
-**`TextBindings`** (`NodeId → ShapedText`), which becomes an explicit input to the 9D scene
-build:
+**Delivered interface addition (9C-owned, additive, no schema change) — OQ-TXT-01
+RESOLVED (2026-12-19, 9E-followup):** the layout entry points additionally return a
+**measurement log** — an ordered, owned list of `MeasuredText` for every text measurement
+the pass performed. 9E then shapes each request once and produces **`TextBindings`**
+(`NodeId → ShapedText`), which becomes an explicit input to the 9D scene build:
 
 ```text
 build_scene(committed, layout_ir, tokens, dir, text_bindings)   // 9D, additive parameter
 ```
+
+Shipped shape (`runtime/nexa-ui/src/layout.rs`, `layout/engine.rs`):
+
+```text
+MeasuredText {                       // one entry per text-bearing box, layout preorder
+  node: NodeId,
+  text: String,                      // owned copy of the measured string
+  role: TextRole,                    // Body | Heading | Caption (Button labels use Body)
+  max_width: Option<Lu>,             // the constraint that produced the line breaks
+  direction: TextDirection,          // resolved direction of the request
+  result: TextResult,                // exactly what the provider returned
+}
+impl MeasuredText { fn request(&self, metrics: &MetricsId) -> TextRequest<'_> }
+
+TextMeasureLog {
+  metrics:          MetricsId,       // provider identity, so every entry is reproducible
+  measurement_calls: usize,          // provider calls, ≥ entries.len() if a pass re-measures
+  entries:          [MeasuredText],
+}
+impl TextMeasureLog { fn get(&self, node: &NodeId) -> Option<&MeasuredText>; len; is_empty }
+
+LayoutOutput                { ir: LayoutIr, text: TextMeasureLog }
+ConstrainedLayoutOutput     { root: LayoutBox, text: TextMeasureLog }
+```
+
+Additive entry points: `layout_with_text_log`, `layout_committed_with_text_log`,
+`layout_under_constraints_with_text_log`. The three original entry points are thin wrappers
+over them and return the same `LayoutIr`/`LayoutBox`, so no `model_version` bump and no
+golden churn. `MeasuredText::request` rebuilds the exact `TextRequest` (text, role,
+`max_width`, direction, metrics id), which is the whole provenance contract: a renderer that
+shapes `request()` reproduces the measured line breaks by construction. The arranged frame is
+that measurement clamped into the box's constraints (and widened to a tight minimum by
+`Align::Stretch`), so a frame may be smaller or larger than `result`; `overflow` already
+reports the clamped case.
+
+Invariants checked by tests in `runtime/nexa-ui/src/layout/engine/tests.rs`:
+`text_measurement_log_records_text_and_button_in_preorder`,
+`..._entries_reproduce_the_provider_measurement` (TXT-INV-5 precondition: re-measuring a
+logged request returns the logged result), `..._agrees_with_arranged_frames`,
+`..._keeps_the_measurement_when_the_frame_is_clamped`, `..._covers_every_text_box_in_the_ir`
+(one entry per text box, IR preorder), `..._is_empty_without_text`,
+`..._is_deterministic_and_leaves_the_ir_unchanged` (byte-identical IR),
+`..._records_unbounded_width_and_direction`,
+`..._tracks_stretch_measurement_constraint`.
 
 Consequences:
 
@@ -377,9 +420,9 @@ Consequences:
   value, not hidden mutable state.
 - `NodeId` is already the memoization key 9C contemplates (`LAYOUT_ENGINE.md` §7.2), so the
   log is consistent with 9C's own model.
-- If 9C declines the additive output, the fallback is a **Layout IR v2 provenance field**
-  (a documented 9C schema change with a version bump and golden updates). That fallback is
-  recorded, not adopted, as **OQ-TXT-01**.
+- The **Layout IR v2 provenance field** fallback (a documented 9C schema change with a
+  version bump and golden updates) is recorded and *not* adopted: the additive output landed
+  first, so OQ-TXT-01 closes with the additive answer.
 
 ---
 
@@ -712,7 +755,7 @@ without the project's external-storage convention).
 
 | ID | Exact question | Why it is open (evidence) | Blocks | Recommendation (not a decision) | Owner |
 |---|---|---|---|---|---|
-| **OQ-TXT-01** | Does 9C accept an additive **measurement log** output (`NodeId` → `TextRequest`/`TextResult`) so the renderer can reproduce measured line breaks, or must provenance live in a **Layout IR v2** field? | `LayoutIr` has no request or `max_width`; re-wrapping at the frame width can legitimately change the line count; OQ-LAY-15 makes 9C the schema owner and 9D a lossless consumer, so 9D/9E may not add a field. | Text-bearing rendering (all of it); 9D-impl full. | Additive 9C output value (no schema change); v2 field only if that is refused. | 9C |
+| **OQ-TXT-01** | Does 9C accept an additive **measurement log** output (`NodeId` → `TextRequest`/`TextResult`) so the renderer can reproduce measured line breaks, or must provenance live in a **Layout IR v2** field? | `LayoutIr` has no request or `max_width`; re-wrapping at the frame width can legitimately change the line count; OQ-LAY-15 makes 9C the schema owner and 9D a lossless consumer, so 9D/9E may not add a field. | Text-bearing rendering (all of it); 9D-impl full. | **RESOLVED 2026-12-19 (9E-followup): additive 9C output value.** `MeasuredText`/`TextMeasureLog` + `*_with_text_log` entry points shipped behind unchanged entry points; `model_version` still 1, goldens unchanged, IR byte-identical. The v2 field fallback is recorded as not adopted. See §8.4. | 9C |
 | **OQ-TXT-02** | Is HarfBuzz delivered as vendored C++ plus a small `unsafe` FFI wrapper, or replaced by a pure-Rust equivalent (for example a HarfBuzz port), and which size budget absorbs it? | No crates.io in the build (ADR-0016, vendored/std-only); the workspace dependency table is path-only; `unsafe_code = "forbid"` is a workspace lint; the mobile `.so` budget **excludes** HarfBuzz (`PERFORMANCE_TARGETS.md` §4); the Android NDK is unavailable in this sandbox (ADR-0014/OQ-3). A pure-Rust substitute would also amend ADR-0023, which names HarfBuzz. | 9E-impl start; the `.so` size claim. | Vendored HarfBuzz with the OpenType backend only, subset features, `unsafe` confined to one module; decide with a bounded build-and-measure experiment; record the size as Measured and agree a budget revision. | 9E-impl + budget owner |
 | **OQ-TXT-03** | Are emoji (colour fonts) and CJK in the MVP 4 bundled stack? | No colour-font pipeline and no source-level script/language selection exist; CJK faces are large; NFR-I18N-01 names CJK as expected coverage but no size budget covers it. | Script coverage claim; font payload size. | Latin/Greek/Cyrillic + Arabic/Persian/Urdu + Hebrew + Devanagari + Thai in MVP 4; emoji and CJK deferred with the labelled unsupported-text path. | 9E-impl + product |
 | **OQ-TXT-04** | Should runtime strings be NFC-normalised before shaping? | The lexer normalises identifiers, not string values; NFR-PRT-03 requires valid UTF-8 but says nothing about canonical equivalence; normalising changes the bytes a user stored. | Measurement of canonically equivalent inputs. | Do not normalise in MVP 4 (this document's default); revisit with the localisation work in OQ-TXT-05. | 9E |
@@ -765,7 +808,7 @@ assets) remain open and are cross-referenced by OQ-GFX-03.
 | OQ-RND-01 (paint/style vocabulary) | **Resolved** (ADR-0026: runtime-level) | — |
 | `TextMetrics` production provider design | **Complete** | OQ-TXT-01 (provenance), OQ-TXT-02 (delivery) |
 | Glyph-run output for the 9D text port | **Complete** (§9) | Same |
-| 9E-impl (shaper build, fonts, provider, theme table) | **Blocked** | OQ-TXT-02 (delivery + size), OQ-TXT-01 (9C handoff) |
+| 9E-impl (shaper build, fonts, provider, theme table) | **Blocked** | OQ-TXT-02 (delivery + size); OQ-TXT-01 handoff delivered |
 | 9D-impl full (text-bearing rendering) | **Blocked** | 9E-impl |
 | 9D-impl structural slice | Unaffected: still unblocked | — |
 

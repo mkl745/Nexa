@@ -538,10 +538,17 @@ drawable glyph runs (ADR-0025; `docs/ui/GRAPHICS_TYPOGRAPHY.md` §§6–9).
 Consequences for this document: no geometry rule changes. Text measurement
 remains a pure function of the §8.2 request, and the production provider is the
 one embedded HarfBuzz pipeline of §8.3 with a digest-based `MetricsId`.
-Non-text geometry is unaffected. One additive interface handoff is proposed —
+Non-text geometry is unaffected. One additive interface handoff was proposed —
 9C returning a measurement log (`NodeId` → request → result) so the renderer can
-reproduce the measured line breaks without a Layout IR schema change; that is
-OQ-TXT-01 in `GRAPHICS_TYPOGRAPHY.md` §17 and is not a change to this schema.
+reproduce the measured line breaks without a Layout IR schema change. It is now
+**delivered** (OQ-TXT-01 RESOLVED, 2026-12-19): `layout_with_text_log`,
+`layout_committed_with_text_log`, and `layout_under_constraints_with_text_log`
+return `LayoutOutput`/`ConstrainedLayoutOutput` carrying a `TextMeasureLog`
+(`MeasuredText { node, text, role, max_width, direction, result }`, preorder,
+one entry per `Text`/`Button`). The original entry points are wrappers that
+return the identical `LayoutIr`, so `LAYOUT_MODEL_VERSION` is unchanged and no
+golden bytes move. Provenance is an output value, not a schema field: §8.2
+requests remain the only input, and this schema is untouched.
 
 ---
 

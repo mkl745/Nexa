@@ -1,5 +1,7 @@
 use super::*;
-use crate::layout::{LatinTableMetrics, NodeIdFrame};
+use crate::layout::{
+    ConstrainedLayoutOutput, LayoutOutput, LatinTableMetrics, MeasuredText, NodeIdFrame, TextDirection,
+};
 
 fn lu(dp: i32) -> Lu {
     Lu::from_raw(dp * 64)
@@ -1248,4 +1250,339 @@ fn viewport_metrics_mismatch_and_negative_dimensions_are_rejected() {
             ..
         })
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Text-measurement provenance log (9E follow-up, OQ-TXT-01)
+//
+// The log is additive: it records the exact request behind every text-bearing
+// box so a renderer can reproduce measured line breaks. These tests cover its
+// content, ordering, determinism, frame agreement, and the unchanged IR.
+// ---------------------------------------------------------------------------
+
+fn text_leaf(slot: u64, text: &str, role: Option<TextRole>) -> LayoutNode {
+    node(
+        slot,
+        LayoutNodeKind::Text {
+            text: text.to_string(),
+            role,
+        },
+        Vec::new(),
+    )
+}
+
+fn full_layout_with_log(
+    root: &LayoutNode,
+    width_dp: i32,
+    height_dp: i32,
+    direction: Direction,
+    metrics: &LatinTableMetrics,
+    measurements: &LayoutMeasurements,
+) -> LayoutOutput {
+    layout_with_text_log(
+        std::slice::from_ref(root),
+        viewport(width_dp, height_dp, direction, metrics),
+        metrics,
+        measurements,
+    )
+    .unwrap()
+}
+
+fn box_by_id<'a>(root: &'a LayoutBox, id: &NodeId) -> Option<&'a LayoutBox> {
+    if &root.node == id {
+        return Some(root);
+    }
+    root.children.iter().find_map(|child| box_by_id(child, id))
+}
+
+#[test]
+fn text_measurement_log_records_text_and_button_in_preorder() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let button = node(
+        4,
+        LayoutNodeKind::Button {
+            label: "ok".to_string(),
+        },
+        Vec::new(),
+    );
+    let tree = column(
+        1,
+        0,
+        0,
+        Align::Start,
+        vec![
+            text_leaf(2, "abc", None),
+            row(3, 0, 0, Align::Start, vec![button]),
+        ],
+    );
+
+    let output = full_layout_with_log(&tree, 40, 20, Direction::Ltr, &metrics, &measurements);
+    let log = &output.text;
+
+    // Preorder: the Text under the Column precedes the Button inside the Row.
+    assert_eq!(log.len(), 2);
+    assert_eq!(log.measurement_calls(), 2);
+    assert_eq!(log.entries()[0].node, id(2));
+    assert_eq!(log.entries()[0].text, "abc");
+    assert_eq!(log.entries()[0].role, TextRole::Body);
+    assert_eq!(log.entries()[0].max_width, Some(lu(40)));
+    assert_eq!(log.entries()[1].node, id(4));
+    assert_eq!(log.entries()[1].text, "ok");
+    // Button labels are measured as Body text by the 9C leaf rule.
+    assert_eq!(log.entries()[1].role, TextRole::Body);
+    assert_eq!(*log.metrics(), *metrics.metrics_id());
+    assert!(log.get(&id(2)).is_some());
+    assert!(log.get(&id(1)).is_none());
+}
+
+#[test]
+fn text_measurement_log_entries_reproduce_the_provider_measurement() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        1,
+        2,
+        Align::Start,
+        vec![
+            text_leaf(2, "hello", Some(TextRole::Heading)),
+            text_leaf(3, "", None),
+            node(
+                4,
+                LayoutNodeKind::Button {
+                    label: "go".to_string(),
+                },
+                Vec::new(),
+            ),
+        ],
+    );
+
+    let output = full_layout_with_log(&tree, 52, 40, Direction::Ltr, &metrics, &measurements);
+    assert_eq!(output.text.len(), 3);
+
+    for entry in output.text.entries() {
+        let remeasured = metrics
+            .measure_text(entry.request(output.text.metrics()))
+            .expect("recorded request must be measurable");
+        assert_eq!(
+            remeasured, entry.result,
+            "provenance must reproduce the measurement for {:?}",
+            entry.node
+        );
+    }
+
+    // The Heading role is preserved rather than flattened to Body.
+    assert_eq!(output.text.entries()[0].role, TextRole::Heading);
+}
+
+#[test]
+fn text_measurement_log_agrees_with_arranged_frames() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        2,
+        1,
+        Align::Start,
+        vec![
+            text_leaf(2, "wrap me please", None),
+            node(
+                3,
+                LayoutNodeKind::TextField,
+                Vec::new(),
+            ),
+            text_leaf(4, "tail", Some(TextRole::Caption)),
+        ],
+    );
+    let mut measurements = measurements;
+    measurements.set_intrinsic_size(id(3), Size::new(lu(10), lu(4)));
+
+    // Roomy viewport: nothing is clamped, so every frame is exactly its logged measurement.
+    let output = full_layout_with_log(&tree, 30, 60, Direction::Ltr, &metrics, &measurements);
+    assert_eq!(output.text.len(), 2);
+
+    for entry in output.text.entries() {
+        let layout_box = box_by_id(&output.ir.root, &entry.node)
+            .expect("every logged node must appear in the IR");
+        assert_eq!(layout_box.frame.width, entry.result.width);
+        assert_eq!(layout_box.frame.height, entry.result.height);
+        assert!(matches!(
+            layout_box.kind,
+            LayoutElementKind::Text | LayoutElementKind::Button
+        ));
+    }
+}
+
+#[test]
+fn text_measurement_log_keeps_the_measurement_when_the_frame_is_clamped() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    // A wrapping paragraph that needs more height than the parent allows: the measured
+    // height is clamped into the frame, but the log keeps the full measurement so a
+    // renderer can still reproduce the line breaks that produced it.
+    let tree = column(1, 0, 1, Align::Start, vec![text_leaf(2, "wrap me please", None)]);
+
+    let output = full_layout_with_log(&tree, 30, 30, Direction::Ltr, &metrics, &measurements);
+    let entry = output.text.entries().first().expect("one text box");
+    let layout_box = box_by_id(&output.ir.root, &entry.node).unwrap();
+
+    assert_eq!(entry.max_width, Some(lu(28)));
+    assert_eq!(entry.result.width, lu(28));
+    assert_eq!(entry.result.line_count, 3);
+    assert!(entry.result.height > layout_box.frame.height);
+    assert_eq!(layout_box.frame.height, lu(28));
+    assert_eq!(layout_box.frame.width, entry.result.width);
+}
+
+#[test]
+fn text_measurement_log_covers_every_text_box_in_the_ir() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        0,
+        0,
+        Align::Start,
+        vec![
+            node(
+                2,
+                LayoutNodeKind::Stack {
+                    padding: Lu::ZERO,
+                },
+                vec![text_leaf(3, "inside stack", None)],
+            ),
+            node(
+                4,
+                LayoutNodeKind::Scroll {
+                    axis: Some(Axis::Vertical),
+                },
+                vec![text_leaf(5, "inside scroll", None)],
+            ),
+        ],
+    );
+
+    let mut measurements = measurements;
+    measurements.set_scroll_offset(id(4), Lu::ZERO);
+
+    let output = full_layout_with_log(&tree, 30, 30, Direction::Ltr, &metrics, &measurements);
+
+    let mut text_boxes = Vec::new();
+    fn collect(node: &LayoutBox, out: &mut Vec<NodeId>) {
+        if matches!(
+            node.kind,
+            LayoutElementKind::Text | LayoutElementKind::Button
+        ) {
+            out.push(node.node.clone());
+        }
+        for child in &node.children {
+            collect(child, out);
+        }
+    }
+    collect(&output.ir.root, &mut text_boxes);
+
+    let logged: Vec<NodeId> = output.text.entries().iter().map(|e| e.node.clone()).collect();
+    assert_eq!(logged, text_boxes, "log order must equal IR preorder");
+    assert_eq!(output.text.measurement_calls(), text_boxes.len());
+}
+
+#[test]
+fn text_measurement_log_is_empty_without_text() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        1,
+        1,
+        Align::Start,
+        vec![spacer(2, Some(3)), node(3, LayoutNodeKind::Image { source: "a.png".to_string() }, Vec::new())],
+    );
+    let mut measurements = measurements;
+    measurements.set_intrinsic_size(id(3), Size::new(lu(8), lu(8)));
+
+    let output = full_layout_with_log(&tree, 20, 20, Direction::Ltr, &metrics, &measurements);
+    assert!(output.text.is_empty());
+    assert_eq!(output.text.measurement_calls(), 0);
+    assert_eq!(*output.text.metrics(), *metrics.metrics_id());
+}
+
+#[test]
+fn text_measurement_log_is_deterministic_and_leaves_the_ir_unchanged() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        3,
+        1,
+        Align::Center,
+        vec![
+            text_leaf(2, "deterministic", None),
+            row(3, 2, 0, Align::End, vec![text_leaf(4, "row item", None)]),
+        ],
+    );
+
+    let with_log = full_layout_with_log(&tree, 33, 25, Direction::Ltr, &metrics, &measurements);
+    let again = full_layout_with_log(&tree, 33, 25, Direction::Ltr, &metrics, &measurements);
+    let plain = full_layout(&tree, 33, 25, Direction::Ltr, &metrics, &measurements);
+
+    assert_eq!(with_log.text, again.text);
+    assert_eq!(with_log.ir, again.ir);
+    // The additive API must not change a single byte of the canonical IR.
+    assert_eq!(with_log.ir.to_json(), plain.to_json());
+    assert_eq!(with_log.ir, plain);
+}
+
+#[test]
+fn constrained_text_measurement_log_records_unbounded_width_and_direction() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    let tree = column(
+        1,
+        4,
+        12,
+        Align::Start,
+        vec![text_leaf(2, "unbounded", None)],
+    );
+
+    let output = layout_under_constraints_with_text_log(
+        &tree,
+        Constraints::unbounded(),
+        Direction::Rtl,
+        &metrics,
+        &measurements,
+    )
+    .unwrap();
+
+    assert_eq!(output.text.len(), 1);
+    assert_eq!(output.text.entries()[0].max_width, None);
+    assert_eq!(output.text.entries()[0].direction, TextDirection::Rtl);
+    assert_eq!(output.root.frame, output.root.frame);
+}
+
+#[test]
+fn text_measurement_log_tracks_stretch_measurement_constraint() {
+    let metrics = LatinTableMetrics::new();
+    let measurements = LayoutMeasurements::default();
+    // A `Stretch` child is measured against the container's resolved inner cross extent
+    // (LAYOUT_ENGINE §7.3.2): the root Column is viewport-tight here, so the text leaf is
+    // measured with a tight 40 dp cross constraint and the log records that request.
+    let tree = column(
+        1,
+        0,
+        0,
+        Align::Stretch,
+        vec![text_leaf(2, "stretched", None)],
+    );
+
+    let output = full_layout_with_log(&tree, 40, 20, Direction::Ltr, &metrics, &measurements);
+    assert_eq!(output.text.len(), 1);
+    assert_eq!(output.text.entries()[0].max_width, Some(lu(40)));
+    // The stub breaks on glyph boundaries: nine 6 dp advances wrap before 40 dp, so the
+    // widest shaped line is 36 dp. The stretch cross constraint then widens the frame to the
+    // tight 40 dp — the log keeps the shaped width, which is what a renderer has to draw.
+    assert_eq!(output.text.entries()[0].result.width, lu(36));
+    assert_eq!(output.text.entries()[0].result.line_count, 2);
+    let layout_box = box_by_id(&output.ir.root, &id(2)).unwrap();
+    assert_eq!(layout_box.frame.width, lu(40));
+    assert!(layout_box.frame.width > output.text.entries()[0].result.width);
 }
