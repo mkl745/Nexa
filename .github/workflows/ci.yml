@@ -82,7 +82,11 @@ jobs:
   # format and lint cleanly. This is the toolchain the Phase 08 sandbox had, and
   # it is where `unknown_lints` (e.g. `clippy::chunks_exact_to_as_chunks` on
   # 1.100.1) would otherwise break `-D warnings`.
-  msrv-floor-1.97:
+  # NOTE (hygiene F-01): the job id must match [A-Za-z_][A-Za-z0-9_-]* — GitHub
+  # rejects ids containing dots, which made this whole workflow invalid
+  # (audit finding F-01: every run failed at 0s with zero jobs since
+  # commit 7228214614). The display `name:` below keeps the "1.97.0" spelling.
+  msrv-floor-1-97:
     name: "MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests"
     runs-on: ubuntu-latest
     steps:
