@@ -50,6 +50,9 @@ pub mod a11y;
 /// hit-testing, and input dispatch (Phase 09 9D).
 pub mod render;
 
+/// Navigation stack and deterministic animation timing (Phase 09 9F).
+pub mod nav;
+
 /// Handle value crossing the C ABI (`uint64_t`); 0 is the null handle.
 pub type Handle = u64;
 
