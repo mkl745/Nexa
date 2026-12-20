@@ -386,3 +386,123 @@ fn ui_component_in_server_profile_builds_and_runs() {
     assert!(out.contains("uisrv ok"), "unexpected output: {out}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_preview_renders_artifacts_and_dispatches_events() {
+    let d = tmp_dir("preview");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+            if count.get() != initial {
+                Button(label: "reset", on_click: move |_| count.set(initial))
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let fixture = d.join("fixture.json");
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi","start":0}"#).unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Counter"])
+        .arg("--props")
+        .arg(&props)
+        .arg("--fixture")
+        .arg(&fixture)
+        .args(["--event", "on_click@0,3"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "stderr: {}", String::from_utf8_lossy(&r.stderr));
+    // stdout stays empty (CLI discipline R-006).
+    assert!(r.stdout.is_empty());
+    // All four artifacts land in the output directory.
+    for name in ["frame.txt", "provenance.json", "inspector.json", "diagnostics.json"] {
+        assert!(out.join(name).is_file(), "artifact {name} missing");
+    }
+    let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
+    // Fixture start 10, click at the "+" button (child slot 3) -> 11.
+    assert!(frame.contains("hi"), "frame: {frame}");
+    assert!(frame.contains("11"), "frame: {frame}");
+    assert!(frame.contains("[+]"), "frame: {frame}");
+    let provenance = fs::read_to_string(out.join("provenance.json")).unwrap();
+    assert!(provenance.contains("nexa.preview.provenance/v1"));
+    assert!(provenance.contains("determinism_key"));
+    let inspector = fs::read_to_string(out.join("inspector.json")).unwrap();
+    assert!(inspector.contains("nexa.ui.state-inspector/v1"));
+    assert!(inspector.contains("read-only"));
+}
+
+#[test]
+fn cli_preview_unknown_component_fails_with_invalid_input() {
+    let d = tmp_dir("preview_missing");
+    let src = d.join("app.nx");
+    fs::write(&src, "fn unused() -> I32 { 1 }\n").unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Nope"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("Nope"));
+}
+
+#[test]
+fn cli_preview_unmocked_externs_still_produce_artifacts_with_diagnostics() {
+    let d = tmp_dir("preview_mock");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"pub component Status() {
+    let v = unsafe { fetch() }
+    view {
+        Text(text: v)
+    }
+}
+extern "C" { fn fetch() -> I32; }
+"#,
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Status"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "stderr: {}", String::from_utf8_lossy(&r.stderr));
+    let diagnostics = fs::read_to_string(out.join("diagnostics.json")).unwrap();
+    assert!(diagnostics.contains("MockNotConfigured"), "diagnostics: {diagnostics}");
+    let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
+    // The gap is visible — never silent.
+    assert!(frame.contains("preview error") || frame.contains("MockNotConfigured"),
+        "frame: {frame}");
+}

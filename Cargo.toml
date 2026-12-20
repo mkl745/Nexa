@@ -70,6 +70,7 @@ nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }
 nexa-tls = { path = "runtime/nexa-tls" }
 nexa-http = { path = "runtime/nexa-http" }
+nexa-preview = { path = "tools/nexa-preview" }
 nexa-db = { path = "runtime/nexa-db" }
 nexa-platform = { path = "runtime/nexa-platform" }
 nexa-ui = { path = "runtime/nexa-ui" }

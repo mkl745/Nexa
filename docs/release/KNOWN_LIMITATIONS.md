@@ -519,3 +519,32 @@ teardown counter before workers observed client EOFs). Verified 40/40 and
 60/60 + 30/30 under the reproducing stresses plus 913/0/0 full suite. The
 flaked CI run ids and full analyses stay in `docs/testing/TESTING.md` and
 `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6.
+
+## Phase 10 10B preview evaluator (TUI preview)
+
+The bounded preview engine (`tools/nexa-preview`) stands in for codegen after
+MIR (ADR-0032) and drives the real runtime with schedule-compute/execute —
+never `ui::run` (PREVIEW_ARCHITECTURE §7). Known boundaries:
+
+- **View-position `for`-loop children do not reach MIR (front-end gap).**
+  `for` loops over ranges and `Vec` places lower fine in plain function
+  bodies, but a `for` inside a `view` block fails MIR lowering with E0913 in
+  the children desugaring (`use of moved local`), including the repo's own
+  `v02_notes`/`v03_todo_list` HIR fixtures. This is a frozen front-end
+  (parser/sema/HIR/MIR-lowering) limitation, outside 10B's additive-only MIR
+  policy, so the preview does not work around it: tables/lists render through
+  fixed/conditional children and `Vec<Node>` composition, and keyed contexts
+  (`UiContextKeyed`/`UiKey*`) are evaluated whenever the MIR carries them.
+- **Fixture codec is STATE_MODEL §16 JSON v1 only.** Values outside the codec
+  report `NotFixtureable` (OQ-UI-23 stays OPEN); per-instance selectors and
+  arbitrary-type codecs are not implemented.
+- **Inspector transport is in-process/CLI-local** (OQ-UI-22 stays OPEN):
+  `nexa.ui.state-inspector/v1` snapshots are produced per artifact; there is
+  no remote/attached-debugger transport.
+- **TUI v1 async, navigation, and animation are empty** in the subset
+  manifest; hitting them yields `UnsupportedInPreview` + a placeholder rather
+  than invented behavior.
+- **Mock clock is a logical counter and mock randomness is a seeded LCG** by
+  design (determinism §6); wall-clock and system entropy never enter outputs.
+- **Event payload dialect** is the preview's v1 JSON record codec; typed event
+  dialects beyond it remain OQ-PRV territory (OPEN).

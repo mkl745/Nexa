@@ -78,6 +78,13 @@ pub struct GlobalOpts {
     pub bin: Option<String>,
     pub filter: Option<String>,
     pub all_clean: bool,
+    pub preview_component: Option<String>,
+    pub preview_fixture: Option<PathBuf>,
+    pub preview_mocks: Option<PathBuf>,
+    pub preview_props: Option<PathBuf>,
+    pub preview_events: Vec<String>,
+    pub preview_ticks: u64,
+    pub preview_viewport: (u32, u32),
 }
 
 impl Default for GlobalOpts {
@@ -114,6 +121,13 @@ impl Default for GlobalOpts {
             bin: None,
             filter: None,
             all_clean: false,
+            preview_component: None,
+            preview_fixture: None,
+            preview_mocks: None,
+            preview_props: None,
+            preview_events: Vec::new(),
+            preview_ticks: 1,
+            preview_viewport: (80, 24),
         }
     }
 }
@@ -153,7 +167,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "tokens" | "parse" | "fmt" | "check" | "build" | "run" | "test" | "new" | "init"
-        | "clean" | "doctor" => {
+        | "clean" | "doctor" | "preview" => {
             let opts = match parse_args(&raw[1..], accepts_positional_input(cmd)) {
                 Ok(o) => o,
                 Err(msg) => {
@@ -172,6 +186,7 @@ fn main() -> ExitCode {
                 "new" | "init" => cmd_new(cmd, &opts),
                 "clean" => cmd_clean(&opts),
                 "doctor" => cmd_doctor(&opts),
+                "preview" => require_file_then(&opts, "preview", cmd_preview),
                 _ => unreachable!(),
             }
         }
@@ -187,7 +202,17 @@ fn main() -> ExitCode {
 fn accepts_positional_input(cmd: &str) -> bool {
     matches!(
         cmd,
-        "tokens" | "parse" | "check" | "build" | "run" | "fmt" | "test" | "clean" | "new" | "init"
+        "tokens"
+            | "parse"
+            | "check"
+            | "build"
+            | "run"
+            | "fmt"
+            | "test"
+            | "clean"
+            | "new"
+            | "init"
+            | "preview"
     )
 }
 
@@ -341,6 +366,51 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 let v = args.get(i).ok_or("`--filter` requires a pattern")?;
                 opts.filter = Some(v.clone());
             }
+            "--component" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--component` requires a value")?;
+                opts.preview_component = Some(v.clone());
+            }
+            "--fixture" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--fixture` requires a path")?;
+                opts.preview_fixture = Some(PathBuf::from(v));
+            }
+            "--mocks" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--mocks` requires a path")?;
+                opts.preview_mocks = Some(PathBuf::from(v));
+            }
+            "--props" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--props` requires a path")?;
+                opts.preview_props = Some(PathBuf::from(v));
+            }
+            "--event" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--event` requires kind@targets")?;
+                opts.preview_events.push(v.clone());
+            }
+            "--ticks" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--ticks` requires a number")?;
+                opts.preview_ticks = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--ticks` `{v}`"))?;
+            }
+            "--viewport" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--viewport` requires WxH")?;
+                let (w, h) = v
+                    .split_once('x')
+                    .ok_or_else(|| format!("invalid `--viewport` `{v}` (expected WxH)"))?;
+                opts.preview_viewport = (
+                    w.parse::<u32>()
+                        .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                    h.parse::<u32>()
+                        .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                );
+            }
             "--all" => opts.all_clean = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown flag `{flag}`"));
@@ -402,6 +472,27 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
         "--template" => opts.template = Some(v.to_string()),
         "--bin" => opts.bin = Some(v.to_string()),
         "--filter" => opts.filter = Some(v.to_string()),
+        "--component" => opts.preview_component = Some(v.to_string()),
+        "--fixture" => opts.preview_fixture = Some(PathBuf::from(v)),
+        "--mocks" => opts.preview_mocks = Some(PathBuf::from(v)),
+        "--props" => opts.preview_props = Some(PathBuf::from(v)),
+        "--event" => opts.preview_events.push(v.to_string()),
+        "--ticks" => {
+            opts.preview_ticks = v
+                .parse::<u64>()
+                .map_err(|_| format!("invalid `--ticks` `{v}`"))?;
+        }
+        "--viewport" => {
+            let (w, h) = v
+                .split_once('x')
+                .ok_or_else(|| format!("invalid `--viewport` `{v}` (expected WxH)"))?;
+            opts.preview_viewport = (
+                w.parse::<u32>()
+                    .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                h.parse::<u32>()
+                    .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+            );
+        }
         other => return Err(format!("unknown flag `{other}`")),
     }
     Ok(())
@@ -850,6 +941,13 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         return file_mode::cmd_run(&file, opts);
     }
     let build_opts = GlobalOpts {
+        preview_component: opts.preview_component.clone(),
+        preview_fixture: opts.preview_fixture.clone(),
+        preview_mocks: opts.preview_mocks.clone(),
+        preview_props: opts.preview_props.clone(),
+        preview_events: opts.preview_events.clone(),
+        preview_ticks: opts.preview_ticks,
+        preview_viewport: opts.preview_viewport,
         surface: opts.surface,
         diag_format: opts.diag_format,
         input: opts.input.clone(),
@@ -1338,9 +1436,191 @@ fn cmd_doctor(opts: &GlobalOpts) -> ExitCode {
 // help
 // ---------------------------------------------------------------------------
 
+/// `nexa preview` — drive the deterministic TUI preview evaluator and write
+/// its artifacts (PREVIEW_ARCHITECTURE §5/§7). stdout stays empty; the frame,
+/// provenance, inspector snapshot, and diagnostics land in the output
+/// directory.
+fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
+    use nexa_preview::engine::{PreviewConfig, PreviewSession};
+    use nexa_preview::errors::DiagnosticKind;
+    use nexa_preview::fixtures::StateFixture;
+    use nexa_preview::mocks::{MockManifest, MockRegistry};
+
+    let Some(component) = opts.preview_component.clone() else {
+        eprintln!("nexa: preview requires `--component <name>`");
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nexa: {}: {e}", input.display());
+            return ExitCode::from(1);
+        }
+    };
+    let load_json = |path: &std::path::Path| -> Result<nexa_http::Value, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        nexa_http::Value::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+
+    let mut root_props: Vec<(String, nexa_http::Value)> = Vec::new();
+    if let Some(path) = &opts.preview_props {
+        match load_json(path) {
+            Ok(nexa_http::Value::Object(map)) => {
+                root_props = map.into_iter().collect();
+            }
+            Ok(_) => {
+                eprintln!("nexa: {}: props must be a JSON object", path.display());
+                return ExitCode::from(1);
+            }
+            Err(e) => {
+                eprintln!("nexa: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let mut fixture = None;
+    if let Some(path) = &opts.preview_fixture {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match StateFixture::parse(&path.display().to_string(), &text) {
+                Ok(f) => fixture = Some(f),
+                Err(d) => {
+                    eprintln!("nexa: {}: {}", path.display(), d.message);
+                    return ExitCode::from(1);
+                }
+            },
+            Err(e) => {
+                eprintln!("nexa: {}: {e}", path.display());
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let mut mocks = MockRegistry::deny_all();
+    if let Some(path) = &opts.preview_mocks {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match MockManifest::parse(&path.display().to_string(), &text) {
+                Ok(m) => mocks = MockRegistry::from_manifest(&m),
+                Err(d) => {
+                    eprintln!("nexa: {}: {}", path.display(), d.message);
+                    return ExitCode::from(1);
+                }
+            },
+            Err(e) => {
+                eprintln!("nexa: {}: {e}", path.display());
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    let config = PreviewConfig {
+        root_component: component,
+        root_props,
+        fixture,
+        mocks,
+        viewport: opts.preview_viewport,
+        ..PreviewConfig::default()
+    };
+    let mut session = match PreviewSession::compile(&source, config) {
+        Ok(s) => s,
+        Err(diagnostics) => {
+            for d in &diagnostics {
+                eprintln!("nexa: {}: {}", d.kind.error_name(), d.message);
+            }
+            return ExitCode::from(1);
+        }
+    };
+    let mut artifact = session.render(opts.preview_ticks);
+    for spec in &opts.preview_events {
+        let (kind, path) = spec.split_once('@').unwrap_or((spec.as_str(), ""));
+        let mut target = nexa_ui::Context::root();
+        for seg in path.split(',').filter(|s| !s.is_empty()) {
+            let (slot, key) = match seg.split_once(':') {
+                Some(p) => p,
+                None => (seg, "-"),
+            };
+            let slot: u64 = match slot.parse() {
+                Ok(s) => s,
+                Err(_) => {
+                    eprintln!("nexa: invalid `--event` slot `{slot}`");
+                    return ExitCode::from(2);
+                }
+            };
+            // Key ::= `i<idx>` (loop counter) | `n<int>` (from_i64) |
+            // `s<text>` (from_str) | `-` (none).
+            let key = if key == "-" {
+                nexa_ui::Key::none()
+            } else if let Some(idx) = key.strip_prefix('i') {
+                match idx.parse::<u64>() {
+                    Ok(k) => nexa_ui::Key::index(k),
+                    Err(_) => {
+                        eprintln!("nexa: invalid `--event` key `{key}`");
+                        return ExitCode::from(2);
+                    }
+                }
+            } else if let Some(n) = key.strip_prefix('n') {
+                match n.parse::<i64>() {
+                    Ok(k) => nexa_ui::Key::from_i64(k),
+                    Err(_) => {
+                        eprintln!("nexa: invalid `--event` key `{key}`");
+                        return ExitCode::from(2);
+                    }
+                }
+            } else if let Some(text) = key.strip_prefix('s') {
+                nexa_ui::Key::from_str(text)
+            } else {
+                eprintln!("nexa: invalid `--event` key `{key}` (expected i<idx>|n<int>|s<text>|-)");
+                return ExitCode::from(2);
+            };
+            target = target.child(slot, key);
+        }
+        artifact = session.dispatch_event(target, kind, "[]");
+    }
+
+    let out_dir = opts
+        .output
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("{}.preview", input.display())));
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("nexa: {}: {e}", out_dir.display());
+        return ExitCode::from(1);
+    }
+    let write = |name: &str, body: String| -> std::io::Result<()> {
+        std::fs::write(out_dir.join(name), body)
+    };
+    let provenance = artifact.provenance.to_json_string();
+    let inspector = artifact.inspector.to_json_string();
+    let diagnostics = nexa_http::Value::Array(
+        artifact
+            .diagnostics
+            .iter()
+            .map(nexa_preview::errors::PreviewDiagnostic::to_value)
+            .collect(),
+    )
+    .to_json_string();
+    let result = (|| {
+        write("frame.txt", artifact.frame.clone())?;
+        write("provenance.json", provenance)?;
+        write("inspector.json", inspector)?;
+        write("diagnostics.json", diagnostics)?;
+        std::io::Result::Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("nexa: {}: {e}", out_dir.display());
+        return ExitCode::from(1);
+    }
+    // Simulation diagnostics are part of the artifact (error visualization);
+    // only real failures change the exit code.
+    let _ = &artifact;
+    if opts.diag_format == DiagFormat::Json {
+        for d in &artifact.diagnostics {
+            eprintln!("{}", d.to_value().to_json_string());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place",
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
         env!("CARGO_PKG_VERSION")
     );
 }

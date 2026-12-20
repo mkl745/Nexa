@@ -235,3 +235,51 @@ nexa-preview now 24 unit + 14 interp-core + 10 engine-session tests.
 (Doctest targets are counted, not run: the local toolchain has no rustdoc;
 CI runs them.) Documented lint exception: none new.
 
+## Step 5 — TUI frame projection, read-only inspector, error visualization, `nexa preview` CLI
+
+**Deliverables.**
+
+- `tools/nexa-preview/src/tui.rs` — deterministic TUI frame projection: a
+  pure function of `(tree, viewport, dir, placeholders)`. Column stacks child
+  blocks, Row joins cells with the declared gap (RTL mirrors cell order),
+  Text/Button/TextField/Image/Spacer/Scroll/Stack/Fragment project to stable
+  cell patterns, and every frame is clipped and padded to exactly `W×H` lines.
+  Placeholders render as a visible footer section — error visualization means
+  the gap is on screen, never silence.
+- `tools/nexa-preview/src/inspector.rs` — `nexa.ui.state-inspector/v1`
+  read-only snapshots: component instances (name + context path), state
+  members in declaration order with JSON v1 values, `"access":"read-only"`
+  marker. Opaque shapes serialize as `"not-fixtureable"` (OQ-UI-23 OPEN). The
+  transport stays in-process/CLI-local (OQ-UI-22 OPEN — not resolved).
+- **Engine wiring:** every artifact now carries `frame` (the projection) and
+  `inspector` (the snapshot) alongside provenance, diagnostics, and
+  placeholders; frames and snapshots are byte-identical across runs.
+- **Schema-driven prop packing:** `Option<T>` props (Button `enabled`,
+  `a11y_label`, gaps, TextField optionals …) are tag-tested per the emit.rs
+  schema — `None` packs `PropValue::None`, `Some(x)` packs the payload —
+  disambiguating them from fieldless enum tags (identical `Enum { discr,
+  fields: [] }` shapes; the emit path disambiguates by declared type, the
+  engine by the Builtins schema table).
+- `nexa preview` CLI (`compiler/nexa`): `--component/--props/--fixture/
+  --mocks/--event kind@targets/--ticks/--viewport/-o`, artifacts
+  `frame.txt` + `provenance.json` + `inspector.json` + `diagnostics.json`
+  written to the output directory. stdout stays empty on success (R-006);
+  exit 0 for produced artifacts (simulation diagnostics are part of the error
+  visualization), 1 for compile/fixture/mock/IO failures, 2 for usage errors.
+  Event targets address context paths (`0,3` unkeyed; `i/n/s` key prefixes).
+
+**Tests.** nexa-preview: 3 TUI tests (determinism + viewport clipping,
+placeholder labels, RTL mirroring), 2 inspector tests (v1 document shape,
+JSON v1 codec + opaque marking), 2 engine artifact tests (frame/inspector
+content; byte-identical across runs) — 55 nexa-preview tests total.
+CLI (`compiler/nexa/tests/cli_tests.rs`): artifact set + empty stdout +
+click-through state change (fixture 10 → event → 11 in the frame), unknown
+component → exit 1 with the name on stderr, unmocked extern → exit 0 with
+`MockNotConfigured` in diagnostics and a visible frame gap.
+
+**Suite before → after.** 960/0/0 (79 result lines + 30 doctest targets) →
+**971/0/0 (79 `test result: ok` lines + 30 doctest targets; the doctest
+targets are counted, not run — the local 1.97.0 toolchain has no rustdoc and
+CI runs them)**. Documented lint exceptions: none new (the documented
+`Key::from_str` clippy allow is pre-existing hygiene F-04).
+

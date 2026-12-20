@@ -379,3 +379,31 @@ fn element_prop_schemas_match_the_builtin_declarations() {
     }
 }
 
+#[test]
+fn artifacts_carry_frames_and_read_only_inspector_snapshots() {
+    let config = counter_config(Some(
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    ));
+    let artifact = PreviewSession::compile(COUNTER, config).unwrap().render(1);
+    // The frame shows the rendered surface (text, button labels).
+    assert!(artifact.frame.contains("hi"), "frame: {}", artifact.frame);
+    assert!(artifact.frame.contains("[+]"), "frame: {}", artifact.frame);
+    // The inspector snapshot is the read-only v1 document reflecting state.
+    let inspector = artifact.inspector.to_json_string();
+    assert!(inspector.contains("nexa.ui.state-inspector/v1"));
+    assert!(inspector.contains("read-only"));
+    assert!(inspector.contains("\"count\""));
+    assert!(inspector.contains("\"value\":10"), "inspector: {inspector}");
+}
+
+#[test]
+fn frames_and_inspector_snapshots_are_byte_identical_across_runs() {
+    let config = counter_config(Some(
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    ));
+    let run = || PreviewSession::compile(COUNTER, config.clone()).unwrap().render(1);
+    let a = run();
+    let b = run();
+    assert_eq!(a.frame, b.frame);
+    assert_eq!(a.inspector.to_json_string(), b.inspector.to_json_string());
+}

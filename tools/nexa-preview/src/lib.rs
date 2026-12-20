@@ -23,11 +23,13 @@ pub mod digest;
 pub mod engine;
 pub mod errors;
 pub mod fixtures;
+pub mod inspector;
 pub mod interp;
 pub mod limits;
 pub mod mocks;
 pub mod provenance;
 pub mod subset;
+pub mod tui;
 
 pub use errors::{DiagnosticKind, PreviewDiagnostic};
 pub use limits::{Budgets, LimitCategory, LimitExceeded};

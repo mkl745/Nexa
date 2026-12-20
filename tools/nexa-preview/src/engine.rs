@@ -1188,9 +1188,7 @@ impl PreviewSession {
             self.runtime.schedule_execute();
             self.drain_queue();
         }
-        let mut artifact = self.artifact_now();
-        artifact.root = self.runtime.tree_root().cloned();
-        artifact
+        self.artifact_now()
     }
 
     /// Read-only accessor to the runtime's committed tree (tests/inspector).
@@ -1240,15 +1238,60 @@ impl PreviewSession {
         inputs.extend_from_slice(&(self.config.budgets.steps).to_le_bytes());
         inputs.extend_from_slice(&(self.config.budgets.depth).to_le_bytes());
         provenance.seal(&inputs);
+        let frame = crate::tui::render_frame(
+            self.runtime.tree_root(),
+            self.config.viewport,
+            &self.config.dir,
+            &placeholders,
+        );
+        let inspector = crate::inspector::StateSnapshot {
+            components: shared
+                .component_names
+                .iter()
+                .map(|(path, name)| crate::inspector::ComponentSnapshot {
+                    name: name.clone(),
+                    path: path
+                        .iter()
+                        .map(|(slot, key)| format!("{slot}:{key:?}"))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    states: shared
+                        .state_members
+                        .get(name)
+                        .map(|members| {
+                            members
+                                .iter()
+                                .enumerate()
+                                .map(|(ordinal, member)| {
+                                    let value = shared
+                                        .store
+                                        .slots
+                                        .get(&(path.clone(), ordinal as u64))
+                                        .and_then(|i| shared.store.handles.get(*i))
+                                        .map(|h| {
+                                            let SlotVal(current) = h.get();
+                                            crate::inspector::value_to_json(
+                                                &shared.store.values[current as usize],
+                                            )
+                                        })
+                                        .unwrap_or(Json::Null);
+                                    (member.clone(), value)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        }
+        .to_value();
         PreviewArtifact {
-            root: None,
-            frame: String::new(),
+            root: self.runtime.tree_root().cloned(),
+            frame,
             provenance,
             diagnostics,
             placeholders,
-            inspector: Json::Null,
+            inspector,
         }
-    }
     }
 }
 
