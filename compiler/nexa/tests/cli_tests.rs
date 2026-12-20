@@ -1092,3 +1092,106 @@ fn cli_screenshot_format_png_is_honestly_rejected_and_svg_is_default() {
     assert_eq!(code, Some(2));
     assert!(err.contains("expected svg|png"), "{err}");
 }
+
+#[test]
+fn cli_preview_web_bundle_is_written_and_byte_identical() {
+    let d = tmp_dir("web_bundle");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "web viewer <b>bold</b>")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("preview")
+            .arg("app.nx")
+            .args(["--component", "Main", "--web"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    for name in ["viewer.html", "viewer.json", "frame.svg", "style.css"] {
+        let bytes_a = fs::read(a.join(name)).unwrap();
+        let bytes_b = fs::read(b.join(name)).unwrap();
+        assert_eq!(bytes_a, bytes_b, "{name} differs across identical runs");
+        assert!(!bytes_a.is_empty(), "{name} is empty");
+    }
+    let html = fs::read_to_string(a.join("viewer.html")).unwrap();
+    // Panes + mode labels + provenance surfaced.
+    for needle in [
+        "SVG canvas",
+        "Component tree",
+        "Layout hierarchy",
+        "State &amp; properties",
+        "Viewport",
+        "Errors &amp; warnings",
+        "Preview fixtures &amp; mocks",
+        "Supported animation information",
+        "Provenance",
+        "SIMULATED PREVIEW",
+        "determinism_key",
+        "web viewer &lt;b&gt;bold&lt;/b&gt;",
+    ] {
+        assert!(html.contains(needle), "viewer.html missing: {needle}");
+    }
+    // Untrusted content is escaped, never live.
+    assert!(!html.contains("<script"), "no scripts in viewer page");
+    assert!(!html.contains("<b>bold</b>"), "content must be escaped");
+    // The standard preview artifacts are unchanged alongside the bundle.
+    assert!(a.join("preview.svg").is_file());
+    assert!(a.join("provenance.json").is_file());
+}
+
+#[test]
+fn cli_preview_web_serve_flag_validation() {
+    let d = tmp_dir("web_serve_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> Option<i32> {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("preview")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .arg("-o")
+            .arg("out")
+            .output()
+            .unwrap();
+        r.status.code()
+    };
+    // --port without --web-serve is a usage error.
+    assert_eq!(run(&["--port", "8080"]), Some(2));
+    // Invalid ports are rejected (overflow/non-numeric).
+    assert_eq!(run(&["--web-serve", "--port", "99999"]), Some(2));
+    assert_eq!(run(&["--web-serve", "--port", "abc"]), Some(2));
+    assert_eq!(run(&["--web-serve", "--port", "-1"]), Some(2));
+}

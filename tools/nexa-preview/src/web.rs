@@ -908,6 +908,400 @@ fn layout_json(node: &Node, input: &ViewerInput<'_>) -> nexa_http::Value {
     box_json(&ir.root)
 }
 
+// ---------------------------------------------------------------------------
+// Local viewer server (PREVIEW_ARCHITECTURE §5.4 / SECURITY_MODEL T8)
+// ---------------------------------------------------------------------------
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+
+/// CSPRNG session token delegated to OS primitives (`/dev/urandom`;
+/// SECURITY_MODEL §4: never roll custom cryptography). 32 bytes, hex.
+pub fn session_token() -> Result<String, String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open("/dev/urandom")
+        .map_err(|e| format!("cannot read OS CSPRNG (/dev/urandom): {e}"))?;
+    let mut bytes = [0u8; 32];
+    f.read_exact(&mut bytes)
+        .map_err(|e| format!("cannot read OS CSPRNG: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Maximum accepted request header block (bounded resources, T8).
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+/// Request read/write timeout.
+const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The §5.4 local viewer server: `127.0.0.1` only, per-session token,
+/// strict CSP headers, fixed document allowlist (no arbitrary file reads),
+/// GET-only, no request bodies, sequential handling (bounded concurrency).
+///
+/// `Debug` deliberately omits the session token (it is a transport secret).
+impl std::fmt::Debug for ViewerServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerServer").field("addr", &self.addr).finish_non_exhaustive()
+    }
+}
+
+pub struct ViewerServer {
+    listener: TcpListener,
+    addr: SocketAddr,
+    token: String,
+    bundle: ViewerBundle,
+}
+
+impl ViewerServer {
+    /// Binds `127.0.0.1:port` (`0` = ephemeral). Refuses any other bind.
+    pub fn bind(bundle: ViewerBundle, port: u16) -> Result<Self, String> {
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        Ok(Self {
+            listener,
+            addr,
+            token: session_token()?,
+            bundle,
+        })
+    }
+
+    /// The bound local address.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The per-session token (printed by the CLI as a query parameter).
+    #[must_use]
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Sequential accept loop — connection concurrency is bounded at one
+    /// (the T8 "concurrency semaphore" in its simplest sound form).
+    pub fn serve_forever(&self) -> Result<(), String> {
+        for stream in self.listener.incoming() {
+            match stream {
+                Ok(s) => {
+                    let _ = self.handle_stream(s);
+                }
+                Err(e) => return Err(format!("accept failed: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Handles one connection end-to-end (testable unit).
+    pub fn handle_stream(&self, mut stream: TcpStream) -> Result<(), String> {
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        // Read the header block only, with a hard cap (T8: oversized headers
+        // never OOM the server).
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > MAX_HEADER_BYTES {
+                        let _ = write_response(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            "text/plain",
+                            b"bad request",
+                            &[],
+                        );
+                        discard_input(&mut stream);
+                        return Ok(());
+                    }
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = write_response(
+                        &mut stream,
+                        408,
+                        "Request Timeout",
+                        "text/plain",
+                        b"timeout",
+                        &[],
+                    );
+                    discard_input(&mut stream);
+                    return Ok(());
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.split("\r\n");
+        let request_line = lines.next().unwrap_or("");
+        let mut parts = request_line.split(' ');
+        let method = parts.next().unwrap_or("");
+        let target = parts.next().unwrap_or("");
+        let version = parts.next().unwrap_or("");
+        if method.is_empty() || target.is_empty() {
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            discard_input(&mut stream);
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            return Ok(());
+        }
+        if method != "GET" {
+            let _ = write_response(
+                &mut stream,
+                405,
+                "Method Not Allowed",
+                "text/plain",
+                b"GET only",
+                &[("Allow", "GET".to_string())],
+            );
+            discard_input(&mut stream);
+            let _ = write_response(
+                &mut stream,
+                405,
+                "Method Not Allowed",
+                "text/plain",
+                b"GET only",
+                &[("Allow", "GET".to_string())],
+            );
+            return Ok(());
+        }
+        if !(version == "HTTP/1.1" || version == "HTTP/1.0") {
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            discard_input(&mut stream);
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            return Ok(());
+        }
+        // Header lines: strict policy — no bodies, no transfer encodings.
+        let mut auth_ok = false;
+        let mut cookie_token: Option<String> = None;
+        let mut query_token: Option<String> = None;
+        let mut bad_headers = false;
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                bad_headers = true;
+                break;
+            };
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match name.as_str() {
+                "transfer-encoding" | "content-length" if value != "0" => bad_headers = true,
+                "content-length" => {}
+                "authorization" => {
+                    if let Some(t) = value.strip_prefix("Bearer ") {
+                        auth_ok |= constant_time_eq(t.trim(), self.token());
+                    }
+                }
+                "cookie" => {
+                    for part in value.split(';') {
+                        if let Some(t) = part.trim().strip_prefix("nx_preview_token=") {
+                            cookie_token = Some(t.trim().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if bad_headers {
+                break;
+            }
+        }
+        if bad_headers {
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            discard_input(&mut stream);
+            let _ = write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"bad request",
+                &[],
+            );
+            return Ok(());
+        }
+        let (path, query) = match target.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (target, None),
+        };
+        if let Some(q) = query {
+            for part in q.split('&') {
+                if let Some(t) = part.strip_prefix("token=") {
+                    query_token = Some(t.to_string());
+                }
+            }
+        }
+        let query_ok = query_token
+            .as_deref()
+            .is_some_and(|t| constant_time_eq(t, self.token()));
+        let cookie_ok = cookie_token
+            .as_deref()
+            .is_some_and(|t| constant_time_eq(t, self.token()));
+        if !(query_ok || cookie_ok || auth_ok) {
+            let _ = write_response(
+                &mut stream,
+                401,
+                "Unauthorized",
+                "text/plain",
+                b"missing or invalid session token",
+                &[],
+            );
+            discard_input(&mut stream);
+            let _ = write_response(
+                &mut stream,
+                401,
+                "Unauthorized",
+                "text/plain",
+                b"missing or invalid session token",
+                &[],
+            );
+            return Ok(());
+        }
+        // Fixed allowlist routing — anything else is 404 (no file reads, no
+        // traversal: the path is matched exactly against bundle names).
+        let name = match path {
+            "/" | "/viewer.html" => "viewer.html",
+            "/viewer.json" => "viewer.json",
+            "/frame.svg" => "frame.svg",
+            "/style.css" => "style.css",
+            _ => {
+                let _ = write_response(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"not found",
+                    &[],
+                );
+                discard_input(&mut stream);
+                let _ = write_response(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"not found",
+                    &[],
+                );
+                return Ok(());
+            }
+        };
+        let body = self.bundle.document(name).unwrap_or("").as_bytes();
+        let content_type = ViewerBundle::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or(&("", ""))
+            .1;
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if query_ok {
+            // First hit via query token: pin the token to a strict cookie so
+            // relative subresource requests authenticate without the token
+            // ever entering the page bytes (determinism preserved).
+            headers.push((
+                "Set-Cookie",
+                format!(
+                    "nx_preview_token={}; HttpOnly; SameSite=Strict; Path=/",
+                    self.token()
+                ),
+            ));
+        }
+        write_response(&mut stream, 200, "OK", content_type, body, &headers)?;
+        discard_input(&mut stream);
+        Ok(())
+    }
+}
+
+/// Discards any bytes the client still has in flight before closing, so the
+/// close is a clean FIN and not an RST that would eat the response.
+fn discard_input(stream: &mut TcpStream) {
+    let _ = stream.set_nonblocking(true);
+    let mut buf = [0u8; 4096];
+    for _ in 0..64 {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+}
+
+/// Non-crypto equality for token comparison (tokens are high-entropy; the
+/// comparison is not a secret oracle in this local single-user tool).
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// Writes one strict HTTP/1.1 response with the §5.4 security headers.
+fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    extra: &[(&str, String)],
+) -> Result<(), String> {
+    let mut out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    out.push_str(&format!("Content-Security-Policy: {CSP}\r\n"));
+    out.push_str("X-Content-Type-Options: nosniff\r\n");
+    out.push_str("Referrer-Policy: no-referrer\r\n");
+    out.push_str("Cache-Control: no-store\r\n");
+    for (name, value) in extra {
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    stream
+        .write_all(out.as_bytes())
+        .and_then(|()| stream.write_all(body))
+        .map_err(|e| format!("write failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1165,6 +1559,168 @@ mod tests {
             hash, "3615fc591c4d142ee5daf37535a096acc08abbb68ef04a499bbf28bab5ff011c",
             "viewer documents changed — review and update the golden hash deliberately"
         );
+    }
+
+    // -------------------------- server (§5.4) ---------------------------
+
+    use std::net::TcpStream;
+
+    fn spawn_server(server: std::sync::Arc<ViewerServer>) -> std::net::SocketAddr {
+        let addr = server.addr();
+        let s = std::sync::Arc::clone(&server);
+        std::thread::spawn(move || {
+            let _ = s.serve_forever();
+        });
+        addr
+    }
+
+    fn http_get(addr: std::net::SocketAddr, target: &str, headers: &[String]) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let mut req = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        for h in headers {
+            req.push_str(h);
+            req.push_str("\r\n");
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let status: u16 = text.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        (status, text)
+    }
+
+    fn http_raw(addr: std::net::SocketAddr, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let status: u16 = text.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        (status, text)
+    }
+
+    #[test]
+    fn server_binds_localhost_only_and_requires_session_token() {
+        let (_artifact, bundle) = sample_bundle(Some(sample_tree()));
+        let server = std::sync::Arc::new(ViewerServer::bind(bundle, 0).unwrap());
+        assert_eq!(
+            server.addr().ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            "viewer binds 127.0.0.1 only (§5.4)"
+        );
+        assert_eq!(server.token().len(), 64, "32 CSPRNG bytes as hex");
+        let addr = spawn_server(server);
+        // No token -> 401.
+        let (status, _) = http_get(addr, "/", &[]);
+        assert_eq!(status, 401);
+        // Wrong token -> 401.
+        let (status, _) = http_get(addr, "/?token=deadbeef", &[]);
+        assert_eq!(status, 401);
+    }
+
+    #[test]
+    fn server_serves_bundle_with_security_headers_and_strict_csp() {
+        let (_artifact, bundle) = sample_bundle(Some(sample_tree()));
+        let expected_html = bundle.html.clone();
+        let expected_json = bundle.json.clone();
+        let expected_svg = bundle.svg.clone();
+        let expected_css = bundle.css.clone();
+        let server = std::sync::Arc::new(ViewerServer::bind(bundle, 0).unwrap());
+        let token = server.token().to_string();
+        let addr = spawn_server(server);
+        // Query token -> 200 with exact bytes + headers + cookie.
+        let (status, resp) = http_get(addr, &format!("/?token={token}"), &[]);
+        assert_eq!(status, 200);
+        assert!(resp.contains(
+            "Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'"
+        ));
+        assert!(resp.contains("X-Content-Type-Options: nosniff"));
+        assert!(resp.contains("Set-Cookie: nx_preview_token="));
+        assert!(resp.ends_with(&expected_html));
+        // Bearer token works for machine clients.
+        let (status, resp) = http_get(
+            addr,
+            "/viewer.json",
+            &[format!("Authorization: Bearer {token}")],
+        );
+        assert_eq!(status, 200);
+        assert!(resp.ends_with(&expected_json));
+        // Cookie token works for subresources.
+        let (status, resp) = http_get(
+            addr,
+            "/frame.svg",
+            &[format!("Cookie: nx_preview_token={token}")],
+        );
+        assert_eq!(status, 200);
+        assert!(resp.ends_with(&expected_svg));
+        let (status, resp) = http_get(
+            addr,
+            "/style.css",
+            &[format!("Cookie: nx_preview_token={token}")],
+        );
+        assert_eq!(status, 200);
+        assert!(resp.ends_with(&expected_css));
+    }
+
+    #[test]
+    fn server_rejects_paths_methods_and_traversal() {
+        let (_artifact, bundle) = sample_bundle(Some(sample_tree()));
+        let server = std::sync::Arc::new(ViewerServer::bind(bundle, 0).unwrap());
+        let token = server.token().to_string();
+        let addr = spawn_server(server);
+        let auth = || format!("Cookie: nx_preview_token={token}");
+        // Unknown paths and traversal attempts are 404 — no file reads.
+        for path in [
+            "/etc/passwd",
+            "/../secret",
+            "/..%2fsecret",
+            "/%2e%2e/x",
+            "/viewer.html/../etc/passwd",
+            "/.git/config",
+            "/unknown",
+        ] {
+            let (status, _) = http_get(addr, path, &[auth()]);
+            assert_eq!(status, 404, "{path} must be rejected");
+        }
+        // Non-GET methods are 405.
+        let (status, resp) = http_raw(
+            addr,
+            &format!(
+                "POST / HTTP/1.1\r\nHost: x\r\nCookie: nx_preview_token={token}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 405);
+        assert!(resp.contains("Allow: GET"));
+        // Bodies and transfer encodings are rejected (T8 ambiguity policy).
+        let (status, _) = http_raw(
+            addr,
+            &format!(
+                "GET /?token={token} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 400);
+        let (status, _) = http_raw(
+            addr,
+            &format!("GET /?token={token} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello"),
+        );
+        assert_eq!(status, 400);
+        // Malformed request line is 400.
+        let (status, _) = http_raw(addr, "garbage\r\n\r\n");
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn server_caps_oversized_header_blocks() {
+        let (_artifact, bundle) = sample_bundle(Some(sample_tree()));
+        let server = std::sync::Arc::new(ViewerServer::bind(bundle, 0).unwrap());
+        let token = server.token().to_string();
+        let addr = spawn_server(server);
+        let mut req = format!("GET /?token={token} HTTP/1.1\r\nHost: x\r\n");
+        req.push_str(&format!("X-Pad: {}\r\n", "a".repeat(16 * 1024)));
+        req.push_str("\r\n");
+        let (status, _) = http_raw(addr, &req);
+        assert_eq!(status, 400, "oversized header block must be rejected");
     }
 
     #[test]

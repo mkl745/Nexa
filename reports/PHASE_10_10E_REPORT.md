@@ -96,3 +96,52 @@ surfaced.
 
 **Suite before → after.** 994/0/0 → **1001/0/0** predicted (final count
 recorded in the closeout section after the full suite run).
+
+## Step 2 — §5.4 local server + CLI integration
+
+**Deliverable.**
+
+- **Local viewer server** (`ViewerServer` in `tools/nexa-preview/src/web.rs`),
+  implementing the §5.4 / SECURITY_MODEL T8 boundary exactly:
+  - binds **`127.0.0.1` only** (`TcpListener::bind(("127.0.0.1", port))`;
+    test asserts the bound address is the IPv4 loopback);
+  - **CSPRNG per-session token** (32 bytes hex) delegated to OS primitives
+    (`/dev/urandom`; SECURITY_MODEL §4: no custom cryptography), accepted as
+    query parameter, `Authorization: Bearer`, or `HttpOnly; SameSite=Strict`
+    cookie; missing/wrong token → **401**; the CLI prints the tokenized URL
+    (`http://127.0.0.1:<port>/?token=…`) on stderr (stdout stays empty per
+    CLI discipline);
+  - **strict CSP on every response** (§5.4 exact policy plus explicit
+    stricter directives), `X-Content-Type-Options: nosniff`,
+    `Referrer-Policy: no-referrer`, `Cache-Control: no-store`;
+  - **fixed document allowlist** (`/`, `/viewer.html`, `/viewer.json`,
+    `/frame.svg`, `/style.css`) — unknown paths and traversal attempts
+    (`/etc/passwd`, `/../secret`, `/%2e%2e/x`, encoded variants) are 404:
+    the server never reads host files; served bytes equal the bundle bytes;
+  - **HTTP hardening (T8):** GET-only (405 + `Allow: GET` otherwise),
+    header block capped at 8 KiB (oversized → 400), `Transfer-Encoding` and
+    non-zero `Content-Length` rejected (400; no body parsing), malformed
+    request line → 400, read/write timeouts (5 s), sequential accept loop
+    (concurrency bounded at 1 — the T8 semaphore in its simplest sound
+    form), clean FIN close after draining in-flight input (error responses
+    are never eaten by TCP resets).
+- **CLI (consistent with `nexa preview`):** `--web` writes the deterministic
+  bundle (`viewer.html`, `viewer.json`, `frame.svg`, `style.css`) into the
+  artifact directory beside the standard artifacts; `--web-serve [--port N]`
+  generates the bundle in memory and serves it (default port 0 = ephemeral);
+  `--port` without `--web-serve` and invalid ports are usage errors (exit 2).
+  All parse sites updated (struct, defaults, arg loop, `=value` merge,
+  `cmd_run` literal, help).
+
+**Tests (6 new; 4 server + 2 CLI).** Server binds loopback-only with a
+64-hex-char token and 401s missing/wrong tokens; serves all four documents
+byte-exact with the strict CSP/nosniff headers and the session cookie;
+rejects traversal/unknown paths (404), non-GET (405), bodies/transfer
+encodings/malformed lines (400); caps oversized header blocks (400). CLI:
+`--web` writes the bundle with all panes + ≥9 mode labels + escaped content
+and byte-identical documents across runs (standard artifacts unchanged
+alongside); `--port` misuse (without `--web-serve`, overflow, non-numeric,
+negative) is rejected.
+
+**Suite before → after (step 2).** nexa-preview 49 → 55 unit tests (11 web);
+nexa CLI tests 19 → 21. Final aggregate recorded below.

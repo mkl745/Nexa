@@ -90,6 +90,9 @@ pub struct GlobalOpts {
     pub preview_bounds: bool,
     pub screenshot_size: Option<String>,
     pub screenshot_format: String,
+    pub preview_web: bool,
+    pub preview_web_serve: bool,
+    pub preview_port: Option<u16>,
 }
 
 impl Default for GlobalOpts {
@@ -138,6 +141,9 @@ impl Default for GlobalOpts {
             preview_bounds: false,
             screenshot_size: None,
             screenshot_format: "svg".to_string(),
+            preview_web: false,
+            preview_web_serve: false,
+            preview_port: None,
         }
     }
 }
@@ -438,6 +444,16 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 opts.preview_theme = v.clone();
             }
             "--bounds" => opts.preview_bounds = true,
+            "--web" => opts.preview_web = true,
+            "--web-serve" => opts.preview_web_serve = true,
+            "--port" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--port` requires a number")?;
+                opts.preview_port = Some(
+                    v.parse::<u16>()
+                        .map_err(|_| format!("invalid `--port` `{v}` (expected 0-65535)"))?,
+                );
+            }
             "--size" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--size` requires WIDTHxHEIGHT in dp")?;
@@ -484,6 +500,12 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
         "--theme" => opts.preview_theme = v.to_string(),
         "--size" => opts.screenshot_size = Some(v.to_string()),
         "--format" => opts.screenshot_format = v.to_string(),
+        "--port" => {
+            opts.preview_port = Some(
+                v.parse::<u16>()
+                    .map_err(|_| format!("invalid `--port` `{v}` (expected 0-65535)"))?,
+            );
+        }
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
@@ -994,6 +1016,9 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         preview_bounds: opts.preview_bounds,
         screenshot_size: opts.screenshot_size.clone(),
         screenshot_format: opts.screenshot_format.clone(),
+        preview_web: opts.preview_web,
+        preview_web_serve: opts.preview_web_serve,
+        preview_port: opts.preview_port,
         surface: opts.surface,
         diag_format: opts.diag_format,
         input: opts.input.clone(),
@@ -1921,6 +1946,10 @@ fn cmd_screenshot(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
 fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     // Usage-level validation of SVG projection options (invalid values are
     // rejected, never silently coerced — PREVIEW_ARCHITECTURE §7).
+    if opts.preview_port.is_some() && !opts.preview_web_serve {
+        eprintln!("nexa: `--port` requires `--web-serve`");
+        return ExitCode::from(2);
+    }
     let device = opts.preview_device.as_deref().unwrap_or("phone");
     if let Err(e) = nexa_preview::svg::parse_viewport(device) {
         eprintln!("nexa: {e}");
@@ -1965,12 +1994,78 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
         write("provenance.json", provenance)?;
         write("inspector.json", inspector)?;
         write("diagnostics.json", diagnostics)?;
-        write("preview.svg", svg_result.body)?;
+        write("preview.svg", svg_result.body.clone())?;
         std::io::Result::Ok(())
     })();
     if let Err(e) = result {
         eprintln!("nexa: {}: {e}", out_dir.display());
         return ExitCode::from(1);
+    }
+    // Web viewer (Workstream 5, PREVIEW_ARCHITECTURE §5.4): deterministic
+    // bundle documents and/or the local token-gated server.
+    if opts.preview_web || opts.preview_web_serve {
+        use nexa_preview::web::{ViewerBundle, ViewerInput, ViewerServer, render_bundle};
+        if let Some(message) = &svg_result.error {
+            eprintln!("nexa: web viewer: {message}");
+            if svg_result.fatal {
+                return ExitCode::from(1);
+            }
+        }
+        let viewport = match nexa_preview::svg::parse_viewport(device) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("nexa: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let bundle = match render_bundle(&ViewerInput {
+            artifact: &artifact,
+            svg: &svg_result.body,
+            viewport,
+            theme: &opts.preview_theme,
+            bounds: opts.preview_bounds,
+        }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("nexa: web viewer: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        if opts.preview_web {
+            let write_doc = |name: &str| -> std::io::Result<()> {
+                std::fs::write(out_dir.join(name), bundle.document(name).unwrap_or(""))
+            };
+            let result = (|| {
+                for (name, _) in ViewerBundle::NAMES {
+                    write_doc(name)?;
+                }
+                std::io::Result::Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("nexa: {}: {e}", out_dir.display());
+                return ExitCode::from(1);
+            }
+        }
+        if opts.preview_web_serve {
+            let server = match ViewerServer::bind(bundle, opts.preview_port.unwrap_or(0)) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("nexa: web viewer: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            // §5.4: the CSPRNG per-session token is printed by the CLI.
+            eprintln!(
+                "nexa: web viewer: http://{}/?token={} (read-only; Ctrl-C to stop)",
+                server.addr(),
+                server.token()
+            );
+            if let Err(e) = server.serve_forever() {
+                eprintln!("nexa: web viewer: {e}");
+                return ExitCode::from(1);
+            }
+            return ExitCode::SUCCESS;
+        }
     }
     if let Some(message) = &svg_result.error {
         // preview.svg always carries the visible error placeholder; only a
@@ -2003,7 +2098,14 @@ fn print_help() {
   --size <WxH>                      Screenshot size in dp (screenshot only;
                                     must agree with --device when both given)
   --format <svg|png>                Screenshot format (default svg; png is not
-                                    implemented - see docs/ui/SVG_PREVIEW.md)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
+                                    implemented - see docs/ui/SVG_PREVIEW.md)
+  --web                             Also write the Web viewer bundle
+                                    (viewer.html, viewer.json, frame.svg,
+                                    style.css) into the artifact directory
+  --web-serve                       Serve the viewer on 127.0.0.1 with a
+                                    per-session token (PREVIEW_ARCHITECTURE
+                                    §5.4); prints the tokenized URL on stderr
+  --port <n>                        Port for --web-serve (default 0 = ephemeral)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
         env!("CARGO_PKG_VERSION")
     );
 }
