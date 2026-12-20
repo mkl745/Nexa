@@ -939,7 +939,9 @@ const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// `Debug` deliberately omits the session token (it is a transport secret).
 impl std::fmt::Debug for ViewerServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ViewerServer").field("addr", &self.addr).finish_non_exhaustive()
+        f.debug_struct("ViewerServer")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1723,7 +1725,6 @@ mod tests {
         assert_eq!(status, 400, "oversized header block must be rejected");
     }
 
-
     #[test]
     fn session_token_never_leaks_into_served_documents() {
         // Determinism invariant: documents are byte-stable, so the transport
@@ -1734,7 +1735,8 @@ mod tests {
         let token = server.token().to_string();
         let addr = spawn_server(server);
         for path in ["/", "/viewer.json", "/frame.svg", "/style.css"] {
-            let (status, resp) = http_get(addr, path, &[format!("Cookie: nx_preview_token={token}")]);
+            let (status, resp) =
+                http_get(addr, path, &[format!("Cookie: nx_preview_token={token}")]);
             assert_eq!(status, 200, "{path}");
             let body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
             assert!(!body.contains(&token), "{path} leaked the session token");
