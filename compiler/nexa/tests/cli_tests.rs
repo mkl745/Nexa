@@ -792,3 +792,263 @@ pub component T() {
     assert!(svg.contains("data-kind=\"Text\""));
     assert!(svg.contains("data-kind=\"Button\""));
 }
+
+#[test]
+fn cli_screenshot_svg_deterministic_with_provenance_and_golden_hash() {
+    let d = tmp_dir("screenshot_det");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "Hello screenshot")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("run_{tag}"));
+        fs::create_dir_all(&out).unwrap();
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "Main"])
+            .arg("-o")
+            .arg(out.join("shot.svg"))
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out.join("shot.svg")
+    };
+    let a = fs::read(run("a")).unwrap();
+    let b = fs::read(run("b")).unwrap();
+    // Determinism (PREVIEW_ARCHITECTURE §6/§7 W4): identical inputs ->
+    // byte-identical artifact.
+    assert_eq!(a, b, "screenshot differs across identical runs");
+    // Golden snapshot with a stable hash.
+    let hash = nexa_codegen::sha256::hex(&a);
+    assert_eq!(
+        hash, "e628b2b0ec622877ea65f52ed2f32d7f687de4367eaf42e1032340e35a34ea22",
+        "screenshot projection changed — review and update the golden hash deliberately"
+    );
+    let svg = String::from_utf8(a).unwrap();
+    assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    // Provenance + mode labels carried (never dropped).
+    assert!(svg.contains("nexa.preview.provenance/v1"));
+    assert!(svg.contains("nexa.preview.svg/v1"));
+    assert!(svg.contains("SIMULATED PREVIEW"));
+    assert!(svg.contains("determinism_key"));
+    // Text from 9E shaped runs.
+    assert!(svg.contains("Hello screenshot"));
+    // Default size = phone (390x844dp) when no --size/--device given.
+    assert!(svg.contains("viewBox=\"0 0 24960 54016\""));
+}
+
+#[test]
+fn cli_screenshot_validates_size_device_presets_and_conflicts() {
+    let d = tmp_dir("screenshot_size");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&r.stdout),
+                String::from_utf8_lossy(&r.stderr)
+            ),
+        )
+    };
+    // Preset: tablet 800x1280dp = 51200x81920 LU.
+    let (code, _) = run(&["--device", "tablet", "-o", "t.svg"]);
+    assert_eq!(code, Some(0));
+    let svg = fs::read_to_string(d.join("t.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 51200 81920\""), "{svg}");
+    // Custom --size.
+    let (code, _) = run(&["--size", "240x320", "-o", "c.svg"]);
+    assert_eq!(code, Some(0));
+    let svg = fs::read_to_string(d.join("c.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 15360 20480\""));
+    // Agreeing --size + --device is accepted.
+    let (code, _) = run(&["--size", "800x1280", "--device", "tablet", "-o", "ok.svg"]);
+    assert_eq!(code, Some(0));
+    // Disagreeing --size + --device is rejected (no silent precedence).
+    let (code, out) = run(&["--size", "240x320", "--device", "tablet", "-o", "x.svg"]);
+    assert_eq!(code, Some(2));
+    assert!(out.contains("specify different sizes"), "{out}");
+    // Invalid/zero/negative/overflow/oversized dimensions are rejected.
+    for bad in [
+        "0x0",
+        "abc",
+        "-5x100",
+        "360x",
+        "x640",
+        "360x640x1",
+        "99999999999999999999x100",
+        "99999x100",
+    ] {
+        let (code, out) = run(&["--size", bad, "-o", "bad.svg"]);
+        assert_eq!(code, Some(2), "--size {bad} should be rejected");
+        assert!(!out.is_empty());
+    }
+}
+
+#[test]
+fn cli_screenshot_validates_output_paths() {
+    let d = tmp_dir("screenshot_paths");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |out: &std::path::Path| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .arg("-o")
+            .arg(out)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // Bad paths: existing directory, trailing separator, no file name,
+    // escaping the working directory (lexically and absolutely).
+    fs::create_dir_all(d.join("adir")).unwrap();
+    assert_eq!(run(&d.join("adir")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("adir/")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("..")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("../escape.svg")).0, Some(2));
+    assert_eq!(run(&std::env::temp_dir().join("outside.svg")).0, Some(2));
+    // Default output path: <target-file-name>.screenshot.svg in the CWD.
+    let (code, _) = run(std::path::Path::new(""));
+    // empty string -o is a bad path (rejected before the default applies).
+    assert_eq!(code, Some(2));
+    // Nested good path is created and written.
+    let (code, _) = run(std::path::Path::new("out/deep/shot.svg"));
+    assert_eq!(code, Some(0));
+    assert!(d.join("out/deep/shot.svg").is_file());
+    // Overwriting an existing regular file is fine (deterministic re-render).
+    let (code, _) = run(std::path::Path::new("out/deep/shot.svg"));
+    assert_eq!(code, Some(0));
+    #[cfg(unix)]
+    {
+        // Symlink escape is rejected (canonical path outside the CWD).
+        std::os::unix::fs::symlink(std::env::temp_dir(), d.join("link")).unwrap();
+        let (code, err) = run(std::path::Path::new("link/escape.svg"));
+        assert_eq!(code, Some(2));
+        assert!(err.contains("symlink"), "{err}");
+    }
+}
+
+#[test]
+fn cli_screenshot_rejects_invalid_targets() {
+    let d = tmp_dir("screenshot_targets");
+    let run = |target: &str, src_text: Option<&str>, component: &str| -> Option<i32> {
+        if let Some(text) = src_text {
+            fs::write(d.join(target), text).unwrap();
+        }
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg(target)
+            .args(["--component", component])
+            .arg("-o")
+            .arg("shot.svg")
+            .output()
+            .unwrap();
+        r.status.code()
+    };
+    // Missing target file.
+    assert_eq!(run("missing.nx", None, "T"), Some(1));
+    // Directory as target.
+    fs::create_dir_all(d.join("adir")).unwrap();
+    assert_eq!(run("adir", None, "T"), Some(1));
+    // Source that does not compile.
+    assert_eq!(run("broken.nx", Some("fn oops( {\n"), "T"), Some(1));
+    // Unknown component.
+    assert_eq!(
+        run(
+            "app.nx",
+            Some("pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n"),
+            "Nope"
+        ),
+        Some(1)
+    );
+}
+
+#[test]
+fn cli_screenshot_theme_and_bounds_flags_reach_the_projection() {
+    let d = tmp_dir("screenshot_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Column {\n            Text(text: \"s\")\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("screenshot")
+        .arg("app.nx")
+        .args([
+            "--component",
+            "T",
+            "--theme",
+            "nexa-dark",
+            "--bounds",
+            "--size",
+            "200x200",
+        ])
+        .arg("-o")
+        .arg("shot.svg")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let svg = fs::read_to_string(d.join("shot.svg")).unwrap();
+    assert!(svg.contains("id=\"layout-bounds\""));
+    assert!(svg.contains("viewBox=\"0 0 12800 12800\""));
+    // Theme identity is recorded in the provenance engine versions
+    // (exact observability — PREVIEW_ARCHITECTURE §6.3).
+    assert!(svg.contains("nexa-dark"));
+    // Unknown theme is a usage error.
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("screenshot")
+        .arg("app.nx")
+        .args(["--component", "T", "--theme", "nope"])
+        .arg("-o")
+        .arg("shot2.svg")
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+}
