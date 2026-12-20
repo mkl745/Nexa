@@ -492,6 +492,66 @@ fn rgba_hex(c: Rgba8) -> String {
 // Pipeline driver: committed UI state → 9C layout → 9D vector scene → SVG
 // ---------------------------------------------------------------------------
 
+/// True when `id` names a built-in theme (the only kind available until
+/// OQ-GFX-02 lands).
+#[must_use]
+pub fn theme_exists(id: &str) -> bool {
+    Theme::builtin(id).is_some()
+}
+
+/// The exact text-metrics identity this pipeline shapes and lays out with
+/// (exact observability — no duplicated version literals).
+#[must_use]
+pub fn preview_metrics_id() -> String {
+    let pipeline = TextPipeline::bundled(FontScale::One).expect("bundled text pipeline");
+    pipeline.typography().metrics_id(pipeline.stack()).0
+}
+
+/// A deterministic error document: structural failure is surfaced explicitly
+/// (PREVIEW_ARCHITECTURE §4.4) as a visible placeholder, never a crash and
+/// never a silent empty output.
+#[must_use]
+pub fn error_document(
+    message: &str,
+    provenance: &Provenance,
+    width_dp: i32,
+    height_dp: i32,
+) -> String {
+    use nexa_ui::render::display_list::DisplayListViewport;
+    let w = width_dp.max(1) * 64;
+    let h = height_dp.max(1) * 64;
+    let mut r = SvgRenderer::new(
+        Theme::builtin("nexa-light").expect("theme"),
+        preview_metrics_id(),
+        BTreeMap::new(),
+        SvgOptions::default(),
+        provenance,
+    );
+    let _ = r.begin_frame(DensityRatio::ONE, None);
+    let rect = Rect::new(
+        Lu::ZERO,
+        Lu::ZERO,
+        Lu::from_raw(w.min(640)),
+        Lu::from_raw(128),
+    )
+    .expect("positive rect");
+    r.placeholder(&rect, "structural-error", message);
+    // Stamp the requested viewport size (normally recorded at `paint`).
+    let _ = r.paint(&DisplayList {
+        list_version: nexa_ui::render::LIST_VERSION,
+        viewport: DisplayListViewport {
+            width_raw: w,
+            height_raw: h,
+            dir: Direction::Ltr,
+            metrics_id: preview_metrics_id(),
+        },
+        commands: Vec::new(),
+        diagnostics: Vec::new(),
+    });
+    let _ = r.present();
+    r.svg()
+}
+
 /// A named device preset (closed set — PREVIEW_ARCHITECTURE §7 viewport
 /// validation for Workstream 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1110,6 +1170,24 @@ mod tests {
             ),
             Err(SvgError::UnknownTheme(_))
         ));
+    }
+
+    #[test]
+    fn golden_snapshot_hash_is_stable() {
+        let svg = render_svg(
+            &sample_tree(),
+            &config("phone-small"),
+            None,
+            &Provenance::new(crate::Mode::Interpreted),
+        )
+        .unwrap();
+        let hash = nexa_codegen::sha256::hex(svg.as_bytes());
+        // Golden snapshot (stable hash): any change to the deterministic
+        // projection must be a reviewed change of this constant.
+        assert_eq!(
+            hash, "0d937f2588dab037001c5663b3a4b14a1633d4c63775801b4fa696ce7621e466",
+            "SVG projection changed — review and update the golden hash deliberately"
+        );
     }
 
     #[test]

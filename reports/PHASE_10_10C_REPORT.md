@@ -119,3 +119,98 @@ invalid sizes are rejected (8 negative cases); the pipeline projects a
 committed tree to SVG with escaped text, preset viewport dims and provenance;
 full-pipeline output is byte-identical across runs; bounds visualization is
 optional and labels component kinds; unknown theme is a structural error.
+
+## Step 3 — CLI integration, golden/determinism tests, docs, closeout
+
+**Deliverable.**
+
+- **CLI (`nexa preview`):** new flags `--device <preset|WxH>` (default
+  `phone`), `--theme <id>` (default `nexa-light`), `--bounds` (all parse
+  sites updated: struct, defaults, arg loop, `=value` merge, help). The
+  artifact directory now also contains **`preview.svg`** — the deterministic
+  SVG projection of the same committed UI state, beside `frame.txt`,
+  `provenance.json`, `inspector.json`, `diagnostics.json`. Invalid
+  `--device`/`--theme` values are usage errors (exit 2, rejected — never
+  coerced).
+- **Provenance on the SVG output:** the embedded
+  `nexa.preview.provenance/v1` envelope records the SVG viewport/direction
+  and exact identities via observability (no duplicated version literals):
+  `svg_schema = nexa.preview.svg/v1`, `text_metrics = <the shaping metrics
+  id>`; `simulated_aspects` includes the SVG text approximation. Mode labels
+  are preserved on outputs (badge + envelope).
+- **Error visualization:** evaluation that stops early without a committed
+  tree (the 10B diagnostics contract) writes a visible `[structural-error]`
+  placeholder document without changing the run's exit code; a real
+  projection failure of an existing tree exits 1 with the same visible
+  placeholder (never a crash, never a silent empty file).
+- **Two latent committed-tree contract bugs fixed (surfaced by projecting
+  the interp trees through 9C/9D for the first time):**
+  1. MIR float constants evaluated as `Value::F64` regardless of their
+     declared `MirTy` (`gap: F32` packed as `PropValue::F64`); constants are
+     now coerced to their declared type at the operand site
+     (`const_value_for`).
+  2. `is_option_prop` omitted `Column/Row/Stack.padding`, `Scroll.axis`,
+     `Spacer.size`, `Text.role`, so `Option::None` defaults packed as
+     `U32(0)`; the tag-test now covers the full frozen schema. Additionally
+     the generic `Text<T: Display>(text: T)` prop packs as its Display string
+     (matching the native emit), so `Text(text: count.get())` produces a real
+     string prop. (Fixes are confined to `tools/nexa-preview` — no frozen
+     crate touched.)
+- **Docs:** `docs/ui/SVG_PREVIEW.md` (consumer contract: pipeline,
+  provenance embedding mechanism with parsing rules, device presets +
+  validation, determinism guarantees, **honest SVG-vs-native differences** —
+  viewer-font text substitution, native slots as placeholders, clip
+  antialiasing, built-in themes only, structural vs renderable failure,
+  layout visualization, CLI). `docs/release/KNOWN_LIMITATIONS.md` gained the
+  10C section (text approximation, native placeholders, no content
+  adaptation, themes-only, 10B E0913 limitation preserved).
+
+**Tests (9 new: 1 golden + 3 CLI + fixes to 5 pipeline tests landed in step
+2; suite = 42 unit + 12 engine_session + 14 interp_core + 13 cli_tests in
+the preview surface).** Golden snapshot: sha256 of a fixed tree's projection
+is pinned
+(`0d937f2588dab037001c5663b3a4b14a1633d4c63775801b4fa696ce7621e466`) —
+any projection change must update the constant deliberately. CLI tests:
+`preview.svg` is byte-identical across identical runs; device presets
+(tablet/custom) validated with 8+ invalid-size rejections and unknown-theme
+rejection (exit 2); `--bounds` overlay labels component kinds.
+
+## Final status
+
+- **Verdict: PASSED_WITH_DOCUMENTED_LIMITATIONS.**
+- **Tests before → after:** 972/0/0 → **988/0/0 across 79 `test result: ok`
+  lines** (+ 30 rustdoc-limited doctest targets, counted not run locally —
+  no rustdoc; CI runs them) from `cargo test --workspace --offline
+  --no-fail-fast`. Preview surface: nexa-preview 68 (42+12+14), nexa CLI
+  tests 13.
+- **Commits:** step 1 `a63cfec` (SVG render device + 7 tests + report),
+  step 2 `c32e358` (pipeline driver + presets + bounds + 5 tests + report),
+  step 3 (this commit: CLI export + golden/CLI tests + contract docs +
+  contract bug fixes + closeout).
+- **Determinism:** identical inputs → byte-identical SVG, tested at device
+  level (render twice) and CLI level (two full `nexa preview` runs); golden
+  sha256 snapshot pinned. Canonical XML: sorted attributes, integer LU
+  geometry, stable ids, full escaping, zero timestamps.
+- **Honesty:** SVG ≠ native pixel output — text uses viewer-font
+  substitution at 9E shaped positions (documented approximation), native
+  slots are placeholders, themes are built-ins only. Provenance mode labels
+  and the `SIMULATED PREVIEW` badge are carried on every output; no
+  pixel-perfect claim is made anywhere.
+- **OPEN items stay OPEN:** OQ-UI-21 (text measurement beyond the bundled
+  table), OQ-UI-22 (inspector transport), OQ-UI-23 (fixture coverage),
+  OQ-PRV-01..04 (provenance evolution), OQ-GFX-02 (custom brand themes),
+  OQ-LAY/OQ-RND/OQ-GFX items as recorded. The 10B E0913 keyed `view for`
+  limitation is respected, not worked around.
+- **Out of scope respected:** 10D screenshot CLI, 10E web viewer, 10F
+  Studio, native host pixel renderer, Android, 9B.1g, Core debts, frozen
+  parser/sema/HIR — none started.
+
+## Handoff — is 10D/10E unblocked?
+
+**Yes, with the documented contract.** 10D (screenshot CLI) and 10E (web
+viewer) can consume `preview.svg` + `nexa.preview.provenance/v1` per
+`docs/ui/SVG_PREVIEW.md`: byte-stable outputs for golden snapshots, explicit
+device presets, and visible placeholders where the SVG is an approximation.
+The MVP4 gate ("golden TUI & SVG snapshots headless in CI") is unblocked for
+the SVG half. The web viewer must preserve (not crop) the provenance badge
+and comment.

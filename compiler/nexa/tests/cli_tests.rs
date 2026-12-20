@@ -613,3 +613,182 @@ pub component Counter(label: borrow str, start: I32) {
         "determinism_key must change when the fixture changes"
     );
 }
+
+#[test]
+fn cli_preview_writes_svg_that_is_byte_identical_across_runs() {
+    let d = tmp_dir("preview_svg");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi & <bye>","start":0}"#).unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "Counter"])
+            .arg("--props")
+            .arg(&props)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    let svg_a = fs::read(a.join("preview.svg")).unwrap();
+    let svg_b = fs::read(b.join("preview.svg")).unwrap();
+    // Determinism: identical inputs -> byte-identical SVG (§6.2).
+    assert_eq!(svg_a, svg_b, "preview.svg differs across identical runs");
+    let svg = String::from_utf8(svg_a).unwrap();
+    assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    assert!(svg.contains("nexa.preview.provenance/v1"));
+    assert!(svg.contains("SIMULATED PREVIEW"));
+    assert!(svg.contains("nexa.preview.svg/v1"));
+    // Escaped text from the 9E shaped runs.
+    assert!(svg.contains("hi &amp; &lt;bye&gt;"));
+    // Default device = phone (390x844dp).
+    assert!(svg.contains("viewBox=\"0 0 24960 54016\""));
+}
+
+#[test]
+fn cli_preview_svg_device_presets_and_validation() {
+    let d = tmp_dir("preview_svg_device");
+    let src = d.join("t.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component T() {
+    view {
+        Column {
+            Text(text: "device")
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    // Preset: tablet 800x1280dp = 51200x81920 LU.
+    let out = d.join("out_tablet");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--device", "tablet"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 51200 81920\""), "{svg}");
+    assert!(svg.contains("width=\"800\""));
+    assert!(svg.contains("height=\"1280\""));
+    // Custom size.
+    let out = d.join("out_custom");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--device", "240x320"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 15360 20480\""));
+    // Invalid sizes are rejected as usage errors (never coerced).
+    for bad in ["0x0", "abc", "-5x100"] {
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "T", "--device", bad])
+            .arg("-o")
+            .arg(d.join("out_bad"))
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2), "device {bad} should be rejected");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("invalid viewport"));
+    }
+    // Unknown theme is a usage error.
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--theme", "nope"])
+        .arg("-o")
+        .arg(d.join("out_theme"))
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("unknown built-in theme"));
+}
+
+#[test]
+fn cli_preview_svg_bounds_visualization_option() {
+    let d = tmp_dir("preview_svg_bounds");
+    let src = d.join("t.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component T() {
+    view {
+        Column {
+            Text(text: "bounds")
+            Button(label: "go", on_click: move |_| ())
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--bounds"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("id=\"layout-bounds\""), "{svg}");
+    assert!(svg.contains("data-kind=\"Flow\""));
+    assert!(svg.contains("data-kind=\"Text\""));
+    assert!(svg.contains("data-kind=\"Button\""));
+}

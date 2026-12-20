@@ -403,20 +403,47 @@ fn json_to_value_like(json: &Json, template: &Value) -> Option<Value> {
 fn is_option_prop(element: &str, prop: &str) -> bool {
     matches!(
         (element, prop),
-        ("Column", "gap")
-            | ("Row", "gap")
-            | ("Button", "enabled")
-            | ("Button", "a11y_label")
+        ("Column", "gap" | "padding" | "align")
+            | ("Row", "gap" | "padding" | "align")
+            | ("Stack", "padding")
+            | ("Scroll", "axis")
+            | ("Spacer", "size")
+            | ("Text", "role")
+            | ("Button", "enabled" | "a11y_label")
             | ("Image", "a11y_label")
-            | ("TextField", "placeholder")
-            | ("TextField", "on_input")
-            | ("TextField", "on_submit")
-            | ("TextField", "on_focus")
+            | (
+                "TextField",
+                "placeholder" | "on_input" | "on_submit" | "on_focus"
+            )
     )
+}
+
+/// Display formatting for the generic `Text<T: Display>(text: T)` prop: the
+/// committed-tree prop is the rendered string (the native surface calls the
+/// Display impl at build time; the 9C Node contract requires `PropValue::Str`).
+fn display_string(value: &Value) -> String {
+    match value {
+        Value::Unit | Value::Never => String::new(),
+        Value::Bool(b) => b.to_string(),
+        Value::I64(i) => i.to_string(),
+        Value::I128(i) => i.to_string(),
+        Value::U64(u) => u.to_string(),
+        Value::U128(u) => u.to_string(),
+        Value::F32(f) => f.to_string(),
+        Value::F64(f) => f.to_string(),
+        Value::Char(c) => c.to_string(),
+        Value::Str(s) => s.to_string(),
+        Value::String(s) => s.borrow().clone(),
+        other => crate::interp::value_preview(other),
+    }
 }
 
 /// Schema-aware property packing for one element call (mirrors emit.rs).
 pub fn pack_prop(element: &str, prop: &str, value: &Value) -> Result<PropValue, InterpError> {
+    // Generic `T: Display` text prop packs as its Display string.
+    if (element, prop) == ("Text", "text") {
+        return Ok(PropValue::Str(display_string(value)));
+    }
     if is_option_prop(element, prop)
         && let Value::Enum { discr, fields } = value
     {

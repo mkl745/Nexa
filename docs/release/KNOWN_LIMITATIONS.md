@@ -548,3 +548,34 @@ never `ui::run` (PREVIEW_ARCHITECTURE §7). Known boundaries:
   design (determinism §6); wall-clock and system entropy never enter outputs.
 - **Event payload dialect** is the preview's v1 JSON record codec; typed event
   dialects beyond it remain OQ-PRV territory (OPEN).
+
+## Phase 10 10C SVG preview pipeline (Workstream 3)
+
+The SVG preview (`tools/nexa-preview/src/svg.rs`, `nexa preview … --device/
+--theme/--bounds` → `preview.svg`) projects the same deterministic 9C layout,
+9D scene/display list and 9E shaped text into deterministic SVG XML
+(`docs/ui/SVG_PREVIEW.md` is the consumer contract). Documented limitations:
+
+- **Text is a documented approximation, never pixel-perfect native.** Glyph
+  outlines are not embedded; each 9E shaped run renders as viewer-font
+  `<text>` at the shaped baselines/offsets with the role's nominal em size.
+  Line breaks and geometry follow the 9C/9E deterministic pipeline exactly;
+  glyph shapes do not. The provenance `simulated_aspects` records the
+  approximation and the `SIMULATED PREVIEW · <mode>` badge is always present
+  on preview outputs.
+- **Native leaves render as placeholders.** `PresentNativeLeaf` (text-input
+  slots) cannot host a platform view inside SVG; the exact engine frame is
+  drawn as a labelled dashed slot (`native_slots` capability = false).
+- **Custom viewport sizes do not adapt content** (`preserveAspectRatio=
+  "none"`, 1:1 dp); no responsive adaptation is claimed — the same fixed
+  layout at a different canvas size.
+- **Built-in themes only** (`nexa-light`, `nexa-dark`, `nexa-high-contrast-
+  light`, `nexa-high-contrast-dark`); custom brand themes remain OPEN under
+  OQ-GFX-02 and unknown ids are rejected.
+- **Structural failures** (invalid viewport/theme, 9C layout or 9D scene
+  errors) produce a visible `[structural-error]` document; renderable
+  failures (images, native slots, unshaped text) render as dashed
+  placeholders rather than disappearing.
+- **10B limitation preserved:** keyed `view for` remains unlowerable
+  (E0913, frozen MIR-lowering gap) — the SVG pipeline does not work around
+  it; lists render through the documented fixed-children route.

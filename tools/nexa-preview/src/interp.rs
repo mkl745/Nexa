@@ -725,7 +725,10 @@ impl InterpCore {
                 let ty = self.place_ty(place)?;
                 Ok((self.read_place(place)?, ty))
             }
-            Operand::Constant(c) => Ok((const_value(&c.value)?, c.ty)),
+            Operand::Constant(c) => {
+                let ty = self.ty(c.ty);
+                Ok((const_value_for(&c.value, &ty)?, c.ty))
+            }
         }
     }
 
@@ -1582,6 +1585,21 @@ fn fmt_assert(msg: &AssertMessage) -> String {
         AssertMessage::UserAssert => "user assertion".to_string(),
         AssertMessage::Custom(s) => s.clone(),
     }
+}
+
+/// Constant value coerced to its declared MIR type. MIR float constants are
+/// stored type-less (`MirConstVal::Float`); the runtime `Node` prop contract
+/// distinguishes `F32`/`F64`, so respect `c.ty` here (e.g. `gap: F32` props
+/// must pack as `PropValue::F32` for 9C layout).
+fn const_value_for(value: &MirConstVal, ty: &MirTy) -> Result<Value, InterpError> {
+    Ok(match (const_value(value)?, ty) {
+        (Value::F64(f), MirTy::F32) => Value::F32(f as f32),
+        (Value::I64(i), MirTy::F32) => Value::F32(i as f32),
+        (Value::I64(i), MirTy::F64) => Value::F64(i as f64),
+        (Value::U64(u), MirTy::F32) => Value::F32(u as f32),
+        (Value::U64(u), MirTy::F64) => Value::F64(u as f64),
+        (v, _) => v,
+    })
 }
 
 fn const_value(value: &MirConstVal) -> Result<Value, InterpError> {

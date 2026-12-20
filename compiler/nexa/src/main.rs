@@ -85,6 +85,9 @@ pub struct GlobalOpts {
     pub preview_events: Vec<String>,
     pub preview_ticks: u64,
     pub preview_viewport: (u32, u32),
+    pub preview_device: String,
+    pub preview_theme: String,
+    pub preview_bounds: bool,
 }
 
 impl Default for GlobalOpts {
@@ -128,6 +131,9 @@ impl Default for GlobalOpts {
             preview_events: Vec::new(),
             preview_ticks: 1,
             preview_viewport: (80, 24),
+            preview_device: "phone".to_string(),
+            preview_theme: "nexa-light".to_string(),
+            preview_bounds: false,
         }
     }
 }
@@ -411,6 +417,21 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                         .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
                 );
             }
+            "--device" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--device` requires a preset id or WxH")?;
+                opts.preview_device = v.clone();
+            }
+            "--theme" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--theme` requires a built-in theme id")?;
+                opts.preview_theme = v.clone();
+            }
+            "--bounds" => opts.preview_bounds = true,
             "--all" => opts.all_clean = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown flag `{flag}`"));
@@ -443,6 +464,8 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
             };
         }
         "--output" => opts.output = Some(PathBuf::from(v)),
+        "--device" => opts.preview_device = v.to_string(),
+        "--theme" => opts.preview_theme = v.to_string(),
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
@@ -948,6 +971,9 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         preview_events: opts.preview_events.clone(),
         preview_ticks: opts.preview_ticks,
         preview_viewport: opts.preview_viewport,
+        preview_device: opts.preview_device.clone(),
+        preview_theme: opts.preview_theme.clone(),
+        preview_bounds: opts.preview_bounds,
         surface: opts.surface,
         diag_format: opts.diag_format,
         input: opts.input.clone(),
@@ -1440,6 +1466,98 @@ fn cmd_doctor(opts: &GlobalOpts) -> ExitCode {
 /// its artifacts (PREVIEW_ARCHITECTURE §5/§7). stdout stays empty; the frame,
 /// provenance, inspector snapshot, and diagnostics land in the output
 /// directory.
+/// SVG output of a preview run: always a document (error placeholder on
+/// structural failure), plus the failure message if any. `fatal` distinguishes
+/// a real projection failure (root exists but 9C/9D/SVG failed) from an
+/// evaluation that stopped early (no root — 10B error-visualization contract:
+/// diagnostics carry the failure, the exit code stays success).
+struct SvgPreviewOutput {
+    body: String,
+    error: Option<String>,
+    fatal: bool,
+}
+
+fn render_preview_svg(
+    opts: &GlobalOpts,
+    artifact: &nexa_preview::engine::PreviewArtifact,
+) -> SvgPreviewOutput {
+    use nexa_preview::svg::{self, SvgPipelineConfig};
+    let viewport = match svg::parse_viewport(&opts.preview_device) {
+        Ok(v) => v,
+        Err(e) => {
+            let message = e.to_string();
+            let body = svg::error_document(&message, &artifact.provenance, 360, 640);
+            return SvgPreviewOutput {
+                body,
+                error: Some(message),
+                fatal: true,
+            };
+        }
+    };
+    let config = SvgPipelineConfig {
+        viewport,
+        theme: opts.preview_theme.clone(),
+        bounds: opts.preview_bounds,
+        badge: true,
+    };
+    let Some(root) = &artifact.root else {
+        // Evaluation stopped early (limit/error): the diagnostics artifact
+        // carries the failure (PREVIEW_ARCHITECTURE §4.4 error visualization);
+        // the SVG shows the visible placeholder without failing the run.
+        let message = "no committed UI tree (evaluation produced no root)".to_string();
+        let body = svg::error_document(
+            &message,
+            &artifact.provenance,
+            config.viewport.width_dp,
+            config.viewport.height_dp,
+        );
+        return SvgPreviewOutput {
+            body,
+            error: Some(message),
+            fatal: false,
+        };
+    };
+    // The embedded envelope is complete for THIS artifact: SVG device/scene/
+    // display-list/text-metrics identities via exact observability
+    // (PREVIEW_ARCHITECTURE §6.3; no duplicated version literals).
+    let mut provenance = artifact.provenance.clone();
+    provenance.viewport_width = config.viewport.width_dp as u32;
+    provenance.viewport_height = config.viewport.height_dp as u32;
+    provenance.dir = "ltr".to_string();
+    provenance.engine_versions.push((
+        "svg_schema".to_string(),
+        nexa_preview::svg::SVG_PREVIEW_SCHEMA.to_string(),
+    ));
+    provenance
+        .engine_versions
+        .push(("text_metrics".to_string(), svg::preview_metrics_id()));
+    provenance.simulated_aspects.push(
+        "svg-text-approximation: viewer-font substitution at 9E shaped positions; no glyph outlines"
+            .to_string(),
+    );
+    match svg::render_svg(root, &config, None, &provenance) {
+        Ok(body) => SvgPreviewOutput {
+            body,
+            error: None,
+            fatal: false,
+        },
+        Err(e) => {
+            let message = e.to_string();
+            let body = svg::error_document(
+                &message,
+                &provenance,
+                config.viewport.width_dp,
+                config.viewport.height_dp,
+            );
+            SvgPreviewOutput {
+                body,
+                error: Some(message),
+                fatal: true,
+            }
+        }
+    }
+}
+
 fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     use nexa_preview::engine::{PreviewConfig, PreviewSession};
     use nexa_preview::fixtures::StateFixture;
@@ -1449,6 +1567,16 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
         eprintln!("nexa: preview requires `--component <name>`");
         return ExitCode::from(2);
     };
+    // Usage-level validation of SVG projection options (invalid values are
+    // rejected, never silently coerced — PREVIEW_ARCHITECTURE §7).
+    if let Err(e) = nexa_preview::svg::parse_viewport(&opts.preview_device) {
+        eprintln!("nexa: {e}");
+        return ExitCode::from(2);
+    }
+    if !nexa_preview::svg::theme_exists(&opts.preview_theme) {
+        eprintln!("nexa: unknown built-in theme `{}`", opts.preview_theme);
+        return ExitCode::from(2);
+    }
     let source = match std::fs::read_to_string(input) {
         Ok(s) => s,
         Err(e) => {
@@ -1595,16 +1723,29 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
             .collect(),
     )
     .to_json_string();
+    // SVG preview projection (Workstream 3): the same committed UI state,
+    // 9C layout, 9D scene/display list and 9E shaped text, deterministically
+    // projected to SVG (docs/ui/SVG_PREVIEW.md).
+    let svg_result = render_preview_svg(opts, &artifact);
     let result = (|| {
         write("frame.txt", artifact.frame.clone())?;
         write("provenance.json", provenance)?;
         write("inspector.json", inspector)?;
         write("diagnostics.json", diagnostics)?;
+        write("preview.svg", svg_result.body)?;
         std::io::Result::Ok(())
     })();
     if let Err(e) = result {
         eprintln!("nexa: {}: {e}", out_dir.display());
         return ExitCode::from(1);
+    }
+    if let Some(message) = &svg_result.error {
+        // preview.svg always carries the visible error placeholder; only a
+        // real projection failure of an existing tree changes the exit code.
+        eprintln!("nexa: svg preview: {message}");
+        if svg_result.fatal {
+            return ExitCode::from(1);
+        }
     }
     // Simulation diagnostics are part of the artifact (error visualization);
     // only real failures change the exit code.
@@ -1619,7 +1760,12 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
 
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+  --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
+                                    desktop) or WIDTHxHEIGHT dp (default phone)
+  --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|
+                                    nexa-high-contrast-light|nexa-high-contrast-dark)
+  --bounds                          SVG layout-visualization overlays\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
         env!("CARGO_PKG_VERSION")
     );
 }
