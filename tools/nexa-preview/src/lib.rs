@@ -28,6 +28,7 @@ pub mod interp;
 pub mod limits;
 pub mod mocks;
 pub mod provenance;
+pub mod studio;
 pub mod subset;
 pub mod svg;
 pub mod tui;

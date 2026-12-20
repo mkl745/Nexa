@@ -736,6 +736,78 @@ fn obj(entries: Vec<(String, nexa_http::Value)>) -> nexa_http::Value {
 }
 
 /// Canonical `viewer.json` data document (sorted-key JSON — deterministic).
+use nexa_http::Value;
+
+/// Canonical JSON string for a `nexa_http::Value` (sorted keys).
+pub(crate) fn value_to_json_string(v: &Value) -> String {
+    v.to_json_string()
+}
+
+/// Parses JSON text into a `Value`; on malformed input keeps the raw text
+/// as a string (a viewer panel must never crash on a bad side document).
+pub(crate) fn parse_json_value(text: &str) -> Value {
+    Value::parse(text).unwrap_or_else(|_| Value::String(text.to_string()))
+}
+
+/// Viewport structured value (dp + LU + theme + direction + bounds).
+pub(crate) fn viewport_value(viewport: ViewportSpec, theme: &str, bounds: bool) -> Value {
+    obj(vec![
+        (
+            "width_dp".to_string(),
+            Value::Number(f64::from(viewport.width_dp)),
+        ),
+        (
+            "height_dp".to_string(),
+            Value::Number(f64::from(viewport.height_dp)),
+        ),
+        (
+            "width_lu".to_string(),
+            Value::Number(f64::from(viewport.width_dp * 64)),
+        ),
+        (
+            "height_lu".to_string(),
+            Value::Number(f64::from(viewport.height_dp * 64)),
+        ),
+        ("theme".to_string(), Value::String(theme.to_string())),
+        ("bounds".to_string(), Value::Bool(bounds)),
+        ("dir".to_string(), Value::String("ltr".to_string())),
+    ])
+}
+
+/// Diagnostics structured value (code + name + message).
+pub(crate) fn diagnostics_value(diagnostics: &[crate::errors::PreviewDiagnostic]) -> Value {
+    Value::Array(
+        diagnostics
+            .iter()
+            .map(|d| {
+                obj(vec![
+                    ("code".to_string(), Value::String(d.kind.code().to_string())),
+                    (
+                        "name".to_string(),
+                        Value::String(d.kind.error_name().to_string()),
+                    ),
+                    ("message".to_string(), Value::String(d.message.clone())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Placeholders structured value (code + label).
+pub(crate) fn placeholders_value(placeholders: &[crate::errors::Placeholder]) -> Value {
+    Value::Array(
+        placeholders
+            .iter()
+            .map(|p| {
+                obj(vec![
+                    ("code".to_string(), Value::String(p.kind.code().to_string())),
+                    ("label".to_string(), Value::String(p.label.clone())),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn serde_json_like(input: &ViewerInput<'_>, svg_doc: &str) -> String {
     use nexa_http::Value;
     let artifact = input.artifact;
@@ -760,27 +832,7 @@ fn serde_json_like(input: &ViewerInput<'_>, svg_doc: &str) -> String {
         ),
         (
             "viewport".to_string(),
-            obj(vec![
-                (
-                    "width_dp".to_string(),
-                    Value::Number(f64::from(input.viewport.width_dp)),
-                ),
-                (
-                    "height_dp".to_string(),
-                    Value::Number(f64::from(input.viewport.height_dp)),
-                ),
-                (
-                    "width_lu".to_string(),
-                    Value::Number(f64::from(input.viewport.width_dp * 64)),
-                ),
-                (
-                    "height_lu".to_string(),
-                    Value::Number(f64::from(input.viewport.height_dp * 64)),
-                ),
-                ("theme".to_string(), Value::String(input.theme.to_string())),
-                ("bounds".to_string(), Value::Bool(input.bounds)),
-                ("dir".to_string(), Value::String("ltr".to_string())),
-            ]),
+            viewport_value(input.viewport, input.theme, input.bounds),
         ),
         ("provenance".to_string(), artifact.provenance.to_value()),
         ("component_tree".to_string(), tree),
@@ -788,37 +840,11 @@ fn serde_json_like(input: &ViewerInput<'_>, svg_doc: &str) -> String {
         ("inspector".to_string(), artifact.inspector.clone()),
         (
             "diagnostics".to_string(),
-            Value::Array(
-                artifact
-                    .diagnostics
-                    .iter()
-                    .map(|d| {
-                        obj(vec![
-                            ("code".to_string(), Value::String(d.kind.code().to_string())),
-                            (
-                                "name".to_string(),
-                                Value::String(d.kind.error_name().to_string()),
-                            ),
-                            ("message".to_string(), Value::String(d.message.clone())),
-                        ])
-                    })
-                    .collect(),
-            ),
+            diagnostics_value(&artifact.diagnostics),
         ),
         (
             "placeholders".to_string(),
-            Value::Array(
-                artifact
-                    .placeholders
-                    .iter()
-                    .map(|p| {
-                        obj(vec![
-                            ("code".to_string(), Value::String(p.kind.code().to_string())),
-                            ("label".to_string(), Value::String(p.label.clone())),
-                        ])
-                    })
-                    .collect(),
-            ),
+            placeholders_value(&artifact.placeholders),
         ),
         ("subset".to_string(), SubsetManifest::TUI_V1.to_value()),
         ("frame_svg".to_string(), Value::String(svg_doc.to_string())),
