@@ -158,6 +158,25 @@ cannot be masked by a stray exit code.
 **NOT verifiable locally:** emulator boot, install, and launch — no SDK/adb/KVM
 in the sandbox (§2). Committed here for CI observation (§5).
 
+**Iteration log (observed CI failures, root causes found and fixed):**
+
+1. `bb91de2` (runs 50589195467 + 50589201605) and `c8dcb88` (runs 50590034185 +
+   50590038841): the emulator step failed at ~90 s with `The process
+   '/usr/bin/sh' failed with exit code 1`, no `verify-evidence/` directory, and
+   no custom annotations. Diagnosis from the action's source
+   (`ReactiveCircus/android-emulator-runner` `src/script-parser.ts` +
+   `src/main.ts`, fetched from github.com): **the `script:` input is split per
+   newline and each line runs in its own `sh -c`** — a multi-line script loses
+   every variable and if-block across lines (`mkdir -p "$EVID"` executed with
+   an unbound `EVID` → `mkdir -p ""` → exit 1). The earlier `pipefail` theory
+   (dash rejecting `set -o pipefail`) was a same-class symptom, not the root
+   cause. Fix: the full verification lives in
+   `.github/scripts/android-emulator-verify.sh` (bash, `bash -n` clean), and
+   the `script:` input is the single line `bash
+   .github/scripts/android-emulator-verify.sh`. The 90 s before failure is the
+   action's SDK component install + AVD creation + emulator boot (which
+   evidently reached the script phase in both run sets).
+
 **Note on run observation:** `android-9g.yml` triggers only when
 `runtime/nexa-ui/**`, `runtime/nexa-ui-android/**`, or the workflow file
 itself changes; commits touching only `ci.yml`/reports do not start it (this
