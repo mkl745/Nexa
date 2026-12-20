@@ -70,7 +70,7 @@ jobs:
       # (log storage is not readable by all clients — F-02 precedent).
       - name: Build complete workspace (1.100.1)
         run: |
-          cargo build --workspace > /tmp/oq1.log 2>&1 || { msg=$(tail -n 40 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 build failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+          cargo build --workspace > /tmp/oq1.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/oq1.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 build failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
       - name: fmt scoped gate (1.100.1)
         run: |
           # Hygiene-2 fmt policy: the fmt gate covers first-party, non-frozen
@@ -80,13 +80,13 @@ jobs:
           # Policy record: docs/release/KNOWN_LIMITATIONS.md.
           PKGS=$(python3 -c 'import json,subprocess; m=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"])); s=("nexa-parser","nexa-sema","nexa-hir"); print(" ".join(sorted(p["name"] for p in m["packages"] if "/vendor/" not in p["manifest_path"] and p["name"] not in s)))')
           echo "fmt gate crates (non-frozen, non-vendored): $PKGS"
-          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check > /tmp/oq1.log 2>&1 || { msg=$(tail -n 40 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 fmt failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check > /tmp/oq1.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/oq1.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 fmt failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
       - name: Clippy -D warnings (1.100.1)
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings > /tmp/oq1.log 2>&1 || { msg=$(tail -n 40 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 clippy failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+          cargo clippy --workspace --all-targets -- -D warnings > /tmp/oq1.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/oq1.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 clippy failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
       - name: Tests incl. doc-tests (1.100.1)
         run: |
-          cargo test --workspace > /tmp/oq1.log 2>&1 || { msg=$(tail -n 40 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 test failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+          cargo test --workspace > /tmp/oq1.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/oq1.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 test failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
       # Explicit so the requirement survives someone narrowing the step above
       # to `--lib --tests`. ADR-0017: doc-tests are checked where rustdoc exists.
       - name: "Doc-tests (pinned toolchain has rustdoc)"
