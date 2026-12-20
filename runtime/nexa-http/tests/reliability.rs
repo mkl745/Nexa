@@ -218,6 +218,47 @@ fn connections_beyond_the_queue_are_refused_but_the_server_survives() {
     server.shutdown();
 }
 
+/// Reads exactly one complete HTTP response (status line + headers + body per
+/// `Content-Length`) from `stream`, or `None` on EOF/timeout/protocol error.
+///
+/// A single `read()` is not one response: `write_response` emits the head and
+/// the body as two writes, so one read can carry an orphaned body fragment and
+/// the next response's bytes can be split or coalesced across reads. Consuming
+/// one full response per request makes the per-connection cap test
+/// deterministic (`the_per_connection_request_cap_is_enforced` flaked on CI at
+/// `b6d0ef8`/`db65188`/`f65ee4a` with `left: 2, right: 3`; root cause:
+/// `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6).
+fn read_one_response(stream: &mut TcpStream) -> Option<String> {
+    let mut data = String::new();
+    let mut buffer = [0u8; 512];
+    loop {
+        let read = stream.read(&mut buffer).ok()?;
+        if read == 0 {
+            return None;
+        }
+        data.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        if let Some(head_end) = data.find("\r\n\r\n") {
+            let content_length = data[..head_end]
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    if name.eq_ignore_ascii_case("content-length") {
+                        value.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            if data.len() >= head_end + 4 + content_length {
+                return Some(data);
+            }
+        }
+        if data.len() > 65536 {
+            return None;
+        }
+    }
+}
+
 #[test]
 fn the_per_connection_request_cap_is_enforced() {
     let mut server_config = config(1);
@@ -242,11 +283,9 @@ fn the_per_connection_request_cap_is_enforced() {
         {
             break;
         }
-        let mut buffer = [0u8; 512];
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+        match read_one_response(&mut stream) {
+            None => break,
+            Some(text) => {
                 if text.contains("200 OK") {
                     served += 1;
                 }
@@ -254,7 +293,6 @@ fn the_per_connection_request_cap_is_enforced() {
                     break;
                 }
             }
-            Err(_) => break,
         }
     }
     assert_eq!(

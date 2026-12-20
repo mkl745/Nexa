@@ -22,9 +22,11 @@ cargo test -p nexa-ui --test mobile_mvp_9i
 cargo test -p nexa-http --test server
 ```
 
-Expected on a Linux x86_64 host with Rust 1.97.0+ (as of 2026-12-19):
-**910 passed / 0 failed / 0 ignored** across 75 test targets, plus 28
-doctest targets described below. The authoritative per-phase numbers are in
+Expected on a Linux x86_64 host with Rust 1.97.0+ (as of 2026-12-20):
+**913 passed / 0 failed / 0 ignored** across 78 test targets, plus 29
+rustdoc-limited doctest targets described below. (Baseline history: 910/75/28
+on 2026-12-19; +3 tests and the `nexa-ui-android` crate from the 9G-verify
+Android work, `b6d0ef8`.) The authoritative per-phase numbers are in
 `reports/`.
 
 ## Environment-dependent limitations (accepted)
@@ -43,6 +45,19 @@ doctest targets described below. The authoritative per-phase numbers are in
   observation (`left: 79 / right: 80`, audit session) but was stable in the
   same 24-run stress; treat any lone failure here as a re-run candidate and
   report repeats as real failures.
+- **Timing-sensitive test in `runtime/nexa-http/tests/reliability.rs`:**
+  `the_per_connection_request_cap_is_enforced` flaked intermittently on CI
+  (3 observed flakes, always under load: runs 50587197567, 50588323441,
+  50591992939 — each `left: 2, right: 3` at `tests/reliability.rs:260`) and
+  was never locally reproducible (0/60 pre-fix). Root cause: the test took
+  one 512-byte `read()` per request while the server sends head and body as
+  two writes — a read could straddle or coalesce response boundaries,
+  orphaning bytes and desynchronising the served-count accounting (mechanism:
+  `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6). Fixed 2026-12-20
+  (Closure Update), test-side only: each iteration consumes one complete
+  response (head + `Content-Length` body) via a `read_one_response` helper;
+  both assertions unchanged. Verified 40/40 (20 sequential + 20 under 8-way
+  CPU load) plus the full workspace suite (913 passed / 0 failed).
 - **Device/emulator tests (Android) do not run in the sandbox itself.** Since
   2026-12-19 Android verification runs in CI (OQ-3 resolved): `android-9g.yml`
   builds the debug APK and verifies it on an API 35 x86_64 emulator (runs

@@ -123,3 +123,56 @@ beyond the owner's manual install; Experiment 9A's measurements.
 the "28 rustdoc-limited unchanged" claim is corrected to **29** with the
 mechanism (one Doc-test target per documented crate; `nexa-ui-android` adds
 one) — discovered by the pre-check in §2 of this report.
+
+## 6. Step 4 — pre-existing `nexa-http` flake (recorded & fixed)
+
+> Commit-order note: step 4 landed **before** step 3 (this update's 3rd/4th
+> commits are swapped relative to task numbering) so that the PROJECT_AUDIT
+> addendum (§5) could record the flake's final, verified disposition.
+
+**Which flake:** `the_per_connection_request_cap_is_enforced`
+(`runtime/nexa-http/tests/reliability.rs`, asserted at line 260) — 3 observed
+CI flakes, always under load, never locally reproducible (0/60 pre-fix):
+
+| Run | SHA | Failure |
+|---|---|---|
+| 50587197567 (Android PR, MSRV job) | `b6d0ef8` | `left: 2, right: 3` |
+| 50588323441 (Nexa CI push) | `db65188` | `left: 2, right: 3` |
+| 50591992939 (Nexa CI push) | `f65ee4a` | `left: 2, right: 3` |
+
+**Root cause (confirmed from code, not conjecture):** the test performed one
+`read(512)` per request and counted any chunk containing `200 OK` as a served
+response. The server's `write_response` emits the head (including the
+`Connection: close` header of the final capped response) and the body (`ok`)
+as **two writes**. TCP byte-stream semantics make chunk boundaries arbitrary:
+a read can end between head and body, orphaning a body fragment; the next read
+then contains orphan + next head, so two responses produce one counted chunk
+or the orphan yields `served == 2` with the close header unseen — the client
+keeps writing past the cap, the server (which shuts down its write side after
+response 3) resets the connection, and the unacked tail response is lost →
+`assert_eq!(served, 3)` fails with `left: 2`. CI scheduling makes such boundary
+straddles likely; a quiet local machine rarely produces them — exactly the
+observed pattern.
+
+**Disposition — small, safe, test-side fix (both assertions unchanged):**
+each loop iteration now consumes exactly one complete response via a
+`read_one_response(&mut TcpStream) -> Option<String>` helper that accumulates
+until a complete head + `Content-Length` body is present (None on
+EOF/timeout/protocol error/64 KB cap). The `Connection: close` detection then
+sees the full response text. No production code touched (`server.rs`
+untouched); the cap semantics assertion (`served == 3`) and the write-error
+break are byte-identical to before.
+
+**Verification (post-fix):**
+- `runtime/nexa-http` reliability suite: **40/40** — 20 sequential runs + 20
+  runs under 8-way busy-loop CPU load on 2 cores (the CI-pressure
+  simulation that produced flakes before).
+- Full workspace suite: **913 passed / 0 failed / 0 ignored across 78
+  `test result` targets** (unchanged counts — no test added or removed).
+- `rustfmt --check` clean on the test file (nexa-http is inside the fmt gate);
+  `cargo clippy -p nexa-http --all-targets -- -D warnings` clean.
+
+**Record:** the flake and its fix are recorded in `docs/testing/TESTING.md`
+(Environment-dependent limitations) alongside the earlier
+`graceful_shutdown` record. The history is not erased: the three flaked run
+ids remain cited here and in TESTING.md.
