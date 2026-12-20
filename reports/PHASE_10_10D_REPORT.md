@@ -118,3 +118,68 @@ claimed.
 **Suite before → after.** 988/0/0 → **993/0/0** (79 → 79 `test result: ok`
 lines + the cli_tests target grows 13 → 18; full final count recorded in
 step 2 after the complete suite run).
+
+## Step 2 — Format honesty, docs, closeout
+
+**Deliverable.**
+
+- **Format honesty test:** `cli_screenshot_format_svg_default_and_png_honestly_rejected_and_svg_is_default`
+  pins the PNG contract — `--format png` exits 2 with a message naming the
+  limitation, OQ-PRV-01 and `docs/ui/SVG_PREVIEW.md`; **no PNG file is ever
+  written** (asserted); unknown formats rejected; default/explicit `svg`
+  write the artifact.
+- **Docs:** `docs/ui/SVG_PREVIEW.md` §8 documents the screenshot command
+  (syntax, dimension bounds, the bounded output-path rules, determinism,
+  PNG limitation + OQ-PRV-01, exit codes); `docs/release/KNOWN_LIMITATIONS.md`
+  gains the 10D section (PNG not implemented/never faked, bounded paths,
+  simulated-not-pixel-perfect, 10B E0913 limitation preserved).
+
+## Final status
+
+- **Verdict: PASSED_WITH_DOCUMENTED_LIMITATIONS.**
+- **Tests before → after:** 988/0/0 → **994/0/0 across 79 `test result: ok`
+  lines** (+ 30 rustdoc-limited doctest targets, counted not run locally —
+  no rustdoc; CI runs them) from `cargo test --workspace --offline
+  --no-fail-fast`. Preview surface unchanged (nexa-preview 68); nexa CLI
+  tests 13 → **19**.
+- **Commits:** step 1 `8030649` (`nexa screenshot` + validation + 5 tests +
+  report), step 2 (this commit: format-honesty test + docs +
+  KNOWN_LIMITATIONS + closeout).
+- **Determinism:** identical inputs → byte-identical screenshot, tested at
+  CLI level (two full runs compared byte-for-byte) with a pinned golden
+  sha256 (`e628b2b0ec622877ea65f52ed2f32d7f687de4367eaf42e1032340e35a34ea22`
+  for the fixed test component). Provenance (envelope + badge) carried on
+  every artifact; `engine_versions` record `svg_schema`/`text_metrics`/
+  `svg_theme`/`svg_bounds` via exact observability.
+- **Honesty:** no pixel-perfect native claim anywhere; PNG is a documented
+  rejection, not a fake; SVG-vs-native differences remain documented in
+  `docs/ui/SVG_PREVIEW.md` §5 (10C) and the screenshot inherits them.
+- **OPEN items stay OPEN:** OQ-PRV-01 (screenshot provenance embedding /
+  normative raster representation — explicitly not resolved by choosing
+  SVG-as-screenshot, the already-settled embedding), OQ-PRV-02..04,
+  OQ-UI-21/22/23, OQ-GFX-02, and the 10B E0913 keyed `view for` limitation
+  (respected, not worked around).
+- **Out of scope respected:** 10E web viewer, 10F Studio, native host pixel
+  renderer, Android device work, 9B.1g, Core debts, frozen parser/sema/HIR.
+
+## Limitations (summary)
+
+1. PNG rasterization is not implemented (documented rejection; OQ-PRV-01
+   OPEN; no new deps; native pixel renderer out of scope).
+2. Screenshots are vector approximations with viewer-font text substitution
+   at 9E shaped positions (10C §5 differences apply verbatim).
+3. Output paths are intentionally bounded to the working directory
+   (§7 W4 must-not: no unbounded paths); sizes bounded to `1..=8192dp`.
+4. Built-in themes only (OQ-GFX-02 OPEN).
+
+## Handoff — is 10E (web viewer) unblocked?
+
+**Yes.** `nexa screenshot` and `nexa preview` now both emit byte-stable,
+provenance-carrying SVG artifacts with a settled consumer contract
+(`docs/ui/SVG_PREVIEW.md` §2/§8): the web viewer (W5) can embed the same
+SVG documents, must preserve (not crop) the `SIMULATED PREVIEW` badge and
+provenance comment, and can reuse the golden-hash determinism guarantee for
+its snapshots. The MVP4 gate ("golden TUI & SVG snapshots headless in CI +
+fixture swap keeps TUI/SVG/Web outputs identical") keeps its Web consumer
+unblocked; PNG support (if ever required) is gated on OQ-PRV-01 resolution,
+which remains future work.

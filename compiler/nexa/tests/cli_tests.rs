@@ -1052,3 +1052,43 @@ fn cli_screenshot_theme_and_bounds_flags_reach_the_projection() {
         .unwrap();
     assert_eq!(r.status.code(), Some(2));
 }
+
+#[test]
+fn cli_screenshot_format_png_is_honestly_rejected_and_svg_is_default() {
+    let d = tmp_dir("screenshot_format");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // Default and explicit svg write the artifact.
+    assert_eq!(run(&["-o", "a.svg"]).0, Some(0));
+    assert_eq!(run(&["--format", "svg", "-o", "b.svg"]).0, Some(0));
+    assert!(d.join("a.svg").is_file() && d.join("b.svg").is_file());
+    // PNG is not implemented and never faked: a documented rejection that
+    // names the limitation and the OPEN question it would resolve.
+    let (code, err) = run(&["--format", "png", "-o", "c.png"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("not implemented"), "{err}");
+    assert!(err.contains("OQ-PRV-01"), "{err}");
+    assert!(err.contains("docs/ui/SVG_PREVIEW.md"), "{err}");
+    assert!(!d.join("c.png").exists(), "no PNG must ever be written");
+    // Unknown formats are usage errors.
+    let (code, err) = run(&["--format", "gif", "-o", "d.gif"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("expected svg|png"), "{err}");
+}

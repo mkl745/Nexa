@@ -126,3 +126,45 @@ nexa preview app.nx --component Counter \
 
 writes `out/preview.svg` alongside `frame.txt`, `provenance.json`,
 `inspector.json`, `diagnostics.json`.
+
+## 8. Screenshot command (Workstream 4 / Phase 10 10D)
+
+```
+nexa screenshot app.nx --component Counter \
+    [--props p.json] [--fixture f.json] [--mocks m.json] \
+    [--event on_click@0,3] [--ticks n] \
+    [--size WxH] [--device phone|phone-small|tablet|desktop|WxH] \
+    [--theme <id>] [--bounds] [--format svg|png] [-o shot.svg]
+```
+
+`nexa screenshot` writes **one artifact**: the deterministic SVG screenshot
+of the committed UI state (identical evaluation to `nexa preview`, identical
+10C projection). Rules:
+
+- **Dimensions:** `--size WxH` (integer dp) and/or `--device` (preset or
+  `WxH`); both must agree. Bounds: each side `1..=8192dp`. Invalid, zero,
+  negative, malformed, overflowing or oversized values are rejected
+  (exit 2) — never coerced. Default: `phone` (390x844dp).
+- **Output path:** must name a file (no trailing separator / `.` / `..` /
+  empty), must not be an existing non-regular file, and must resolve —
+  lexically **and** canonically (symlink escapes rejected) — inside the
+  invocation working directory. Unbounded/unsafe paths are rejected
+  (exit 2; PREVIEW_ARCHITECTURE §7 W4 must-not). Default:
+  `<target-file-name>.screenshot.svg` in the working directory. Existing
+  regular files are overwritten byte-identically on identical inputs.
+- **Determinism:** identical inputs → byte-identical artifact (golden-hash
+  tested); provenance envelope + `SIMULATED PREVIEW · <mode>` badge as in
+  §2 (`engine_versions` also record `svg_schema`, `text_metrics`,
+  `svg_theme`, `svg_bounds`).
+- **PNG is not implemented and is never faked.** `--format png` exits 2
+  with a documented rejection: honest rasterization needs a font/pixel
+  rasterizer (no new external dependencies; the native host pixel renderer
+  is out of scope), and the normative raster representation is the **OPEN
+  question OQ-PRV-01** (PREVIEW_ARCHITECTURE §8) which stays open.
+  SVG-as-screenshot is the settled embedding (§2). A screenshot is a
+  simulated vector preview — never a pixel-perfect native screenshot (§5).
+- **Exit codes** (PREVIEW_ARCHITECTURE §5.2): `2` usage/I-O (invalid
+  size/format/theme/path), `1` source/preview failure (unreadable or
+  invalid target, compile error, unknown component, projection failure),
+  `0` success (including error-boundary evaluations whose placeholder
+  document + diagnostics are the documented error visualization).

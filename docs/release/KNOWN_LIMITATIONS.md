@@ -579,3 +579,24 @@ The SVG preview (`tools/nexa-preview/src/svg.rs`, `nexa preview … --device/
 - **10B limitation preserved:** keyed `view for` remains unlowerable
   (E0913, frozen MIR-lowering gap) — the SVG pipeline does not work around
   it; lists render through the documented fixed-children route.
+
+## Phase 10 10D screenshot command (Workstream 4)
+
+`nexa screenshot` produces deterministic **SVG** screenshots reusing the 10C
+pipeline (`docs/ui/SVG_PREVIEW.md` §8). Documented limitations:
+
+- **PNG output is not implemented and never faked.** Honest rasterization
+  needs a font/pixel rasterizer: no such dependency exists in-tree (adding
+  external rasterizers is out of scope) and hand-rolling one would implement
+  the out-of-scope native host pixel renderer and fake text (9E runs carry
+  positions, not outlines). Choosing a normative raster representation is
+  the **OPEN question OQ-PRV-01** (PREVIEW_ARCHITECTURE §8), which stays
+  open. `--format png` is rejected with an explicit message.
+- **Output paths are bounded** to the invocation working directory
+  (lexical + canonical; symlink escapes rejected) — the §7 W4 must-not
+  "accept unbounded sizes/paths" rule. Sizes are bounded (`1..=8192dp`).
+- Screenshots are **simulated vector previews, never pixel-perfect native
+  screenshots**; the `SIMULATED PREVIEW` badge and provenance envelope are
+  carried on every artifact.
+- The same 10B limitation set applies (keyed `view for` E0913 unlowerable —
+  respected, not worked around; mock/fixture/inspector OPEN items unchanged).
