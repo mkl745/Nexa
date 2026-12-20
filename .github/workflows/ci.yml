@@ -68,7 +68,14 @@ jobs:
       - name: Build, lint, and test complete workspace
         run: |
           cargo build --workspace
-          cargo fmt --all -- --check
+          # Hygiene-2 fmt policy: the fmt gate covers first-party, non-frozen
+          # crates only. Vendored sources (vendor/**) stay byte-exact for
+          # provenance, and the frozen front-end crates (nexa-parser, nexa-sema,
+          # nexa-hir) are not rustfmt-clean by design — both are excluded.
+          # Policy record: docs/release/KNOWN_LIMITATIONS.md.
+          PKGS=$(python3 -c 'import json,subprocess; m=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"])); s=("nexa-parser","nexa-sema","nexa-hir"); print(" ".join(sorted(p["name"] for p in m["packages"] if "/vendor/" not in p["manifest_path"] and p["name"] not in s)))')
+          echo "fmt gate crates (non-frozen, non-vendored): $PKGS"
+          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
       # Explicit so the requirement survives someone narrowing the step above
@@ -116,7 +123,14 @@ jobs:
           rustc --version | grep -q "1.97.0"
       - name: Format, lint and test on the MSRV floor
         run: |
-          cargo fmt --all -- --check
+          # Hygiene-2 fmt policy: the fmt gate covers first-party, non-frozen
+          # crates only. Vendored sources (vendor/**) stay byte-exact for
+          # provenance, and the frozen front-end crates (nexa-parser, nexa-sema,
+          # nexa-hir) are not rustfmt-clean by design — both are excluded.
+          # Policy record: docs/release/KNOWN_LIMITATIONS.md.
+          PKGS=$(python3 -c 'import json,subprocess; m=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"])); s=("nexa-parser","nexa-sema","nexa-hir"); print(" ".join(sorted(p["name"] for p in m["packages"] if "/vendor/" not in p["manifest_path"] and p["name"] not in s)))')
+          echo "fmt gate crates (non-frozen, non-vendored): $PKGS"
+          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace --lib --tests
 

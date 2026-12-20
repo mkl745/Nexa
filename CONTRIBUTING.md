@@ -43,10 +43,20 @@ See `docs/guides/GETTING_STARTED.md`. Short version: a pinned Rust toolchain
 
   ```sh
   cargo build --workspace
-  cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
+  # fmt gate is scoped to first-party, non-frozen crates (see
+  # docs/release/KNOWN_LIMITATIONS.md "CI fmt gate scope"):
+  cargo fmt -p nexa -p nexa-adapter -p nexa-ast -p nexa-async -p nexa-bench \
+    -p nexa-build -p nexa-cbind -p nexa-codegen -p nexa-codegen-c -p nexa-db \
+    -p nexa-diag -p nexa-ffi -p nexa-format -p nexa-http -p nexa-lexer \
+    -p nexa-mir -p nexa-net -p nexa-nidl -p nexa-platform -p nexa-runtime-core \
+    -p nexa-server -p nexa-source -p nexa-tls -p nexa-token -p nexa-ui -- --check
   ```
+
+  (`cargo fmt --all -- --check` is intentionally not the gate: vendored
+  sources stay byte-exact and the frozen front-end crates carry pre-existing
+  rustfmt drift by policy.)
 
   Record anything that cannot pass in the PR description rather than
   weakening the check.

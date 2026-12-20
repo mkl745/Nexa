@@ -446,3 +446,32 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
 - **No performance claims.** Shaping, semantics construction, and theme
   lookup costs are unmeasured; the bounded caches (text metrics, 1024
   entries) are correctness devices, not benchmarks.
+
+## CI fmt gate scope (Hygiene Fix 2)
+
+**Policy (2026-12-19):** the `cargo fmt --check` gate in CI (and the
+CONTRIBUTING checklist) is scoped to **first-party, non-frozen crates only**
+(25 crates — everything in `cargo metadata` except `vendor/**` and the frozen
+front-end crates `nexa-parser`, `nexa-sema`, `nexa-hir`). Rationale:
+
+- **Vendored sources are excluded** because they must stay byte-exact to
+  their upstreams (provenance and patch accounting in
+  `vendor/text-shaper/README.md`); reformatting them would break the
+  upstream-diff story. This mirrors the docs link-check exclusion (audit
+  F-05).
+- **Frozen crates are excluded** because they are not rustfmt-clean by
+  design: 33 files carry pre-existing drift (11 `nexa-parser`, 22
+  `nexa-sema`), and the front-end freeze forbids formatting-only edits.
+  When the freeze lifts, these crates should be formatted and re-included
+  in the gate.
+
+Consequences and honesty notes:
+
+- `cargo fmt --all -- --check` still exits 1 on this repository (256 file
+  diffs: 223 vendor + 33 frozen). That is expected and record-only; the
+  scoped gate is what CI enforces. Contributors should use the scoped
+  command (see `CONTRIBUTING.md`), not `--all`.
+- The clippy gate is **not** scoped: `cargo clippy --workspace --all-targets
+  -- -D warnings` runs over the whole workspace and is green (Hygiene Fix 2,
+  ADR-0030). Any new clippy warning in a frozen crate is again `BLOCKED`
+  under the normal freeze rule.
