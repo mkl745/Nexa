@@ -118,4 +118,50 @@ manifests report `InvalidStateOrInput`.
 30 `Doc-tests` targets)** (24 nexa-preview unit tests; empirical command as
 above).
 
-#
+### Step 3 — the bounded MIR interpreter core
+
+**Commit:** (this commit) `interp` module + `tests/interp_core.rs`.
+
+`interp.rs` implements the ADR-0032 D-3 tier: a bounded MIR interpreter over
+`nexa_mir::MirProgram` that substitutes `nexa-codegen-c` after the shared
+frozen front end. Empirically established call conventions (verified against
+`--emit mir` dumps of the repo's UI fixtures and the codegen emitter):
+component fns are wrapped in `render_begin`/`render_commit` exactly like
+`nexa-codegen-c::emit_fn_def`; closure bodies are direct fns receiving
+`&mut closure#N` (captures read as env fields `(*_env).N`); element props are
+positional in declaration order (schema cross-checked against
+`nexa_sema::builtins::Builtins.components[].props`); UI state ops run against
+the engine through the `Backend` trait (UiRuntime in step 4; recording stub
+here).
+
+Coverage: the full MIR statement/terminator/rvalue vocabulary of the subset —
+places with Deref/Field/Index/VariantField projections, checked arithmetic
+(overflow/div-zero/shift trap as `PreviewRuntimeError`), casts, aggregates
+(tuples/structs/enums/arrays/closures), SwitchInt control flow, explicit
+Asserts, recursion with depth accounting; the complete `RuntimeOp` dispatch —
+String/Str/Vec/Box core ops, `IntTryFrom` (Ok/Err by variant name), UI ops
+(element/context-child/keyed/key/state/handler/hook), `Extern` calls routed
+to the backend (deny-by-default), `UnsupportedProfile`/Shared/Mutex/async
+(`Suspend`, `UiSpawn`) → `UnsupportedInPreview`. Out-of-subset constructs
+fail loudly; nothing silently approximates.
+
+Tests (14 integration tests against real front-end-compiled programs —
+parse → analyze_full → lower_to_hir → verify_hir → lower_to_mir):
+pure expressions; selected functions incl. recursion (fact(5)=120); Vec +
+Option (push/pop match); String ops (from/push_str/as_str/contains); closure
+values callable; extern calls denied by default (`MockNotConfigured`); mock
+registry answers declared rows only; console output outside subset →
+`UnsupportedInPreview`; **limit trips** — steps, depth (budget 4 trips at
+consumed 5, identical across runs), value-size (string growth), heap
+(allocation churn), mock-calls (registry budget) — each with explicit
+category/budget/consumed; identical inputs → identical results.
+
+Known interpreter model notes (documented, deterministic): closure
+environment mutation is `UnsupportedInPreview`; `with()` nested same-slot
+`set` does not panic as the native RefCell would (no aliasing panic
+modeling); preview event payload encoding is JSON bytes (preview-internal).
+
+**Tests before → after step 3:** 937/0/0 → **951/0/0 (78 `test result`
+lines, 30 `Doc-tests` targets)** (24 unit + 14 integration tests in
+nexa-preview; empirical log `/tmp/10b_step3.txt`).
+
