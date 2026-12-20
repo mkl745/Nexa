@@ -96,3 +96,62 @@ source, no root) render honest empty panels — never a crash.
 
 **Suite before → after (step 1).** 1008/0/0 → **1014/0/0** predicted
 (final count recorded in the closeout after the full-suite run).
+
+## Step 2 — Local server generalization + `nexa studio` CLI
+
+**Deliverable.**
+
+- **Server generalization** (`tools/nexa-preview/src/web.rs`): the §5.4
+  server now serves an explicit `ServerDocs` document table (name,
+  content-type, body) — the table *is* the fixed routing allowlist (root
+  document at `/`, exact names only, anything else 404; never a host file
+  read). `ViewerServer::bind` (viewer) delegates to `bind_docs`
+  unchanged; all existing viewer tests stay green.
+- **CLI `nexa studio <file.nx> --component <name> [PREVIEW OPTIONS]
+  -o <dir> [--serve [--port N]] [--manifest <path>]`** — assembles the
+  Studio session from *existing structured surfaces*:
+  1. source text (read-only code view + sha256 inventory),
+  2. frozen parser (`nexa_parser::parse`) item projection → symbol
+     outline (`nexa.studio.outline/v1`; kind/name/line — no parallel
+     parsing),
+  3. `nexa check`'s diagnostics (`nexa_sema::analyze` + the exact
+     `--diagnostic-format json` array of stable per-diagnostic envelopes
+     — the same list, never re-coded),
+  4. project explorer from the existing manifest/build-graph surface
+     (`nexa_build::manifest::parse_manifest`: targets, dependency-graph
+     edges, features, workspace members; auto-discovers `nexa.toml`
+     beside the source or `--manifest`),
+  5. preview evaluation through the shared 10B pipeline
+     (`evaluate_preview`) + the 10C/10D SVG projection
+     (`render_preview_svg`),
+  6. build status + build logs = the recorded session steps (load source,
+     parse, check, manifest, preview evaluate, svg projection) with their
+     details — existing CLI outputs, escaped.
+- **Honest failure handling:** `--component` absent → the session runs in
+  ADR-0031 **StaticAnalysis** mode ("diagnostics/structure/lints only —
+  no behavioral claim"; the panes are labelled `STATIC ANALYSIS`, never
+  `SIMULATED PREVIEW`); preview evaluation failure → same static fallback
+  with the failed step recorded, bundle still written, exit 1 (the
+  problems view is the point); parse/check errors → exit 1 with the
+  diagnostics projection in the bundle; missing source/output → exit 2.
+  An invalid manifest is reported as a failed `manifest` build step (E0818
+  seen in real testing) — never silently ignored.
+- **Serve:** `--serve [--port N]` binds `127.0.0.1` through the same
+  `ViewerServer` (CSPRNG per-session token printed by the CLI on stderr,
+  strict CSP, fixed allowlist incl. `studio.html`/`studio.json`/
+  `frame.svg`/`frame.txt`/`style.css`, GET-only, header/body caps,
+  timeouts, bounded concurrency) — the 10E boundary reused, not
+  reinvented (no new transport; OQ-UI-22 stays OPEN).
+
+**Tests (6 new: 2 server + 4 CLI).** nexa-preview 60 → 62 unit (studio
+server: byte-exact serving of the five documents with token + strict CSP +
+traversal/method/body/token-leak rejections); nexa CLI 21 → 25
+(all panels + real manifest/outline/state content + Phase-11 honesty +
+escaping + ≥12 mode labels + structured schemas; flag/missing-input
+validation (port/serve/output/file/port-range); static-analysis session
+badged `STATIC ANALYSIS` with the skip note and no simulated claim;
+broken source exits 1 but writes the bundle with diagnostic codes and
+failed steps).
+
+**Suite before → after (step 2).** nexa-preview 60 → 62; cli_tests 21 →
+25. Final aggregate recorded below.

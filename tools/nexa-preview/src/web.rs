@@ -958,6 +958,28 @@ const MAX_HEADER_BYTES: usize = 8 * 1024;
 /// Request read/write timeout.
 const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// A fixed document table for the local server (name, content-type, body).
+/// The table IS the routing allowlist: only these exact names are served —
+/// the server never reads host files (§5.4 / T8).
+#[derive(Debug, Clone)]
+pub struct ServerDocs {
+    /// Root document name served at `/` (e.g. `viewer.html`, `studio.html`).
+    pub root: &'static str,
+    /// Documents as (name, content-type, body), deterministic order.
+    pub docs: Vec<(&'static str, &'static str, String)>,
+}
+
+impl ServerDocs {
+    /// Exact-name lookup (fixed allowlist).
+    #[must_use]
+    pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
+        self.docs
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(_, ct, body)| (*ct, body.as_str()))
+    }
+}
+
 /// The §5.4 local viewer server: `127.0.0.1` only, per-session token,
 /// strict CSP headers, fixed document allowlist (no arbitrary file reads),
 /// GET-only, no request bodies, sequential handling (bounded concurrency).
@@ -975,12 +997,25 @@ pub struct ViewerServer {
     listener: TcpListener,
     addr: SocketAddr,
     token: String,
-    bundle: ViewerBundle,
+    docs: ServerDocs,
 }
 
 impl ViewerServer {
-    /// Binds `127.0.0.1:port` (`0` = ephemeral). Refuses any other bind.
+    /// Binds `127.0.0.1:port` (`0` = ephemeral) for the web viewer bundle.
     pub fn bind(bundle: ViewerBundle, port: u16) -> Result<Self, String> {
+        let docs = ServerDocs {
+            root: "viewer.html",
+            docs: ViewerBundle::NAMES
+                .iter()
+                .map(|(name, ct)| (*name, *ct, bundle.document(name).unwrap_or("").to_string()))
+                .collect(),
+        };
+        Self::bind_docs(docs, port)
+    }
+
+    /// Binds `127.0.0.1:port` (`0` = ephemeral) for an explicit document
+    /// table (Studio and other consumers). Refuses any other bind.
+    pub fn bind_docs(docs: ServerDocs, port: u16) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", port))
             .map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -988,7 +1023,7 @@ impl ViewerServer {
             listener,
             addr,
             token: session_token()?,
-            bundle,
+            docs,
         })
     }
 
@@ -1222,39 +1257,25 @@ impl ViewerServer {
             return Ok(());
         }
         // Fixed allowlist routing — anything else is 404 (no file reads, no
-        // traversal: the path is matched exactly against bundle names).
-        let name = match path {
-            "/" | "/viewer.html" => "viewer.html",
-            "/viewer.json" => "viewer.json",
-            "/frame.svg" => "frame.svg",
-            "/style.css" => "style.css",
-            _ => {
-                let _ = write_response(
-                    &mut stream,
-                    404,
-                    "Not Found",
-                    "text/plain",
-                    b"not found",
-                    &[],
-                );
-                discard_input(&mut stream);
-                let _ = write_response(
-                    &mut stream,
-                    404,
-                    "Not Found",
-                    "text/plain",
-                    b"not found",
-                    &[],
-                );
-                return Ok(());
-            }
+        // traversal: the path is matched exactly against document names).
+        let name = if path == "/" {
+            self.docs.root
+        } else {
+            path.trim_start_matches('/')
         };
-        let body = self.bundle.document(name).unwrap_or("").as_bytes();
-        let content_type = ViewerBundle::NAMES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or(&("", ""))
-            .1;
+        let Some((content_type, body)) = self.docs.lookup(name) else {
+            let _ = write_response(
+                &mut stream,
+                404,
+                "Not Found",
+                "text/plain",
+                b"not found",
+                &[],
+            );
+            discard_input(&mut stream);
+            return Ok(());
+        };
+        let body = body.as_bytes();
         let mut headers: Vec<(&str, String)> = Vec::new();
         if query_ok {
             // First hit via query token: pin the token to a strict cookie so

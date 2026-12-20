@@ -93,6 +93,8 @@ pub struct GlobalOpts {
     pub preview_web: bool,
     pub preview_web_serve: bool,
     pub preview_port: Option<u16>,
+    pub studio_serve: bool,
+    pub studio_manifest: Option<PathBuf>,
 }
 
 impl Default for GlobalOpts {
@@ -144,6 +146,8 @@ impl Default for GlobalOpts {
             preview_web: false,
             preview_web_serve: false,
             preview_port: None,
+            studio_serve: false,
+            studio_manifest: None,
         }
     }
 }
@@ -183,7 +187,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "tokens" | "parse" | "fmt" | "check" | "build" | "run" | "test" | "new" | "init"
-        | "clean" | "doctor" | "preview" | "screenshot" => {
+        | "clean" | "doctor" | "preview" | "screenshot" | "studio" => {
             let opts = match parse_args(&raw[1..], accepts_positional_input(cmd)) {
                 Ok(o) => o,
                 Err(msg) => {
@@ -204,6 +208,7 @@ fn main() -> ExitCode {
                 "doctor" => cmd_doctor(&opts),
                 "preview" => require_file_then(&opts, "preview", cmd_preview),
                 "screenshot" => require_file_then(&opts, "screenshot", cmd_screenshot),
+                "studio" => require_file_then(&opts, "studio", file_mode::cmd_studio),
                 _ => unreachable!(),
             }
         }
@@ -231,6 +236,7 @@ fn accepts_positional_input(cmd: &str) -> bool {
             | "init"
             | "preview"
             | "screenshot"
+            | "studio"
     )
 }
 
@@ -446,6 +452,12 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
             "--bounds" => opts.preview_bounds = true,
             "--web" => opts.preview_web = true,
             "--web-serve" => opts.preview_web_serve = true,
+            "--serve" => opts.studio_serve = true,
+            "--manifest" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--manifest` requires a path")?;
+                opts.studio_manifest = Some(PathBuf::from(v));
+            }
             "--port" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--port` requires a number")?;
@@ -506,6 +518,7 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
                     .map_err(|_| format!("invalid `--port` `{v}` (expected 0-65535)"))?,
             );
         }
+        "--manifest" => opts.studio_manifest = Some(PathBuf::from(v)),
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
@@ -1019,6 +1032,8 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         preview_web: opts.preview_web,
         preview_web_serve: opts.preview_web_serve,
         preview_port: opts.preview_port,
+        studio_serve: opts.studio_serve,
+        studio_manifest: opts.studio_manifest.clone(),
         surface: opts.surface,
         diag_format: opts.diag_format,
         input: opts.input.clone(),
@@ -2105,7 +2120,14 @@ fn print_help() {
   --web-serve                       Serve the viewer on 127.0.0.1 with a
                                     per-session token (PREVIEW_ARCHITECTURE
                                     §5.4); prints the tokenized URL on stderr
-  --port <n>                        Port for --web-serve (default 0 = ephemeral)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
+  --port <n>                        Port for --web-serve / studio --serve (default
+                                    0 = ephemeral)
+
+STUDIO OPTIONS (nexa studio <file.nx> --component <name> [PREVIEW OPTIONS]):
+  --serve                           Serve the Studio shell on 127.0.0.1 with a
+                                    per-session token (same boundary as --web-serve)
+  --manifest <path>                 Package manifest for the project explorer
+                                    (default: nexa.toml beside the source file)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
         env!("CARGO_PKG_VERSION")
     );
 }

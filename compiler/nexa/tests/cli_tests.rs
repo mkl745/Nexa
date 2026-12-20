@@ -1195,3 +1195,227 @@ fn cli_preview_web_serve_flag_validation() {
     assert_eq!(run(&["--web-serve", "--port", "abc"]), Some(2));
     assert_eq!(run(&["--web-serve", "--port", "-1"]), Some(2));
 }
+
+#[test]
+fn cli_studio_bundle_renders_all_panels_deterministically() {
+    let d = tmp_dir("studio_bundle");
+    fs::write(
+        d.join("app.nx"),
+        r#"use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "studio <b>bold</b>")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+
+pub fn helper() {}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("nexa.toml"),
+        r#"manifest_version = 1
+
+[package]
+name = "studio-app"
+version = "0.3.1"
+edition = "2027"
+
+[dependencies]
+utils = { path = "../utils" }
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("studio")
+            .arg("app.nx")
+            .args(["--component", "Main"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    for name in [
+        "studio.html",
+        "studio.json",
+        "frame.svg",
+        "frame.txt",
+        "style.css",
+    ] {
+        let bytes_a = fs::read(a.join(name)).unwrap();
+        let bytes_b = fs::read(b.join(name)).unwrap();
+        assert_eq!(bytes_a, bytes_b, "{name} differs across identical runs");
+        assert!(!bytes_a.is_empty(), "{name} is empty");
+    }
+    let html = fs::read_to_string(a.join("studio.html")).unwrap();
+    for panel in [
+        "Project explorer",
+        "Code view (read-only)",
+        "Diagnostics",
+        "Build status &amp; build logs",
+        "Preview panel (TUI + SVG)",
+        "Component inspector",
+        "State inspector",
+        "TUI output viewer",
+        "SVG viewer",
+        "Recovery history",
+        "Editor (LSP)",
+        "Provenance &amp; open items",
+    ] {
+        assert!(html.contains(panel), "missing panel: {panel}");
+    }
+    // Real content from the structured surfaces.
+    assert!(html.contains("studio-app"), "manifest name shown");
+    assert!(html.contains("0.3.1"), "manifest version shown");
+    assert!(html.contains("../utils"), "dependency edge shown");
+    assert!(html.contains("helper"), "symbol outline shown");
+    assert!(html.contains("count"), "state inspector shown");
+    assert!(html.contains("preview evaluate"), "build step shown");
+    // Honesty: Phase 11 deferrals are marked, never faked.
+    assert!(html.contains("NACR / recovery engine is Phase 11"));
+    assert!(html.contains("LSP-backed editor integration is Phase 11"));
+    // Untrusted content escaped; page script-free.
+    assert!(!html.contains("<script"), "no scripts in studio page");
+    assert!(!html.contains("<b>bold</b>"), "content must be escaped");
+    assert!(
+        html.matches("SIMULATED PREVIEW").count() >= 12,
+        "every pane mode-labelled"
+    );
+    // Structured data document.
+    let json = fs::read_to_string(a.join("studio.json")).unwrap();
+    assert!(json.contains("nexa.studio.session/v1"));
+    assert!(json.contains("nexa.studio.project/v1"));
+    assert!(json.contains("nexa.studio.outline/v1"));
+    assert!(json.contains("nexa.ui.state-inspector/v1"));
+}
+
+#[test]
+fn cli_studio_flag_validation_and_missing_inputs() {
+    let d = tmp_dir("studio_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("studio")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // --port without --serve is a usage error.
+    let (code, err) = run(&["app.nx", "--component", "T", "--port", "8080", "-o", "out"]);
+    assert_eq!(code, Some(2), "{err}");
+    // Missing -o is a usage error.
+    let (code, err) = run(&["app.nx", "--component", "T"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(
+        err.contains("output"),
+        "mentions the missing output dir: {err}"
+    );
+    // Missing source file is an I/O usage error.
+    let (code, _) = run(&["missing.nx", "--component", "T", "-o", "out2"]);
+    assert_eq!(code, Some(2));
+    // Invalid ports rejected.
+    let (code, _) = run(&[
+        "app.nx",
+        "--component",
+        "T",
+        "--serve",
+        "--port",
+        "99999",
+        "-o",
+        "out3",
+    ]);
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn cli_studio_static_analysis_without_component_is_honest() {
+    let d = tmp_dir("studio_static");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("studio")
+        .arg("app.nx")
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let html = fs::read_to_string(out.join("studio.html")).unwrap();
+    // Static-analysis session: no behavioral claim, preview skipped note.
+    // The mode badge is ADR-0031's STATIC ANALYSIS (not SIMULATED PREVIEW).
+    assert!(html.contains("skipped — no `--component` selected"));
+    assert!(
+        html.contains("STATIC ANALYSIS"),
+        "mode badge = static analysis"
+    );
+    assert!(html.contains("static-analysis"), "mode string surfaced");
+    assert!(
+        !html.contains("SIMULATED PREVIEW"),
+        "no simulated claim when static"
+    );
+}
+
+#[test]
+fn cli_studio_broken_source_reports_diagnostics_and_writes_bundle() {
+    let d = tmp_dir("studio_broken");
+    fs::write(d.join("app.nx"), "pub component Broken( {\n    view {\n").unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("studio")
+        .arg("app.nx")
+        .args(["--component", "Broken"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    // Compile failure is exit 1 — but the Studio bundle still lands so the
+    // problems view works (that is the point of the tool).
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let html = fs::read_to_string(out.join("studio.html")).unwrap();
+    let json = fs::read_to_string(out.join("studio.json")).unwrap();
+    assert!(html.contains("parse"), "build step recorded");
+    assert!(html.contains("failed"), "failed step shown");
+    assert!(
+        json.contains("nexa.studio.session/v1"),
+        "bundle written despite errors"
+    );
+    // The diagnostics projection carries parser codes/spans.
+    assert!(json.contains("E0"), "diagnostic codes present");
+}

@@ -155,6 +155,330 @@ pub fn cmd_check(input: &Path, opts: &GlobalOpts) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Projects the frozen parser's item list into the Studio symbol outline
+/// (kind/name/line) — a structured inspect-style projection, never a
+/// parallel parser (PREVIEW_ARCHITECTURE §7 W6 row).
+fn outline_items(
+    program: &nexa_ast::Program,
+    sources: &SourceMap,
+) -> Vec<nexa_preview::studio::OutlineItem> {
+    use nexa_ast::ItemKind;
+    use nexa_preview::studio::OutlineItem;
+    program
+        .items
+        .iter()
+        .filter_map(|item| {
+            let (kind, name): (&str, String) = match &item.kind {
+                ItemKind::Function(f) => ("function", f.name.clone()),
+                ItemKind::Struct(d) => ("struct", d.name.clone()),
+                ItemKind::Enum(d) => ("enum", d.name.clone()),
+                ItemKind::Trait(d) => ("trait", d.name.clone()),
+                ItemKind::TypeAlias(d) => ("type alias", d.name.clone()),
+                ItemKind::Const(d) => ("const", d.name.clone()),
+                ItemKind::Module(d) => ("module", d.name.clone()),
+                ItemKind::Component(d) => ("component", d.name.clone()),
+                ItemKind::Impl(_) => ("impl", String::new()),
+                ItemKind::Use(_) => ("use", String::new()),
+                ItemKind::Extern(_) => ("extern", String::new()),
+                _ => return None,
+            };
+            let line = sources
+                .line_column(item.span)
+                .map(|lc| lc.line)
+                .unwrap_or(0);
+            Some(OutlineItem {
+                kind: kind.to_string(),
+                name,
+                line,
+            })
+        })
+        .collect()
+}
+
+/// `nexa studio` — the staged developer interface (Workstream 6). Builds
+/// the deterministic Studio bundle from existing structured surfaces and
+/// optionally serves it behind the §5.4 local boundary.
+pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
+    use nexa_preview::studio::{BuildStep, SourceFile, StudioInput, render_studio_bundle};
+
+    if opts.preview_port.is_some() && !opts.studio_serve {
+        eprintln!("nexa: `--port` requires `--serve`");
+        return ExitCode::from(2);
+    }
+    let Some(out_dir) = opts.output.clone() else {
+        eprintln!("nexa: studio requires `-o, --output <dir>` (artifact directory)");
+        return ExitCode::from(2);
+    };
+
+    let mut steps: Vec<BuildStep> = Vec::new();
+    let mut push = |name: &str, ok: bool, detail: String| {
+        steps.push(BuildStep {
+            name: name.to_string(),
+            ok,
+            detail,
+        });
+    };
+
+    // 1. Load source (existing CLI surface).
+    let (mut sources, file, source) = match read_source(input) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let source_sha = nexa_codegen::sha256::hex(source.as_bytes());
+    let source_doc = SourceFile {
+        path: input.display().to_string(),
+        content: source.clone(),
+        sha256: source_sha,
+    };
+    push("load source", true, format!("{} bytes", source.len()));
+
+    // 2. Parse (frozen parser) → symbol outline + diagnostics.
+    let surface = opts.surface.unwrap_or(Surface::Compact);
+    let parsed = parse(file, &source, surface);
+    let outline = outline_items(&parsed.program, &sources);
+    push(
+        "parse",
+        !parsed.diagnostics.has_errors(),
+        format!("{} item(s)", outline.len()),
+    );
+
+    // 3. Check (frozen sema) — the same `nexa check` projection.
+    let diagnostics = if parsed.diagnostics.has_errors() {
+        parsed.diagnostics.clone()
+    } else {
+        let unit = SourceUnit {
+            file,
+            module_path: Vec::new(),
+            program: parsed.program,
+        };
+        let (_model, diagnostics) = nexa_sema::analyze(vec![unit], &mut sources, surface);
+        diagnostics
+    };
+    push(
+        "check",
+        !diagnostics.has_errors(),
+        if diagnostics.has_errors() {
+            "diagnostics present".to_string()
+        } else {
+            "clean".to_string()
+        },
+    );
+    // Exactly the CLI's `--diagnostic-format json` projection (an array of
+    // the stable per-diagnostic envelopes) — the same diagnostic list.
+    let diagnostics_json = format!(
+        "[{}]",
+        diagnostics
+            .as_slice()
+            .iter()
+            .map(|d| d.to_json(&sources))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    // 4. Project explorer document (existing manifest/build-graph surface).
+    let manifest_path = opts.studio_manifest.clone().unwrap_or_else(|| {
+        input
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("nexa.toml")
+    });
+    let project = load_project_doc(&manifest_path, &mut push);
+
+    // 5. Preview evaluation (shared 10B pipeline) — optional component.
+    let artifact;
+    let mut eval_error: Option<String> = None;
+    if opts.preview_component.is_some() {
+        match crate::evaluate_preview(input, opts, "studio") {
+            Ok(a) => {
+                artifact = a;
+                push("preview evaluate", true, "interpreted session".to_string());
+            }
+            Err(code) => {
+                if code == ExitCode::from(2) {
+                    return code;
+                }
+                eval_error =
+                    Some("preview evaluation failed (see stderr / diagnostics)".to_string());
+                artifact = static_analysis_artifact();
+                push(
+                    "preview evaluate",
+                    false,
+                    eval_error.clone().unwrap_or_default(),
+                );
+            }
+        }
+    } else {
+        artifact = static_analysis_artifact();
+        push(
+            "preview evaluate",
+            true,
+            "skipped — no `--component` selected".to_string(),
+        );
+    }
+
+    // 6. SVG projection (10C/10D pipeline).
+    let device = opts.preview_device.as_deref().unwrap_or("phone");
+    let svg_result =
+        crate::render_preview_svg(device, &opts.preview_theme, opts.preview_bounds, &artifact);
+    if let Some(message) = &svg_result.error {
+        push("svg projection", !svg_result.fatal, message.clone());
+    } else {
+        push("svg projection", true, "rendered".to_string());
+    }
+
+    // 7. Studio bundle (deterministic documents).
+    let viewport = match nexa_preview::svg::parse_viewport(device) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("nexa: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let bundle = match render_studio_bundle(&StudioInput {
+        artifact: &artifact,
+        svg: &svg_result.body,
+        tui_frame: &artifact.frame,
+        viewport,
+        theme: &opts.preview_theme,
+        bounds: opts.preview_bounds,
+        source: &source_doc,
+        outline: &outline,
+        project,
+        diagnostics_json: &diagnostics_json,
+        build_steps: &steps,
+    }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("nexa: studio: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("nexa: {}: {e}", out_dir.display());
+        return ExitCode::from(2);
+    }
+    for (name, _, body) in bundle.documents() {
+        if let Err(e) = std::fs::write(out_dir.join(name), body) {
+            eprintln!("nexa: {}: {e}", out_dir.display());
+            return ExitCode::from(2);
+        }
+    }
+
+    if opts.studio_serve {
+        use nexa_preview::web::{ServerDocs, ViewerServer};
+        let docs = ServerDocs {
+            root: "studio.html",
+            docs: bundle
+                .documents()
+                .into_iter()
+                .map(|(n, ct, body)| (n, ct, body.to_string()))
+                .collect(),
+        };
+        let server = match ViewerServer::bind_docs(docs, opts.preview_port.unwrap_or(0)) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("nexa: studio: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        // §5.4: the CSPRNG per-session token is printed by the CLI.
+        eprintln!(
+            "nexa: studio: http://{}/?token={} (read-only; Ctrl-C to stop)",
+            server.addr(),
+            server.token()
+        );
+        if let Err(e) = server.serve_forever() {
+            eprintln!("nexa: studio: {e}");
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if eval_error.is_some() || diagnostics.has_errors() {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+/// Loads the project explorer document from an existing manifest surface
+/// (`nexa_build::manifest`), recording the step in the build log.
+fn load_project_doc(
+    manifest_path: &Path,
+    push: &mut dyn FnMut(&str, bool, String),
+) -> Option<nexa_preview::studio::ProjectDoc> {
+    use nexa_preview::studio::{DependencyDoc, ProjectDoc, TargetDoc};
+    let text = match std::fs::read_to_string(manifest_path) {
+        Ok(t) => t,
+        Err(_) => {
+            push(
+                "manifest",
+                true,
+                "no package manifest in context".to_string(),
+            );
+            return None;
+        }
+    };
+    let manifest = match nexa_build::manifest::parse_manifest(manifest_path, &text) {
+        Ok(m) => m,
+        Err(e) => {
+            push("manifest", false, format!("manifest error: {e}"));
+            return None;
+        }
+    };
+    let target = |t: &nexa_build::manifest::TargetDecl| TargetDoc {
+        name: t.name.clone(),
+        path: t.path.display().to_string(),
+        is_lib: t.is_lib,
+    };
+    let doc = ProjectDoc {
+        manifest_path: manifest_path.display().to_string(),
+        name: manifest.name.clone(),
+        version: manifest.version.clone(),
+        edition: manifest.edition.clone(),
+        bins: manifest.bins.iter().map(target).collect(),
+        lib: manifest.lib.as_ref().map(target),
+        dependencies: manifest
+            .dependencies
+            .values()
+            .map(|d| DependencyDoc {
+                name: d.name.clone(),
+                path: d.path.as_ref().map(|p| p.display().to_string()),
+                features: d.features.clone(),
+                optional: d.optional,
+            })
+            .collect(),
+        features: manifest
+            .features
+            .iter()
+            .map(|(n, items)| (n.clone(), items.clone()))
+            .collect(),
+        workspace_members: manifest.workspace_members.clone(),
+    };
+    push(
+        "manifest",
+        true,
+        format!("{} ({})", doc.name, manifest_path.display()),
+    );
+    Some(doc)
+}
+
+/// Honest static-analysis fallback session (provenance Mode::StaticAnalysis
+/// — "diagnostics/structure/lints only; no behavioral claim") when preview
+/// evaluation is skipped or fails.
+fn static_analysis_artifact() -> nexa_preview::engine::PreviewArtifact {
+    use nexa_preview::engine::PreviewArtifact;
+    use nexa_preview::provenance::{Mode, Provenance};
+    PreviewArtifact {
+        root: None,
+        frame: String::new(),
+        provenance: Provenance::new(Mode::StaticAnalysis),
+        diagnostics: Vec::new(),
+        placeholders: Vec::new(),
+        inspector: nexa_http::Value::Object(std::collections::BTreeMap::new()),
+    }
+}
+
 pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
     let opts = FileOpts::from(gopts);
     let surface = opts.surface.unwrap_or(Surface::Mixed);

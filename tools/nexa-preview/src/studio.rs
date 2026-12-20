@@ -247,20 +247,21 @@ fn style_css() -> String {
     css
 }
 
-fn mode_label(mode: &str) -> String {
+fn mode_label(badge: &str, tag: &str) -> String {
     format!(
-        "<span class=\"mode\">SIMULATED PREVIEW · {}</span>",
-        escape_html(mode)
+        "<span class=\"mode\">{} · {}</span>",
+        escape_html(badge),
+        escape_html(tag)
     )
 }
 
-/// Section wrapper: every pane is labelled by mode (W6 row inherits the
-/// mandatory mode labelling of ADR-0031).
-fn section(title: &str, mode: &str, body: &str) -> String {
+/// Section wrapper: every pane is labelled by the session's mode badge
+/// (W6 row inherits the mandatory mode labelling of ADR-0031).
+fn section(title: &str, badge: &str, tag: &str, body: &str) -> String {
     format!(
         "<section>\n<h2>{} {}</h2>\n{}\n</section>\n",
         escape_html(title),
-        mode_label(mode),
+        mode_label(badge, tag),
         body
     )
 }
@@ -298,6 +299,7 @@ fn svg_inline(svg_doc: &str) -> String {
 
 fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     let p = &input.artifact.provenance;
+    let badge = p.mode.badge();
     let mut html = String::new();
     html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
     html.push_str("<title>Nexa Studio (simulated preview session)</title>\n");
@@ -310,13 +312,14 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     html.push_str("<header>\n<h1>Nexa Studio — staged developer interface</h1>\n");
     html.push_str(&format!(
         "<p>{badge} Read-only simulated session. No pixel-perfect native claim; no state mutation (OQ-PRV-02 OPEN). LSP editor integration, NACR recovery history, and the agent API are Phase 11 — not implemented here.</p>\n",
-        badge = mode_label("studio shell")
+        badge = mode_label(badge, "studio shell")
     ));
     html.push_str("</header>\n<main>\n");
 
     // 1. Project explorer.
     html.push_str(&section(
         "Project explorer",
+        badge,
         "build graph",
         &project_panel(input),
     ));
@@ -324,6 +327,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 2. Code view (read-only + symbol outline).
     html.push_str(&section(
         "Code view (read-only)",
+        badge,
         "frozen parser projection",
         &code_panel(input),
     ));
@@ -331,6 +335,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 3. Diagnostics (nexa-diag projections).
     html.push_str(&section(
         "Diagnostics",
+        badge,
         "nexa-diag projection",
         &diagnostics_panel(input),
     ));
@@ -338,6 +343,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 4. Build status + logs.
     html.push_str(&section(
         "Build status & build logs",
+        badge,
         "session transcript",
         &build_panel(input),
     ));
@@ -345,6 +351,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 5. Preview panel (TUI + SVG side by side).
     html.push_str(&section(
         "Preview panel (TUI + SVG)",
+        badge,
         p.mode.as_str(),
         &format!(
             "<h3>TUI preview (10B)</h3>\n{}\n<h3>SVG preview (10C/10D)</h3>\n<div>{}</div>\n",
@@ -356,6 +363,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 6. Component inspector.
     html.push_str(&section(
         "Component inspector",
+        badge,
         "inspector read-only",
         &component_panel(input),
     ));
@@ -363,6 +371,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 7. State inspector.
     html.push_str(&section(
         "State inspector",
+        badge,
         "inspector read-only",
         &state_panel(input),
     ));
@@ -370,6 +379,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 8. TUI output viewer.
     html.push_str(&section(
         "TUI output viewer",
+        badge,
         "frame text",
         &pre(input.tui_frame),
     ));
@@ -377,13 +387,15 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 9. SVG viewer (10E consumer contract).
     html.push_str(&section(
         "SVG viewer",
+        badge,
         "10E consumer contract",
-        &format!("<div>{}</div>\n<p class=\"dim\">Provenance comment and SIMULATED PREVIEW badge preserved; sanitizer drops script/handler/URL constructs.</p>\n", svg_inline(svg_doc)),
+        &format!("<div>{}</div>\n<p class=\"dim\">Provenance comment and mode badge preserved; sanitizer drops script/handler/URL constructs.</p>\n", svg_inline(svg_doc)),
     ));
 
     // 10. Recovery history — honest Phase 11 deferral, no fake content.
     html.push_str(&section(
         "Recovery history",
+        badge,
         "not available",
         "<p class=\"unavailable\">Not available — NACR / recovery engine is Phase 11. This panel renders no history and fabricates none.</p>\n",
     ));
@@ -391,6 +403,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 11. Editor / LSP — honest Phase 11 deferral.
     html.push_str(&section(
         "Editor (LSP)",
+        badge,
         "not available",
         "<p class=\"unavailable\">Not available — full LSP-backed editor integration is Phase 11. The code view above is a basic read-only projection only.</p>\n",
     ));
@@ -398,6 +411,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     // 12. Provenance summary + OPEN items.
     html.push_str(&section(
         "Provenance & open items",
+        badge,
         "provenance",
         &provenance_panel(input),
     ));
@@ -1145,9 +1159,150 @@ mod tests {
         assert_eq!(a.tui, b.tui);
         let hash = bundle_fingerprint(&a);
         assert_eq!(
-            hash, "d0a9df322545a73c9edcb3aba74c78921d6b2a0beec782a0b353009eda10648c",
+            hash, "4c4e3af533427275c959764635611fd6023f83622e01a2e353c00b2350ae99a6",
             "studio documents changed — review and update the golden hash deliberately"
         );
+    }
+
+    // ------------------- local server (S5.4 boundary) -------------------
+
+    use crate::web::{ServerDocs, ViewerServer};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn studio_server(bundle: StudioBundle) -> (std::sync::Arc<ViewerServer>, std::net::SocketAddr) {
+        let docs = ServerDocs {
+            root: "studio.html",
+            docs: bundle
+                .documents()
+                .into_iter()
+                .map(|(n, ct, body)| (n, ct, body.to_string()))
+                .collect(),
+        };
+        let server = std::sync::Arc::new(ViewerServer::bind_docs(docs, 0).unwrap());
+        let addr = server.addr();
+        let s = std::sync::Arc::clone(&server);
+        std::thread::spawn(move || {
+            let _ = s.serve_forever();
+        });
+        (server, addr)
+    }
+
+    fn http_get(addr: std::net::SocketAddr, target: &str, headers: &[String]) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let mut req = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        for h in headers {
+            req.push_str(h);
+            req.push_str("\r\n");
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let status: u16 = text.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        (status, text)
+    }
+
+    fn http_raw(addr: std::net::SocketAddr, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let status: u16 = text.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        (status, text)
+    }
+
+    #[test]
+    fn studio_server_serves_doc_set_with_token_and_security_headers() {
+        let (bundle, _, _, _) = sample_bundle(true);
+        let (html, json, svg, tui) = (
+            bundle.html.clone(),
+            bundle.json.clone(),
+            bundle.svg.clone(),
+            bundle.tui.clone(),
+        );
+        let (server, addr) = studio_server(bundle);
+        let token = server.token().to_string();
+        assert_eq!(
+            server.addr().ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            "studio binds 127.0.0.1 only"
+        );
+        // Missing token -> 401 on every path.
+        let (status, _) = http_get(addr, "/", &[]);
+        assert_eq!(status, 401);
+        // Root + every document byte-exact with the strict CSP.
+        for (path, expected) in [
+            ("/?token=__T__", html.as_str()),
+            ("/studio.html", html.as_str()),
+            ("/studio.json", json.as_str()),
+            ("/frame.svg", svg.as_str()),
+            ("/frame.txt", tui.as_str()),
+            ("/style.css", ""),
+        ] {
+            let path = path.replace("__T__", &token);
+            let (status, resp) =
+                http_get(addr, &path, &[format!("Cookie: nx_preview_token={token}")]);
+            assert_eq!(status, 200, "{path}");
+            assert!(
+                resp.contains("Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'"),
+                "{path} carries the strict CSP"
+            );
+            if !expected.is_empty() {
+                assert!(resp.ends_with(expected), "{path} body byte-exact");
+            }
+        }
+    }
+
+    #[test]
+    fn studio_server_rejects_traversal_methods_and_bodies() {
+        let (bundle, _, _, _) = sample_bundle(true);
+        let (server, addr) = studio_server(bundle);
+        let token = server.token().to_string();
+        let auth = || format!("Cookie: nx_preview_token={token}");
+        for path in [
+            "/etc/passwd",
+            "/../secret",
+            "/%2e%2e/x",
+            "/studio.html/../etc/passwd",
+            "/.git/config",
+            "/unknown",
+            "/frame.bin",
+        ] {
+            let (status, _) = http_get(addr, path, &[auth()]);
+            assert_eq!(status, 404, "{path} must be rejected");
+        }
+        let (status, resp) = http_raw(
+            addr,
+            &format!(
+                "POST / HTTP/1.1\r\nHost: x\r\nCookie: nx_preview_token={token}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 405);
+        assert!(resp.contains("Allow: GET"));
+        let (status, _) = http_raw(
+            addr,
+            &format!(
+                "GET /?token={token} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 400);
+        let (status, _) = http_raw(
+            addr,
+            &format!("GET /?token={token} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello"),
+        );
+        assert_eq!(status, 400);
+        // The session token never appears in served document bodies.
+        let (status, resp) = http_get(
+            addr,
+            "/studio.html",
+            &[format!("Authorization: Bearer {token}")],
+        );
+        assert_eq!(status, 200);
+        let body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(!body.contains(&token), "token leaked into studio.html");
     }
 
     #[test]
@@ -1181,7 +1336,8 @@ mod tests {
         assert!(
             bundle.json.contains("\"project\":null") || bundle.json.contains("\"project\": null")
         );
-        // Mode labels still present even for empty sessions.
-        assert!(bundle.html.contains("SIMULATED PREVIEW"));
+        // Mode labels still present even for empty sessions (the badge
+        // follows the session mode — STATIC ANALYSIS here).
+        assert!(bundle.html.contains("STATIC ANALYSIS"));
     }
 }
