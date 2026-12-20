@@ -42,3 +42,6 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0028](ADR-0028-vendored-rustybuzz-text-shaper.md) | Text Shaper Delivery: Vendored Pure-Rust `rustybuzz` (HarfBuzz Port) (resolves OQ-TXT-02) | **Proposed** (experiment complete; acceptance pending) | Phase 09 (9E) |
 | [ADR-0029](ADR-0029-navigation-stack-and-deterministic-animation-timing.md) | Value-Based Navigation Stack and Deterministic Fixed-Point Animation Timing | **Proposed** (design only; acceptance pending) | Phase 09 (9F) |
 | [ADR-0030](ADR-0030-narrow-freeze-exception-clippy-remediation.md) | Narrow Freeze Exception: Clippy `-D warnings` Remediation in Frozen Front-End Crates (7 lints only) | **Accepted** | Hygiene Fix 2 |
+| [ADR-0031](ADR-0031-preview-trust-model-and-mandatory-mode-labelling.md) | Preview Trust Model and Mandatory Mode Labelling (`nexa.preview.provenance/v1`) | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1) |
+| [ADR-0032](ADR-0032-shared-preview-contract.md) | Shared Preview Contract — One Pipeline, Declared Subset (`nexa.preview.subset/v1`), Deterministic Envelope | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1, W2–W7) |
+| [ADR-0033](ADR-0033-preview-sandbox-boundary-and-resource-limits.md) | Preview Sandbox Boundary and Deterministic Resource Limits | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1, W2/W4/W5/W7) |
