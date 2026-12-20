@@ -188,7 +188,13 @@ OQ-PRV-01/02 OPEN; static sessions never claim simulation).
 |---|---|
 | `68e77f6` | s1: Studio bundle generator (panels + sanitizer reuse) + 6 tests |
 | `3dffd28` | s2: server doc-table + `nexa studio` CLI + 6 tests |
-| (s3) | docs (`STUDIO.md`, KNOWN_LIMITATIONS) + this closeout |
+| `1bb8b2e` | s3: docs (`STUDIO.md`, KNOWN_LIMITATIONS) + this closeout |
+
+CI at the head `1bb8b2e` is observed green on all gates — MSRV floor
+(1.97.0: fmt scoped, clippy `-D warnings`, tests), the OQ-1 Rust
+Toolchain Provisioning Gate (1.100.1), Interop, Docs/Links, and the
+Android 9G integration workflow (push `50669920278`, pull_request
+`50669926086`, Android `50669926058`).
 
 ## Studio-vs-LSP/recovery deferred items
 
