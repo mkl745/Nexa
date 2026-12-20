@@ -316,3 +316,54 @@ green run.
 
 — End of audit. No source, spec, ADR, or runtime code was modified; this file
 and `reports/PHASE_09_CONSOLIDATED.md` are the only artifacts of this session.
+
+---
+
+## Addendum (2026-12-19/20) — finding statuses after Hygiene Fixes 1–2, 9G-verify, and the Closure Update
+
+Dated addendum per the Phase 09 Closure Update task; where it differs from the
+snapshot tables/paragraphs above, **this addendum supersedes them** (the
+snapshot is preserved as the 2026-12-19 audit record). Evidence of record:
+`reports/HYGIENE_FIX_REPORT.md`, `reports/HYGIENE_FIX_2_REPORT.md`,
+`reports/PHASE_09_9G_VERIFY_REPORT.md`, `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md`.
+
+| ID | Status now | Evidence (commits / runs) |
+|---|---|---|
+| **F-01** (invalid job id `msrv-floor-1.97`) | **RESOLVED** | `bb1d920` (job id → `msrv-floor-1-97`) + `a2655f1` (MSRV channel forced past the toolchain-file override); all jobs schedule and execute in every observed run since (first: 50543242553 / 50543247246) |
+| **F-02** (android-9g.yml observed failing, 4/4 at the cross-check step) | **RESOLVED** | `0a3d1a3` (cross-check targets the active toolchain) → `b6d0ef8` (APK build path) → `d448ed5` (emulator run path): runs **50591046306 / 50591050127 / 50591996320** green including the emulator-verify jobs (156105477714 / 156105518376). See §4.1 OQ-3 |
+| **F-03** (fmt gate red on vendor/frozen code; 91 stale diffs) | **RESOLVED (policy applied)** | `bb51eea` (prune vendored `libm` workspace members) + `85849c4` (rustfmt first-party non-frozen crates) + `b80118c` (scoped fmt gate: first-party non-frozen crates only; `vendor/**` + frozen crates excluded and record-only — policy in `docs/release/KNOWN_LIMITATIONS.md` "CI fmt gate scope") |
+| **F-04** (`clippy::large_enum_variant` ×5 in nexa-ast + downstream lints) | **RESOLVED (documented exception)** | `5243fd3` (5 documented `allow`s with F-04b carry-over comments — boxing is impossible while the payloads cross frozen stages) + `135bb7e` (all remaining non-frozen lints cleared, `-D warnings` clean there); the audit's frozen remainder (7 lints) was closed by the narrow, documented freeze exception `4540534` (ADR-0030) |
+| **F-05** (docs link check fails on `vendor/**`) | **RESOLVED** | `52f8f0b` (link check skips `vendor/` and `target/`, written reason in the workflow); Docs job observed green from runs 50545530282 / 50545534178 (`60dcceb`) onward |
+| **F-08** (missing root docs; license undecided) | **RESOLVED** | `60dcceb` — root `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE`/`LICENSE-MIT`/`LICENSE-APACHE` + `docs/testing/` + `docs/guides/` added. **License decision: dual `MIT OR Apache-2.0`, recorded in `CHANGELOG.md`** (preserved per the Closure Update constraint) |
+| **OQ-3** (Android SDK/NDK/emulator unavailable; CI run unverified) | **RESOLVED 2026-12-19** | §4.1 row (updated by the Closure Update): runs 50591046306 / 50591050127 / 50591996320 (debug APK artifact 5,585,338 B; API 35 x86_64 emulator; `NEXA_UI_OK` on-device marker; evidence artifact 719,406 B) + **owner-reported manual physical-device install** (human verification, **not** automated CI). Exp 9A *measurements* remain unexecuted — an explicit follow-up, not a Phase 9 gate |
+
+**Remaining known items (honest, post-closure):**
+
+1. **Frozen-clippy policy — standing policy, not an open defect.** ADR-0030
+   records the narrow freeze exception behind `4540534` (the 7 lint sites are
+   closed). The policy stands: any **new** clippy warning in a frozen crate is
+   a STOP/BLOCKED condition, and `cargo fmt --all -- --check` remains
+   record-only (256 diffs: 223 vendor + 33 frozen) while the scoped gate is
+   the enforced one. When the freeze lifts: format the 3 frozen crates,
+   re-include them in the gate, and apply the F-04b boxing carry-overs.
+2. **Pre-existing `nexa-http` flake — FIXED 2026-12-20** (Closure Update
+   step 4): `the_per_connection_request_cap_is_enforced`
+   (`runtime/nexa-http/tests/reliability.rs:260`; 3 CI flakes `left: 2,
+   right: 3` at runs 50587197567 / 50588323441 / 50591992939; never locally
+   reproducible 0/60 pre-fix). Root cause: one `read(512)` per request vs
+   the server's two-write responses (boundary straddling orphans bytes and
+   desynchronises the served count). Fixed test-side (`read_one_response`
+   helper; both assertions unchanged); 40/40 stress (20 sequential + 20
+   under 8-way CPU load) + full suite 913/0/0. Not hidden — history retained
+   in `docs/testing/TESTING.md` and closure report §6.
+3. **Phase 9 status:** the closing paragraph above ("Phase 9 must remain
+   `INCOMPLETE` until the Android criterion is met on a real, green run") is
+   now satisfied and superseded: the Android criterion IS met on real, green
+   runs (rows above). Phase 9 is closed **`PASSED_WITH_DOCUMENTED_LIMITATIONS`**
+   — the documented limitations (§11 of `reports/PHASE_09_REPORT.md`: no
+   on-screen pixel host renderer until Phase 10; emulator-only automated CI;
+   no CI-observed arm64 execution evidence; no TalkBack; no release signing;
+   Exp 9A measurements) are exactly what withholds plain `PASSED`.
+4. **F-06 / F-07 / F-09** were not re-assessed in this task; the snapshot
+   rows above remain their record (repo-level/CI-content findings, none a
+   Phase 9 gate).

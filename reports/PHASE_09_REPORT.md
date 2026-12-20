@@ -276,13 +276,14 @@ cargo test -p nexa-ui --test mobile_perf_9j --release --offline -- --nocapture
 - `bd20b64` — `test(nexa-ui): add Phase 09 9J headless mobile perf measurements and report`
 
 Android verification follow-up on `arena/54a23819-nexa` (Hygiene Fixes 1–2 +
-9G-verify, 2026-12-19/20): `2735eb9` (F-01), `0a3d1a3` (F-02), `bb51eea`+
-`85849c4` (F-03), `5243fd3`+`135bb7e` (F-04), `52f8f0b` (F-05), `60dcceb`
-(F-08 license decision), `a2655f1` (MSRV), `efebe40` (audit), `2f16219`
-(flaky test fix), `6a6ebca` (report correction), `b6d0ef8` (9G-verify step 1:
-APK build path), `db65188` (MSRV observability), `bb91de2`+`c8dcb88`+
-`d448ed5` (emulator run path iterations → verified green), `f65ee4a`
-(9G-verify report). Closure Update commits follow in
+9G-verify, 2026-12-19/20): `efebe40` (audit), `bb1d920`+`a2655f1` (F-01),
+`0a3d1a3` (F-02), `bb51eea`+`85849c4` (F-03), `5243fd3`+`135bb7e` (F-04),
+`52f8f0b` (F-05), `60dcceb` (F-08 root docs + license decision),
+`2735eb9`/`7c66134`/`6a6ebca` (hygiene reports), `4540534`+`b80118c` (frozen
+lint exception + fmt policy), `2f16219` (graceful_shutdown flake fix),
+`b6d0ef8` (9G-verify step 1: APK build path), `db65188` (MSRV observability),
+`bb91de2`+`c8dcb88`+`d448ed5` (emulator run path iterations → verified green),
+`f65ee4a` (9G-verify report). Closure Update commits follow in
 `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §9.
 
 ## 19. Artifacts & Logs

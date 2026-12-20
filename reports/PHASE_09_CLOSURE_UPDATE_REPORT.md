@@ -124,6 +124,34 @@ the "28 rustdoc-limited unchanged" claim is corrected to **29** with the
 mechanism (one Doc-test target per documented crate; `nexa-ui-android` adds
 one) — discovered by the pre-check in §2 of this report.
 
+## 5. Step 3 — `reports/PROJECT_AUDIT.md` dated addendum
+
+A dated **Addendum (2026-12-19/20)** is appended after the preserved 2026-12-19
+audit snapshot (the snapshot text is untouched; the addendum supersedes it
+where they differ). Contents:
+
+- **Finding-status table** with evidence per row: F-01 RESOLVED (`bb1d920` +
+  `a2655f1`); F-02 RESOLVED (`0a3d1a3` → `b6d0ef8` → `d448ed5`, runs
+  50591046306/50591050127/50591996320 incl. emulator jobs 156105477714/
+  156105518376); F-03 RESOLVED as policy (`bb51eea`+`85849c4`+`b80118c`);
+  F-04 RESOLVED via documented exception (`5243fd3`+`135bb7e`; frozen
+  remainder closed by `4540534`/ADR-0030); F-05 RESOLVED (`52f8f0b`, Docs
+  green from 50545530282/50545534178); F-08 RESOLVED (`60dcceb` — root docs +
+  `docs/testing` + `docs/guides`; **dual MIT OR Apache-2.0 license decision in
+  `CHANGELOG.md`, preserved**); OQ-3 RESOLVED 2026-12-19 (both evidence
+  classes; Exp 9A measurements an explicit non-claim).
+- **Remaining known items:** (1) frozen-clippy policy = standing ADR-0030
+  policy (new frozen-crate warnings remain STOP/BLOCKED; `cargo fmt --all`
+  record-only with 256 diffs; F-04b boxing carry-overs at unfreeze);
+  (2) the nexa-http flake — **FIXED 2026-12-20** with root cause and stress
+  evidence (§6); (3) Phase 9 closure statement (the snapshot's "must remain
+  INCOMPLETE" paragraph is superseded with the reason); (4) F-06/F-07/F-09 not
+  re-assessed here (snapshot stands).
+
+Commit-order note: this step landed as the update's 4th commit (after §6's
+step-4 fix — see the note there) so the flake row could state its final,
+verified disposition instead of a forward reference.
+
 ## 6. Step 4 — pre-existing `nexa-http` flake (recorded & fixed)
 
 > Commit-order note: step 4 landed **before** step 3 (this update's 3rd/4th
