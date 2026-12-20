@@ -30,6 +30,7 @@ members = [
     "runtime/nexa-ui-android",
     "backend/nexa-server",
     "tools/nexa-bench",
+    "tools/nexa-preview",
 ]
 # Not members: the OQ-TXT-02 measurement harness and the vendored text-shaper closure it
 # links. The shaper joins [workspace.dependencies] in 9E-impl; see vendor/text-shaper/README.md.

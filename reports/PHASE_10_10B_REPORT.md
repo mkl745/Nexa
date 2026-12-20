@@ -1,0 +1,86 @@
+# PHASE 10 — WORKSTREAM 2 (10B): TUI Preview Implementation
+
+**Status:** IN PROGRESS (growing per step; finalized in step 6)
+**Date:** 2026-12-19
+**Branch:** `arena/54a23819-nexa`
+
+## 1. Baseline & pre-conditions
+
+- Rust 1.97.0 provisioned via the sanctioned PyPI-wheel script
+  (`arena-rust-toolchain==1.97.0`, `2d8144b78 2026-04-08`); `cargo 1.97.0
+  (c980f4866 2026-04-02)`; `rustdoc` absent locally (toolchain is
+  rustc+cargo only; doctests run in CI).
+- Pre-check at task start (2026-12-20, tip `6207d1f`, command
+  `cargo test --workspace --offline --no-fail-fast`): **913 passed / 0 failed /
+  0 ignored across 76 `test result` lines + 29 `Doc-tests` targets** — the
+  913/0/0 aggregate matches the stored baseline exactly → GO. (Line-count
+  note: historical claims said "78 `test result` lines"; the empirical count
+  with the command above is 76 at this head — documented harness-count drift,
+  aggregate is the invariant. Evidence log: `/tmp/10b_precheck.txt`
+  (session-temporary; the counts above are the preserved claim).
+- Environment recovery note: the session environment was reset before this
+  task (toolchain wiped, git rewound to base `7b9faed`). Work was recovered
+  from `origin/arena/54a23819-nexa` (`git fetch` + `reset --hard` to `6207d1f`)
+  before provisioning; the pre-check above was run at that head.
+
+## 2. Implementation steps
+
+### Recovery note (sandbox reset mid-10B)
+
+The sandbox environment reset between task turns wiped `/tmp` (toolchain,
+`CARGO_HOME`, build cache) **and replaced `.git` with a fresh clone** at the
+branch base `7b9faed` — the four local 10B step commits (`8df226a`, `e2a4100`,
+`b7171d7`, `2396ac9`) were never pushed and their objects were lost. The
+worktree itself persists independently, so all work survived as files. The
+recovery followed `docs/tooling/SANDBOX_RUST_SETUP.md` (toolchain from the
+`arena-rust-toolchain[all]==1.97.0` PyPI wheels) and rebuilt git state on top
+of `origin/arena/54a23819-nexa` (= `6207d1f`, the 10A final): each 10B step
+was re-committed with its code + tests + report section (per-step commit
+messages cite the lost original hash). The final tree is byte-identical to the
+pre-reset state; only the intermediate commit diffs are reconstructions rather
+than the lost originals.
+## Step 1 — shared preview crate: contracts core (subset, provenance, limits, errors)
+
+**Commit:** (this commit) `tools/nexa-preview` scaffold + contracts core.
+
+New shared crate `tools/nexa-preview` (lib `nexa_preview`) per the 10A
+design (D-3 crate split: shared preview crate, not nexa-tui) and
+ADR-0032. Workspace member; `unsafe_code = "forbid"` inherited; dependencies
+are the shared front end (nexa-source/diag/parser/sema/hir/mir), `nexa-codegen`
+(its existing `sha256` — no parallel crypto), `nexa-ui`, `nexa-http`
+(canonical `Value` JSON writer/parser).
+
+Modules delivered in this step:
+
+| Module | Contract | Key contents |
+|---|---|---|
+| `subset` | `nexa.preview.subset/v1` | `SubsetManifest::TUI_V1` with the full W2 support list (expressions/functions/types/components/state/events/hooks/elements/external-io) and `async`/`nav`/`animation` **declared empty** (narrower-than-engine subset is explicitly permitted; those constructs produce `UnsupportedInPreview`); canonical JSON serialization |
+| `provenance` | `nexa.preview.provenance/v1` | closed `Mode` taxonomy (5 modes), badges incl. `SIMULATED PREVIEW`, `simulated_aspects` (`input, scheduling, platform-io, error-boundaries`), `execution_divergences`, `fixture_inputs`/`mock_inputs` (label + `sha256:` digest), `limits_profile`, `engine_versions`, `viewport`, `determinism_key`, `incomplete` + `limit` detail |
+| `limits` | PREVIEW_ARCHITECTURE §5.2 | `Budgets` (defaults 10M steps / 64 MiB heap / 1k frames / 10k events / 10k mock-calls / depth 64 / value-size 1M / output 64 MiB), `LimitCounters` with 8 logical budget kinds, `LimitExceeded { category, budget, consumed }` — deterministic, never wall-clock |
+| `errors` | PREVIEW_ARCHITECTURE §4.4 | `PREVIEW01..07` codes ↔ `PreviewLimitExceeded`, `UnsupportedInPreview`, `MockNotConfigured`, `NotFixtureable`, `FixtureInvalid`, `PreviewRuntimeError`, `CompileError`; `nexa.diag/v1` JSON projection; labelled `Placeholder` records |
+| `digest` | §6.3 | `digest_hex` via `nexa_codegen::sha256` (reused, not reimplemented) |
+
+Tests (14 unit tests, all passing locally; `cargo test -p nexa-preview`):
+subset W2 support list declared / async-nav-animation empty-by-decision /
+manifest canonical + byte-stable JSON; provenance badge+label for all 5 modes /
+simulated-aspects only on simulated modes / envelope byte-identical across
+calls / incomplete+limit detail; all 8 budgets trip with explicit
+category-budget-consumed / repeated runs trip at the same point / fixed-order
+profile; error-code mapping / nexa.diag projection / placeholder labels;
+SHA-256 test vector ("abc").
+
+Notes:
+- Element-prop schema reuses the frozen crates' public definitions
+  (`nexa_sema::builtins::Builtins.components[].props` declaration order —
+  cross-checked in step 4), not a copied table.
+- Doctests cannot run locally (no `rustdoc` in the provisioned toolchain);
+  CI executes them per the established baseline (29 doctest targets).
+
+**Tests before → after step 1:** baseline 913/0/0 (76 lines, 29 doctest
+targets) → **927/0/0 (77 `test result` lines, 30 `Doc-tests` targets)**
+(913 + 14 new unit tests; verified empirically with
+`cargo test --workspace --offline --no-fail-fast`, log `/tmp/10b_step1.txt`).
+nexa-preview contributes one lib target (14 tests) and one doctest target
+(0 doctests; local rustdoc absence does not change CI behavior).
+
+#

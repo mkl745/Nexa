@@ -1,0 +1,21 @@
+[package]
+name = "nexa-preview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Nexa preview engine: bounded MIR interpreter, preview contracts (subset/provenance/limits), fixtures, mocks, and the TUI adapter (Phase 10 W2)"
+
+[dependencies]
+nexa-source = { path = "../../compiler/nexa-source" }
+nexa-diag = { path = "../../compiler/nexa-diag" }
+nexa-ast = { path = "../../compiler/nexa-ast" }
+nexa-parser = { path = "../../compiler/nexa-parser" }
+nexa-sema = { path = "../../compiler/nexa-sema" }
+nexa-hir = { path = "../../compiler/nexa-hir" }
+nexa-mir = { path = "../../compiler/nexa-mir" }
+nexa-codegen = { path = "../../compiler/nexa-codegen" }
+nexa-ui = { path = "../../runtime/nexa-ui" }
+nexa-http = { path = "../../runtime/nexa-http" }
+
+[lints]
+workspace = true
