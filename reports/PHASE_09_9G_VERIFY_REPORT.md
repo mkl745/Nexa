@@ -126,10 +126,42 @@ without run ids).
 
 ## 4. Emulator run path (step 2 — hard gate)
 
-_(Filled in the next hard-gate commit: emulator-verify job — API 35 x86_64
-google_apis image, reactivecircus/android-emulator-runner, install → launch
-`am start -W` → process-alive `pidof` → `NEXA_UI_OK` logcat marker → screencap
-evidence artifacts.)_
+**Design:** a separate `emulator-verify` job (`needs: apk-build`) consumes the
+`nexa-verify-apk` artifact and runs it on a real Android environment:
+
+| Deliverable | Contents |
+|---|---|
+| `.github/workflows/android-9g.yml` → `emulator-verify` job | `actions/download-artifact` (APK) → KVM udev enable (GitHub-hosted `ubuntu-latest` exposes `/dev/kvm`) → `reactivecircus/android-emulator-runner@v2` with **API 35, `google_apis`, x86_64** (the task's preferred arch; arm64 fallback not needed — the x86_64 image is available), 2 cores / 2048 M RAM, animations disabled → verification script → evidence artifact `nexa-verify-evidence` (`if: always()`). |
+
+**Verification script (the definition of "the app actually runs"):**
+
+1. `adb install -r app-debug.apk` (debug-signed; from the artifact — no rebuild).
+2. `adb shell am start -W -n dev.nexa.app/.NexaActivity` — launches the
+   generated activity that loads `libnexa_ui_android.so` and runs the real
+   nexa-ui pipeline.
+3. **Process alive:** `adb shell pidof dev.nexa.app` non-empty after 8 s
+   (startup crash → empty → job fails with the logcat tail as annotation).
+4. **Expected logcat marker:** `adb logcat -d` must contain `NEXA_UI_OK` —
+   emitted by `Log.i("NexaVerify", verifyNative())` where the string is
+   produced by `nexa_ui::android`-level engine execution **on the emulator**
+   (composition → 9E shaping → 9C layout → 9D scene/display list → semantics →
+   9F nav). Marker presence = the pipeline completed on-device.
+5. **Evidence artifacts:** full `logcat.txt`, `pid.txt`, `verify-screenshot.png`
+   uploaded as `nexa-verify-evidence` even when the job fails.
+
+Failure modes are self-identifying (install/launch failure, process dead,
+marker missing) via `::error` annotations with logcat tails — the same
+checks-API observability convention as the MSRV/OQ-1 gates. The script avoids
+pipeline subshell state (explicit per-command failure flags) so the verdict
+cannot be masked by a stray exit code.
+
+**NOT verifiable locally:** emulator boot, install, and launch — no SDK/adb/KVM
+in the sandbox (§2). Committed here for CI observation (§5).
+
+**Note on run observation:** `android-9g.yml` triggers only when
+`runtime/nexa-ui/**`, `runtime/nexa-ui-android/**`, or the workflow file
+itself changes; commits touching only `ci.yml`/reports do not start it (this
+was observed at `db65188`: the Android workflow did not trigger on push).
 
 ## 5. Observed CI runs (ids, URLs, log excerpts)
 

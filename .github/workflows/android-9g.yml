@@ -168,3 +168,95 @@ jobs:
           name: nexa-verify-apk
           path: ${{ runner.temp }}/nexa-app/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # 9G-verify step 2: emulator run path. Boots an API 35 x86_64 emulator
+  # (KVM on GitHub-hosted runners), installs the debug APK from apk-build,
+  # launches dev.nexa.app/.NexaActivity, and verifies the app actually runs:
+  #   (1) process alive after launch (pidof),
+  #   (2) NEXA_UI_OK logcat marker emitted by the on-device nexa-ui pipeline,
+  #   (3) screencap + full logcat uploaded as evidence artifacts.
+  # If the app crashes or the marker is missing, this job fails with a
+  # failure-tail annotation — never claimed green without evidence.
+  # ------------------------------------------------------------------
+  emulator-verify:
+    name: Boot API 35 emulator + run verify app (x86_64)
+    needs: apk-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/apk
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator, install APK, launch and verify
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          script: |
+            set -uo pipefail
+            EVID="$GITHUB_WORKSPACE/verify-evidence"
+            mkdir -p "$EVID"
+            fail=0
+            echo "== emulator =="
+            adb shell getprop ro.build.version.sdk || fail=1
+            adb shell getprop ro.product.cpu.abi || fail=1
+            echo "== install =="
+            if ! adb install -r "$RUNNER_TEMP/apk/app-debug.apk"; then
+              echo "INSTALL FAILED"
+              fail=1
+            fi
+            echo "== launch =="
+            if ! adb shell am start -W -n dev.nexa.app/.NexaActivity; then
+              echo "LAUNCH FAILED"
+              fail=1
+            fi
+            sleep 8
+            adb shell pidof dev.nexa.app | tr -d '\r' | head -1 > "$EVID/pid.txt" || true
+            echo "app pid: '$(cat "$EVID/pid.txt" 2>/dev/null || true)'"
+            adb logcat -d > "$EVID/logcat.txt" || fail=1
+            grep -F "NexaVerify" "$EVID/logcat.txt" | tail -n 5 || echo "(no NexaVerify log lines)"
+            adb exec-out screencap -p > "$EVID/verify-screenshot.png" || true
+            echo "== verification =="
+            pid=$(cat "$EVID/pid.txt" 2>/dev/null || true)
+            if [ "$fail" -ne 0 ]; then
+              msg=$(tail -n 40 "$EVID/logcat.txt" 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=emulator verify: install/launch failed::$msg"
+              exit 1
+            fi
+            if [ -z "$pid" ]; then
+              msg=$(tail -n 40 "$EVID/logcat.txt" 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=emulator verify::app process dev.nexa.app is not alive after launch (crash on startup?). logcat tail: $msg"
+              exit 1
+            fi
+            if ! grep -qF "NEXA_UI_OK" "$EVID/logcat.txt"; then
+              msg=$(grep -F "NexaVerify" "$EVID/logcat.txt" | tail -n 5 | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=emulator verify::NEXA_UI_OK marker missing from logcat; app log lines: $msg"
+              exit 1
+            fi
+            echo "== RESULT =="
+            grep -F "NEXA_UI_OK" "$EVID/logcat.txt" | tail -n 1
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-verify-evidence
+          path: verify-evidence/
+          if-no-files-found: warn
