@@ -21,7 +21,9 @@
 
 pub mod digest;
 pub mod errors;
+pub mod fixtures;
 pub mod limits;
+pub mod mocks;
 pub mod provenance;
 pub mod subset;
 

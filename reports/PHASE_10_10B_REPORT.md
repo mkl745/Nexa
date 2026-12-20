@@ -83,4 +83,39 @@ targets) → **927/0/0 (77 `test result` lines, 30 `Doc-tests` targets)**
 nexa-preview contributes one lib target (14 tests) and one doctest target
 (0 doctests; local rustdoc absence does not change CI behavior).
 
+### Step 2 — fixtures (`nexa.ui.state-fixture/v1`) + deny-by-default mocks
+
+**Commit:** (this commit) `fixtures` + `mocks` modules + tests.
+
+- `fixtures.rs`: STATE_MODEL §16 fixture loader — validates the declared
+  `nexa.ui.state-fixture/v1` JSON shape (schema/component/states), keeps the
+  raw JSON literal per state member (the `f: member_name → JSON literal`
+  model), and emits provenance `fixture_inputs` (label + `sha256:` digest).
+  OQ-UI-23 (arbitrary-type encoding + per-instance selectors) stays **OPEN**:
+  typed application reports `NotFixtureable` for values the v1 codec cannot
+  express (engine step). Invalid documents report `FixtureInvalid` (PREVIEW05).
+- `mocks.rs`: the closed provider set `clock`/`random`/`http`/`fs`/`env`
+  (PREVIEW_ARCHITECTURE §4.3 — nothing else exists; no console provider is
+  invented). Manifest schema `nexa.preview.mocks/v1`: declarative tables in
+  the Phase 01 baseline §6 shape (`{"GET /v1/tasks": {...}}`, env `{"APP_MODE"
+  : "test"}`). Calls are identified by extern symbol + table key; **deny-by-
+  default**: unmatched symbol or unmatched row → `MockNotConfigured`
+  (PREVIEW03), never real I/O. `clock` = logical counter (never timestamps);
+  `random` = seeded LCG (deterministic across runs); `env` rejects non-mocked
+  variables (SECURITY_MODEL T6). Every call charges the `mock-calls` budget.
+  Manifest schema errors report `InvalidStateOrInput` (PREVIEW08, added to the
+  error taxonomy this step — the architecture's named error from §3.2).
+
+Tests (24 unit tests total after step 2): 14 from step 1 + fixture loads
+component/states + 5 invalid-fixture cases report `FixtureInvalid` + fixture
+digest input-ref; unmocked call → `MockNotConfigured`; http/fs tables answer
+declaratively and reject unknown rows; clock is a 1,2,3… logical counter;
+random is seeded (two registries produce identical sequences); env rejects
+non-mocked vars (T6); every mock call charges the budget; invalid mock
+manifests report `InvalidStateOrInput`.
+
+**Tests before → after step 2:** 927/0/0 → **937/0/0 (77 `test result` lines,
+30 `Doc-tests` targets)** (24 nexa-preview unit tests; empirical command as
+above).
+
 #
