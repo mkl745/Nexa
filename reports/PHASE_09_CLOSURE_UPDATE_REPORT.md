@@ -159,7 +159,7 @@ verified disposition instead of a forward reference.
 > addendum (§5) could record the flake's final, verified disposition.
 
 **Which flake:** `the_per_connection_request_cap_is_enforced`
-(`runtime/nexa-http/tests/reliability.rs`, asserted at line 260) — 3 observed
+(`runtime/nexa-http/tests/reliability.rs`, asserted at line 260) — 4 observed
 CI flakes, always under load, never locally reproducible (0/60 pre-fix):
 
 | Run | SHA | Failure |
@@ -167,6 +167,7 @@ CI flakes, always under load, never locally reproducible (0/60 pre-fix):
 | 50587197567 (Android PR, MSRV job) | `b6d0ef8` | `left: 2, right: 3` |
 | 50588323441 (Nexa CI push) | `db65188` | `left: 2, right: 3` |
 | 50591992939 (Nexa CI push) | `f65ee4a` | `left: 2, right: 3` |
+| 50595413133 (Nexa CI PR, OQ-1 gate) | `53eddb8` | same test (1 of 7 failed; assertion text not captured in the extracted tail — the last pre-fix occurrence, one commit before the fix) |
 
 **Root cause (confirmed from code, not conjecture):** the test performed one
 `read(512)` per request and counted any chunk containing `200 OK` as a served
@@ -204,6 +205,43 @@ break are byte-identical to before.
 (Environment-dependent limitations) alongside the earlier
 `graceful_shutdown` record. The history is not erased: the three flaked run
 ids remain cited here and in TESTING.md.
+
+### 6.1 Newly surfaced during closure — `concurrent_clients_are_all_served` (also root-caused & fixed)
+
+Observing CI at the closure heads (the standing "verify at LATEST head" rule)
+surfaced a second reliability site — **not hidden, resolved in the same
+spirit**:
+
+| Run | SHA | Failure |
+|---|---|---|
+| 50595413133 (Nexa CI PR) | `53eddb8` | `--test reliability` 6/1 — the **pre-fix** occurrence of the §6 flake (4th and final pre-fix flake; fix landed the next commit) |
+| 50596095833 (Nexa CI push) | `454a7d8` | `--test server` 15/1 — `concurrent_clients_are_all_served`, `left: 78/79, right: 80` at `server.rs:372` |
+
+**Root cause (confirmed by local reproduction + code):** all 80 requests were
+served and counted (`ok == 80`, `stats.requests == 80`); only
+`stats.completed` lagged (78/79). `completed` is bumped in `worker_loop`
+**after** `handle_connection` returns, i.e. after the worker observes the
+client's EOF — which happens *after* the client thread has already read its
+response and returned. Asserting the teardown counter immediately after the
+client threads join races worker teardown. Reproduced locally
+**3/60** under 4-way parallel-suite stress (the CI-pressure configuration);
+0/30 single-instance under load — exactly the "needs contention to show"
+profile.
+
+**Fix (test-side; assertion unchanged in substance):** a bounded settle-wait
+(up to 5 s, 2 ms steps) for the teardown accounting to reach 80 before the
+unchanged exact `assert_eq!(stats.completed, 80, "every connection must be
+accounted for")`. A genuinely lost connection still fails after the bound.
+No production code touched.
+
+**Verification:** 60/60 in the exact reproducing configuration + 30/30 under
+8-way CPU load + full workspace suite **913 passed / 0 failed / 0 ignored
+across 78 `test result` targets**; `rustfmt --check` clean;
+`cargo clippy -p nexa-http --all-targets -- -D warnings` clean. Recorded in
+`docs/testing/TESTING.md` (with both sites' histories), `KNOWN_LIMITATIONS.md`
+(resolved-history note), `PROJECT_AUDIT.md` addendum item 2, and
+`PHASE_09_REPORT.md` §11 (any future reappearance = real failure, not a known
+flake).
 
 ## 7. Step 5 — `docs/release/KNOWN_LIMITATIONS.md`
 

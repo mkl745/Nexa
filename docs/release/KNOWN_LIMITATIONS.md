@@ -510,10 +510,12 @@ that any consumer of the Android deliverable must know:
   protocol in ADR-0014). The APK build used NDK r28. These are recorded as
   unmeasured, not claimed; they are a follow-up, not a Phase 9 gate.
 
-**Resolved during closure (recorded for history, not a current limitation):**
-the intermittent `nexa-http` flake
-(`the_per_connection_request_cap_is_enforced`) was root-caused (one `read(512)`
-per request vs the server's two-write responses) and fixed test-side
-2026-12-20 (assertions unchanged; 40/40 stress + 913/0/0 full suite). The
-three flaked CI run ids and the full analysis stay in `docs/testing/TESTING.md`
-and `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6.
+**Resolved during closure (recorded for history, not current limitations):**
+the two intermittent `nexa-http` flakes were each root-caused and fixed
+test-side 2026-12-20 (assertions unchanged): `the_per_connection_request_cap_is_enforced`
+(one `read(512)` per request vs the server's two-write responses) and
+`concurrent_clients_are_all_served` (the test asserted the server-side
+teardown counter before workers observed client EOFs). Verified 40/40 and
+60/60 + 30/30 under the reproducing stresses plus 913/0/0 full suite. The
+flaked CI run ids and full analyses stay in `docs/testing/TESTING.md` and
+`reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6.

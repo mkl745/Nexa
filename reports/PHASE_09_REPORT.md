@@ -188,10 +188,13 @@ All prior documented limitations remain preserved and unresolved:
   owned-event leak, format diffs.
 - **Doctest/rustdoc gap:** rustdoc-limited doctest targets (28 at 9J; 29 since
   `nexa-ui-android` was added).
-- **Flaky `nexa-http` test** (pre-existing): `the_per_connection_request_cap_is_enforced`
-  (`runtime/nexa-http/tests/reliability.rs`) — flaked intermittently on CI at
-  `b6d0ef8`/`db65188`/`f65ee4a`; root cause and disposition in
-  `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6 and `docs/testing/TESTING.md`.
+- **Flaky `nexa-http` tests** (pre-existing): `the_per_connection_request_cap_is_enforced`
+  (`tests/reliability.rs`) and `concurrent_clients_are_all_served`
+  (`tests/server.rs`) — both flaked on CI and are both **root-caused and
+  fixed test-side 2026-12-20** (assertions unchanged; full analysis in
+  `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6 and `docs/testing/TESTING.md`).
+  The flaked run ids are retained there; any future reappearance is a real
+  failure, not a known flake.
 - **Android limitations (updated 2026-12-19)** — the basis of
   `PASSED_WITH_DOCUMENTED_LIMITATIONS`:
   - **No on-screen pixel host renderer until Phase 10** — the verify app runs the

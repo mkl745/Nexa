@@ -367,7 +367,21 @@ fn concurrent_clients_are_all_served() {
         handle.join().expect("client thread");
     }
     assert_eq!(ok.load(Ordering::SeqCst), 80);
-    let stats = fixture.server.stats();
+    // `completed` is a server-side teardown counter: a worker bumps it when
+    // `handle_connection` returns, i.e. after the client's EOF is observed,
+    // which happens after the client thread already saw its response. Wait,
+    // bounded, for that accounting to settle before asserting it — the
+    // assertion itself stays exact (reproduced race under parallel-suite
+    // stress: left 78/79 right 80 at CI run 50596095833 and 3/60 local;
+    // see reports/PHASE_09_CLOSURE_UPDATE_REPORT.md §6).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stats = loop {
+        let stats = fixture.server.stats();
+        if stats.completed >= 80 || Instant::now() >= deadline {
+            break stats;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
     assert_eq!(stats.requests, 80);
     assert_eq!(
         stats.completed, 80,

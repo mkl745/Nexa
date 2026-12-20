@@ -41,10 +41,19 @@ Android work, `b6d0ef8`.) The authoritative per-phase numbers are in
   30 ms before `shutdown()` and raced the client connect; hit in CI run
   50580378743). Fixed 2026-12-20 with an in-flight handshake from the
   handler itself (0/24 under the same stress; no assertion weakened).
-  `concurrent_clients_are_all_served` carries one historical stress
-  observation (`left: 79 / right: 80`, audit session) but was stable in the
-  same 24-run stress; treat any lone failure here as a re-run candidate and
-  report repeats as real failures.
+  `concurrent_clients_are_all_served` carried one historical stress
+  observation (`left: 79 / right: 80`, audit session) and flaked again in CI
+  at run 50596095833 (`left: 78/79, right: 80`, `server.rs:372`).
+  **Root-caused 2026-12-20 and fixed:** `stats.completed` is a server-side
+  teardown counter (bumped when a worker's `handle_connection` returns after
+  the client's EOF), so asserting it right after the client threads join
+  races the workers — all 80 requests were served and counted
+  (`ok == 80`, `stats.requests == 80`); only the teardown counter lagged.
+  Reproduced 3/60 under parallel-suite stress. Fixed test-side with a bounded
+  settle-wait (5 s) before the exact `completed == 80` assertion (assertions
+  unchanged: a genuinely lost connection still fails after the bound);
+  60/60 in the reproducing configuration + 30/30 under 8-way CPU load + full
+  workspace suite 913/0/0.
 - **Timing-sensitive test in `runtime/nexa-http/tests/reliability.rs`:**
   `the_per_connection_request_cap_is_enforced` flaked intermittently on CI
   (3 observed flakes, always under load: runs 50587197567, 50588323441,

@@ -346,16 +346,25 @@ snapshot is preserved as the 2026-12-19 audit record). Evidence of record:
    record-only (256 diffs: 223 vendor + 33 frozen) while the scoped gate is
    the enforced one. When the freeze lifts: format the 3 frozen crates,
    re-include them in the gate, and apply the F-04b boxing carry-overs.
-2. **Pre-existing `nexa-http` flake — FIXED 2026-12-20** (Closure Update
-   step 4): `the_per_connection_request_cap_is_enforced`
-   (`runtime/nexa-http/tests/reliability.rs:260`; 3 CI flakes `left: 2,
-   right: 3` at runs 50587197567 / 50588323441 / 50591992939; never locally
-   reproducible 0/60 pre-fix). Root cause: one `read(512)` per request vs
-   the server's two-write responses (boundary straddling orphans bytes and
-   desynchronises the served count). Fixed test-side (`read_one_response`
-   helper; both assertions unchanged); 40/40 stress (20 sequential + 20
-   under 8-way CPU load) + full suite 913/0/0. Not hidden — history retained
-   in `docs/testing/TESTING.md` and closure report §6.
+2. **Pre-existing `nexa-http` flakes — both root-caused and FIXED
+   2026-12-20** (Closure Update step 4 + follow-up):
+   (a) `the_per_connection_request_cap_is_enforced`
+   (`runtime/nexa-http/tests/reliability.rs:260`; 4 CI flakes `left: 2,
+   right: 3` at runs 50587197567 / 50588323441 / 50591992939 / 50595413133;
+   never locally reproducible 0/60 pre-fix). Root cause: one `read(512)` per
+   request vs the server's two-write responses (boundary straddling orphans
+   bytes and desynchronises the served count). Fixed test-side
+   (`read_one_response` helper; both assertions unchanged); 40/40 stress.
+   (b) `concurrent_clients_are_all_served`
+   (`runtime/nexa-http/tests/server.rs:372`; historical stress observation +
+   CI run 50596095833 `left: 78/79, right: 80`). Root cause: the test
+   asserted the server-side teardown counter `stats.completed` immediately
+   after client threads joined, racing worker teardown (all 80 requests were
+   served and counted). Reproduced 3/60 under parallel-suite stress; fixed
+   test-side with a bounded settle-wait before the unchanged exact assertion
+   (60/60 in the reproducing config + 30/30 under load). Full suite
+   913/0/0. Neither history erased — run ids retained in
+   `docs/testing/TESTING.md` and closure report §6.
 3. **Phase 9 status:** the closing paragraph above ("Phase 9 must remain
    `INCOMPLETE` until the Android criterion is met on a real, green run") is
    now satisfied and superseded: the Android criterion IS met on real, green
