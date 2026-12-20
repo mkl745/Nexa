@@ -91,6 +91,39 @@ untouched (record-only diff count stays **256**).
 APK itself — no JDK/SDK/NDK/Gradle in the sandbox (§2). The `apk-build` job is
 committed here for CI observation (§5).
 
+### 3.1 Red-run episode at `b6d0ef8` (MSRV floor) and the observability fix
+
+The first observation run of step 1 (`b6d0ef8`, runs 50587197435 push +
+50587200207 pull_request) returned:
+
+| Job | push 50587197435 | pull_request 50587200207 |
+|---|---|---|
+| Android · `apk-build` (new) | **success** (artifact `nexa-verify-apk` = 5,585,351 bytes) | **success** |
+| Android · `android-build` (unchanged) | success | success |
+| Nexa CI · MSRV floor (1.97.0) | **failure** (exit 101, step "Format, lint and test") | **failure** (same) |
+| Nexa CI · OQ-1 gate (1.100.1) incl. clippy + `cargo test --workspace` + doc-tests | success | success |
+| Nexa CI · interop / docs | success | success |
+
+The MSRV step combined fmt + clippy + tests in one shell **without failure-tail
+annotations** (the OQ-1 steps have them, Hygiene-2 precedent), so the exact
+failing command/test is not recoverable from the checks API (log blobs are not
+readable by all clients). Timing forensics from the jobs API (OQ-1 calibrates:
+build 14 s, clippy 9 s, full tests 71 s on the same runner class) put the 87 s
+MSRV step failure in the **test phase** (fmt exits 1 on diffs — the step exited
+**101**, i.e. cargo test/clippy). The identical test set passed on 1.100.1 in
+the same CI environment at the same SHA (including the new nexa-ui-android and
+android tests), and locally: `cargo test --workspace --lib --tests` under
+rustc 1.97.0 (same rustc/clippy/rustfmt commit hash as CI's dtolnay 1.97.0) =
+913/0/0, repeat runs incl. `RUST_TEST_THREADS=4` = 913/0/0.
+
+**Fix committed with this section:** the MSRV gate is split into three steps
+(fmt / clippy / tests) with the OQ-1-style failure-tail annotations (ANSI
+stripped, `panicked|failures:|test result: FAILED|^error` extraction). **The
+commands and flags are byte-identical — diagnostics only; no gate weakened.**
+The next push names the failure if it recurs; if the gate passes, this episode
+is recorded as a flake of unknown test attribution (never claimed green
+without run ids).
+
 ## 4. Emulator run path (step 2 — hard gate)
 
 _(Filled in the next hard-gate commit: emulator-verify job — API 35 x86_64
