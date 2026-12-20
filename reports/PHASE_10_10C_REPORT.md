@@ -75,3 +75,47 @@ XML escaping complete.
 
 **Suite before → after.** 972/0/0 → **979/0/0** (79 → 80 `test result: ok`
 lines? — final count recorded in step 3 after the full suite run).
+
+## Step 2 — Pipeline driver: committed UI → 9C layout → vector scene → SVG
+
+**Deliverable.** `render_svg(root, config, focus, provenance)` in
+`tools/nexa-preview/src/svg.rs`, implementing the full W3 pipeline
+*committed Nexa UI state → UI AST → Layout IR → Vector Scene Graph → SVG*
+from the same deterministic 9C/9D/9E/9F artifacts (no parallel parser/UI
+semantics, §7):
+
+- **Stages:** 9C `layout_committed` at the requested viewport (exact LU) →
+  9E `TextPipeline::shape` per Text/Button/Checkbox text node (`TextBinding`s;
+  shaping failure is a renderable failure — recorded as a document comment,
+  the 9D scene draws the placeholder) → 9D `build_scene` (the vector scene
+  graph) → `emit_display_list` → the step-1 SVG device. Focus rings follow
+  `emit_display_list`'s focus parameter.
+- **Viewport dimensions + device presets (validated):** closed preset set
+  `phone-small 360x640dp`, `phone 390x844dp`, `tablet 800x1280dp`,
+  `desktop 1280x720dp`, plus explicit `WIDTHxHEIGHT` dp (integers,
+  1..=8192dp per dimension). Invalid sizes (zero/negative/non-integer/
+  missing `x`/oversize) are **rejected** — never silently coerced.
+  Custom sizes render at 1:1 dp (`viewBox` in LU) with
+  `preserveAspectRatio="none"`; no content-size adaptation is claimed.
+- **Themes:** the four built-in 9F themes (`nexa-light`, `nexa-dark`,
+  `nexa-high-contrast-light`, `nexa-high-contrast-dark`); unknown theme ids
+  are structural errors (custom brand themes stay open under OQ-GFX-02).
+- **Layout visualization (optional):** `bounds` flag renders a
+  `layout-bounds` overlay group — every 9D scene node's exact frame as a
+  dashed rect with `data-kind` attribute and a kind+identity label (covers
+  the component-bounds/layout-visualization support item).
+- **Error visualization:** renderable failures (image placeholders, native
+  slots, missing shaped text) render as visible dashed placeholders from the
+  9D display list (never silent); structural failures (invalid viewport,
+  unknown theme, 9C `LayoutError`, 9D `SceneError`) return typed
+  `SvgError`s — the CLI (step 3) turns those into an error document.
+- **Text approximation** as in step 1: per-9E-run `<text>` elements at the
+  shaped baselines/offsets with the role's nominal em size
+  (`RoleMetrics::size_lu`); documented viewer-font substitution, no glyph
+  outlines, never re-shaped/re-wrapped.
+
+**Tests (5 new; nexa-preview 36 → 41 unit tests).** Device presets parse and
+invalid sizes are rejected (8 negative cases); the pipeline projects a
+committed tree to SVG with escaped text, preset viewport dims and provenance;
+full-pipeline output is byte-identical across runs; bounds visualization is
+optional and labels component kinds; unknown theme is a structural error.

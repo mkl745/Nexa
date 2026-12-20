@@ -20,11 +20,17 @@
 
 use std::collections::BTreeMap;
 
+use nexa_ui::Node;
 use nexa_ui::graphics::{Rgba8, Theme, TokenId};
-use nexa_ui::layout::{Lu, NodeId, Rect};
+use nexa_ui::layout::{
+    self, Direction, LayoutMeasurements, Lu, MetricsId, NodeId, Rect, TextDirection, TextRequest,
+    TextRole, Viewport,
+};
 use nexa_ui::render::{
     Capabilities, Command, DensityRatio, DisplayList, NativeSlotKind, RenderError, Renderer,
+    SceneNode, TextBinding, build_scene, emit_display_list,
 };
+use nexa_ui::text::{FontScale, TextPipeline, TypographyTable};
 
 use crate::provenance::Provenance;
 
@@ -482,6 +488,303 @@ fn rgba_hex(c: Rgba8) -> String {
     format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
 }
 
+// ---------------------------------------------------------------------------
+// Pipeline driver: committed UI state → 9C layout → 9D vector scene → SVG
+// ---------------------------------------------------------------------------
+
+/// A named device preset (closed set — PREVIEW_ARCHITECTURE §7 viewport
+/// validation for Workstream 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DevicePreset {
+    /// Stable id accepted by [`parse_viewport`].
+    pub id: &'static str,
+    /// Human label.
+    pub label: &'static str,
+    /// Viewport width in dp.
+    pub width_dp: i32,
+    /// Viewport height in dp.
+    pub height_dp: i32,
+}
+
+/// The closed device preset set.
+pub const DEVICE_PRESETS: [DevicePreset; 4] = [
+    DevicePreset {
+        id: "phone-small",
+        label: "Small phone (360x640dp)",
+        width_dp: 360,
+        height_dp: 640,
+    },
+    DevicePreset {
+        id: "phone",
+        label: "Phone (390x844dp)",
+        width_dp: 390,
+        height_dp: 844,
+    },
+    DevicePreset {
+        id: "tablet",
+        label: "Tablet (800x1280dp)",
+        width_dp: 800,
+        height_dp: 1280,
+    },
+    DevicePreset {
+        id: "desktop",
+        label: "Desktop (1280x720dp)",
+        width_dp: 1280,
+        height_dp: 720,
+    },
+];
+
+/// Maximum accepted viewport dimension (dp). Larger values are structurally
+/// invalid input, not renderable failure.
+pub const MAX_VIEWPORT_DP: i32 = 8192;
+
+/// Validated viewport request (integer dp).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportSpec {
+    /// Width in dp (1..=MAX_VIEWPORT_DP).
+    pub width_dp: i32,
+    /// Height in dp (1..=MAX_VIEWPORT_DP).
+    pub height_dp: i32,
+}
+
+/// Errors surfaced by the SVG preview pipeline (structural failure — renderable
+/// failure such as image/native placeholders is rendered into the document,
+/// never returned).
+#[derive(Debug)]
+pub enum SvgError {
+    /// Viewport spec was not a preset id and not `WxH` with valid integers.
+    InvalidViewport(String),
+    /// No built-in theme with this id (OQ-GFX-02 custom themes are open).
+    UnknownTheme(String),
+    /// 9C layout rejected the committed tree at the requested viewport.
+    Layout(String),
+    /// 9D scene construction failed (structural geometry violation).
+    Scene(String),
+}
+
+impl std::fmt::Display for SvgError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidViewport(v) => write!(f, "invalid viewport: {v}"),
+            Self::UnknownTheme(v) => write!(f, "unknown built-in theme: {v}"),
+            Self::Layout(v) => write!(f, "layout failed: {v}"),
+            Self::Scene(v) => write!(f, "scene failed: {v}"),
+        }
+    }
+}
+
+impl std::error::Error for SvgError {}
+
+/// Parses a device preset id (`"phone"`, …) or an explicit `WxH` dp size
+/// (`"360x640"`). Invalid sizes are rejected — never silently coerced.
+pub fn parse_viewport(spec: &str) -> Result<ViewportSpec, SvgError> {
+    for p in DEVICE_PRESETS {
+        if spec == p.id {
+            return Ok(ViewportSpec {
+                width_dp: p.width_dp,
+                height_dp: p.height_dp,
+            });
+        }
+    }
+    let bad = |why: &str| SvgError::InvalidViewport(format!("`{spec}`: {why}"));
+    let Some((w, h)) = spec.split_once('x') else {
+        return Err(bad("expected a preset id or `WIDTHxHEIGHT` in dp"));
+    };
+    let parse = |s: &str| -> Result<i32, SvgError> {
+        s.trim()
+            .parse::<i32>()
+            .map_err(|_| bad("dimension is not an integer"))
+    };
+    let width_dp = parse(w)?;
+    let height_dp = parse(h)?;
+    for (name, v) in [("width", width_dp), ("height", height_dp)] {
+        if v < 1 {
+            return Err(bad(&format!("{name} must be >= 1dp")));
+        }
+        if v > MAX_VIEWPORT_DP {
+            return Err(bad(&format!("{name} exceeds {MAX_VIEWPORT_DP}dp")));
+        }
+    }
+    Ok(ViewportSpec {
+        width_dp,
+        height_dp,
+    })
+}
+
+/// SVG preview pipeline configuration (§7 Workstream 3: projection only —
+/// UI semantics and layout come from 9C/9D/9E/9F unchanged).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvgPipelineConfig {
+    /// Validated viewport.
+    pub viewport: ViewportSpec,
+    /// Built-in theme id (`nexa-light`, `nexa-dark`, `nexa-high-contrast-light`,
+    /// `nexa-high-contrast-dark`).
+    pub theme: String,
+    /// Render layout-visualization overlays (component bounds + kind labels).
+    pub bounds: bool,
+    /// Render the provenance badge overlay.
+    pub badge: bool,
+}
+
+/// Projects a committed UI tree into a deterministic SVG document:
+/// *Nexa UI → UI AST → Layout IR → Vector Scene Graph → SVG*.
+///
+/// The scene/display-list stages are the canonical 9D artifacts — this driver
+/// adds no geometry, no layout semantics and no text re-wrapping.
+pub fn render_svg(
+    root: &Node,
+    config: &SvgPipelineConfig,
+    focus: Option<&NodeId>,
+    provenance: &Provenance,
+) -> Result<String, SvgError> {
+    let theme = Theme::builtin(&config.theme)
+        .ok_or_else(|| SvgError::UnknownTheme(config.theme.clone()))?;
+    let pipeline = TextPipeline::bundled(FontScale::One)
+        .map_err(|e| SvgError::Layout(format!("text pipeline init: {e:?}")))?;
+
+    // Stage 2: 9C layout at the requested viewport (exact LU fixed point).
+    let metrics = pipeline.typography().metrics_id(pipeline.stack());
+    let viewport = Viewport::new(
+        Lu::from_raw(config.viewport.width_dp * 64),
+        Lu::from_raw(config.viewport.height_dp * 64),
+        Direction::Ltr,
+        metrics.clone(),
+    );
+    let measurements = LayoutMeasurements::default();
+    let ir = layout::layout_committed(root, viewport, &pipeline, &measurements)
+        .map_err(|e| SvgError::Layout(format!("{e:?}")))?;
+
+    // Stage 3: shape text nodes with the 9E pipeline (never re-wrap).
+    let mut text_bindings: std::collections::BTreeMap<NodeId, TextBinding> = Default::default();
+    let mut role_sizes: std::collections::BTreeMap<NodeId, Lu> = Default::default();
+    let mut shape_failures: Vec<String> = Vec::new();
+    collect_text(
+        root,
+        &pipeline,
+        pipeline.typography(),
+        &metrics,
+        &mut text_bindings,
+        &mut role_sizes,
+        &mut shape_failures,
+    );
+
+    // Stage 4: the vector scene graph (9D) + canonical display list.
+    let scene = build_scene(root, &ir, &text_bindings, Direction::Ltr)
+        .map_err(|e| SvgError::Scene(format!("{e:?}")))?;
+    let list = emit_display_list(&scene, focus);
+
+    // Stage 5: deterministic SVG projection (this module's device).
+    let mut renderer = SvgRenderer::new(
+        theme,
+        metrics.0.clone(),
+        role_sizes,
+        SvgOptions {
+            badge: config.badge,
+            bounds: config.bounds,
+        },
+        provenance,
+    );
+    renderer
+        .begin_frame(DensityRatio::ONE, focus)
+        .map_err(|e| SvgError::Scene(format!("{e:?}")))?;
+    renderer
+        .paint(&list)
+        .map_err(|e| SvgError::Scene(format!("{e:?}")))?;
+    if config.bounds {
+        collect_bounds(&scene.root, &mut renderer);
+    }
+    renderer
+        .present()
+        .map_err(|e| SvgError::Scene(format!("{e:?}")))?;
+    let mut svg = renderer.svg();
+    for failure in shape_failures {
+        svg.push_str(&format!(
+            "<!-- text shaping failed: {} -->\n",
+            xml_escape_attr(&failure)
+        ));
+    }
+    Ok(svg)
+}
+
+/// Role tag (`ui::TextRole` declaration order) → 9E role.
+fn role_from_tag(tag: u32) -> TextRole {
+    match tag {
+        1 => TextRole::Heading,
+        2 => TextRole::Caption,
+        _ => TextRole::Body,
+    }
+}
+
+fn get_str(node: &Node, name: &str) -> Option<String> {
+    node.props
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| match v {
+            nexa_ui::PropValue::Str(s) => Some(s.clone()),
+            _ => None,
+        })
+}
+
+fn get_u32(node: &Node, name: &str) -> Option<u32> {
+    node.props
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| match v {
+            nexa_ui::PropValue::U32(v) => Some(*v),
+            _ => None,
+        })
+}
+
+fn collect_text(
+    node: &Node,
+    pipeline: &TextPipeline,
+    table: &TypographyTable,
+    metrics: &MetricsId,
+    bindings: &mut std::collections::BTreeMap<NodeId, TextBinding>,
+    role_sizes: &mut std::collections::BTreeMap<NodeId, Lu>,
+    failures: &mut Vec<String>,
+) {
+    let id = NodeId::from_context(&node.ctx);
+    let (text, role) = match node.kind.as_str() {
+        "Text" => (get_str(node, "text"), get_u32(node, "role")),
+        "Button" | "Checkbox" => (get_str(node, "label"), get_u32(node, "role")),
+        _ => (None, None),
+    };
+    if let Some(text) = text {
+        let role = role_from_tag(role.unwrap_or(0));
+        role_sizes.insert(id.clone(), table.role(role).size_lu);
+        let request = TextRequest {
+            utf8: &text,
+            role,
+            max_width: None,
+            direction: TextDirection::Ltr,
+            metrics,
+        };
+        match pipeline.shape(request) {
+            Ok(shaped) => {
+                bindings.insert(id, TextBinding { shaped });
+            }
+            Err(e) => {
+                failures.push(format!("{:?}: {e:?}", node.ctx));
+            }
+        }
+    }
+    for child in &node.children {
+        collect_text(
+            child, pipeline, table, metrics, bindings, role_sizes, failures,
+        );
+    }
+}
+
+fn collect_bounds(node: &SceneNode, renderer: &mut SvgRenderer) {
+    let kind = format!("{:?}", node.kind);
+    let label = format!("{} {:?}", kind, node.id);
+    renderer.add_bounds_overlay(&kind, node.frame, &label);
+    for child in &node.children {
+        collect_bounds(child, renderer);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +954,162 @@ mod tests {
         assert_eq!(fmt_dp(0), "0");
         assert_eq!(fmt_dp(64 + 1), "1.015625");
         assert_eq!(fmt_dp(-64), "-1");
+    }
+
+    // ------------------------- pipeline driver ---------------------------
+
+    use nexa_ui::{Context, Key, PropValue};
+
+    fn node(kind: &str, key: u64, props: Vec<(String, PropValue)>, children: Vec<Node>) -> Node {
+        Node {
+            kind: kind.to_string(),
+            ctx: Context::root().child(key, Key::index(key)),
+            props,
+            children,
+        }
+    }
+
+    fn text_node(key: u64, text: &str) -> Node {
+        node(
+            "Text",
+            key,
+            vec![("text".to_string(), PropValue::Str(text.to_string()))],
+            vec![],
+        )
+    }
+
+    fn sample_tree() -> Node {
+        node(
+            "Column",
+            0,
+            vec![],
+            vec![
+                text_node(1, "Hello <SVG> & \"quotes\""),
+                node(
+                    "Button",
+                    2,
+                    vec![("label".to_string(), PropValue::Str("Tap me".to_string()))],
+                    vec![],
+                ),
+            ],
+        )
+    }
+
+    fn config(viewport: &str) -> SvgPipelineConfig {
+        SvgPipelineConfig {
+            viewport: parse_viewport(viewport).unwrap(),
+            theme: "nexa-light".to_string(),
+            bounds: false,
+            badge: true,
+        }
+    }
+
+    #[test]
+    fn device_presets_parse_and_invalid_sizes_are_rejected() {
+        for p in DEVICE_PRESETS {
+            let spec = parse_viewport(p.id).unwrap();
+            assert_eq!(spec.width_dp, p.width_dp);
+            assert_eq!(spec.height_dp, p.height_dp);
+        }
+        assert_eq!(
+            parse_viewport("360x640").unwrap(),
+            ViewportSpec {
+                width_dp: 360,
+                height_dp: 640
+            }
+        );
+        for bad in [
+            "0x0",
+            "-1x100",
+            "360x",
+            "x640",
+            "abc",
+            "360x640x1",
+            "99999x100",
+            "100x99999",
+            "",
+        ] {
+            assert!(
+                matches!(parse_viewport(bad), Err(SvgError::InvalidViewport(_))),
+                "should reject: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn pipeline_projects_committed_ui_to_svg_with_text_and_provenance() {
+        let svg = render_svg(
+            &sample_tree(),
+            &config("phone-small"),
+            None,
+            &Provenance::new(crate::Mode::Interpreted),
+        )
+        .unwrap();
+        // Viewport: 360x640dp = 23040x40960 LU viewBox.
+        assert!(svg.contains("viewBox=\"0 0 23040 40960\""), "{svg}");
+        assert!(svg.contains("width=\"360\""));
+        assert!(svg.contains("height=\"640\""));
+        // Text from 9E shaped runs, XML-escaped (never re-wrapped).
+        assert!(svg.contains("Hello &lt;SVG&gt; &amp; &quot;quotes&quot;"));
+        assert!(svg.contains("Tap me"));
+        // Provenance carried.
+        assert!(svg.contains("nexa.preview.provenance/v1"));
+        assert!(svg.contains("SIMULATED PREVIEW"));
+    }
+
+    #[test]
+    fn pipeline_output_is_byte_identical_across_runs() {
+        let render = || {
+            render_svg(
+                &sample_tree(),
+                &config("phone"),
+                None,
+                &Provenance::new(crate::Mode::Interpreted),
+            )
+            .unwrap()
+        };
+        assert_eq!(render(), render());
+    }
+
+    #[test]
+    fn bounds_visualization_is_optional_and_labels_components() {
+        let mut c = config("phone-small");
+        c.bounds = true;
+        let svg = render_svg(
+            &sample_tree(),
+            &c,
+            None,
+            &Provenance::new(crate::Mode::Mocked),
+        )
+        .unwrap();
+        assert!(svg.contains("id=\"layout-bounds\""));
+        assert!(svg.contains("data-kind=\"Flow\""));
+        assert!(svg.contains("data-kind=\"Text\""));
+        assert!(svg.contains("data-kind=\"Button\""));
+        // Off by default.
+        let svg = render_svg(
+            &sample_tree(),
+            &config("phone-small"),
+            None,
+            &Provenance::new(crate::Mode::Mocked),
+        )
+        .unwrap();
+        assert!(!svg.contains("id=\"layout-bounds\""));
+    }
+
+    #[test]
+    fn unknown_theme_is_a_structural_error() {
+        let mut c = config("phone-small");
+        c.theme = "nope".to_string();
+        assert!(matches!(
+            render_svg(
+                &sample_tree(),
+                &c,
+                None,
+                &Provenance::new(crate::Mode::Interpreted)
+            ),
+            Err(SvgError::UnknownTheme(_))
+        ));
     }
 
     #[test]
