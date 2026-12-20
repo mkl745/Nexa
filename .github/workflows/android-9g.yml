@@ -210,7 +210,10 @@ jobs:
           ram-size: 2048M
           disable-animations: true
           script: |
-            set -uo pipefail
+            # POSIX sh only: the action executes this with /usr/bin/sh (dash on
+            # Ubuntu) — no `pipefail`, no bashisms (9G-verify run 50589195467:
+            # `set -uo pipefail` aborted the script at line 1 on dash).
+            set -u
             EVID="$GITHUB_WORKSPACE/verify-evidence"
             mkdir -p "$EVID"
             fail=0
