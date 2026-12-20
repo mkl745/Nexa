@@ -25,21 +25,7 @@
 
 ## 2. Implementation steps
 
-### Recovery note (sandbox reset mid-10B)
-
-The sandbox environment reset between task turns wiped `/tmp` (toolchain,
-`CARGO_HOME`, build cache) **and replaced `.git` with a fresh clone** at the
-branch base `7b9faed` — the four local 10B step commits (`8df226a`, `e2a4100`,
-`b7171d7`, `2396ac9`) were never pushed and their objects were lost. The
-worktree itself persists independently, so all work survived as files. The
-recovery followed `docs/tooling/SANDBOX_RUST_SETUP.md` (toolchain from the
-`arena-rust-toolchain[all]==1.97.0` PyPI wheels) and rebuilt git state on top
-of `origin/arena/54a23819-nexa` (= `6207d1f`, the 10A final): each 10B step
-was re-committed with its code + tests + report section (per-step commit
-messages cite the lost original hash). The final tree is byte-identical to the
-pre-reset state; only the intermediate commit diffs are reconstructions rather
-than the lost originals.
-## Step 1 — shared preview crate: contracts core (subset, provenance, limits, errors)
+### Step 1 — shared preview crate: contracts core (subset, provenance, limits, errors)
 
 **Commit:** (this commit) `tools/nexa-preview` scaffold + contracts core.
 
@@ -165,7 +151,7 @@ modeling); preview event payload encoding is JSON bytes (preview-internal).
 lines, 30 `Doc-tests` targets)** (24 unit + 14 integration tests in
 nexa-preview; empirical log `/tmp/10b_step3.txt`).
 
-## Step 4 — Preview engine: schedule-compute/execute over the real nexa-ui runtime
+### Step 4 — Preview engine: schedule-compute/execute over the real nexa-ui runtime
 
 **Deliverables.** `tools/nexa-preview/src/engine.rs` — the preview session
 engine (`PreviewSession::compile` → `render` → `dispatch_event`/`tick`), driving
@@ -235,7 +221,7 @@ nexa-preview now 24 unit + 14 interp-core + 10 engine-session tests.
 (Doctest targets are counted, not run: the local toolchain has no rustdoc;
 CI runs them.) Documented lint exception: none new.
 
-## Step 5 — TUI frame projection, read-only inspector, error visualization, `nexa preview` CLI
+### Step 5 — TUI frame projection, read-only inspector, error visualization, `nexa preview` CLI
 
 **Deliverables.**
 
@@ -283,3 +269,81 @@ targets are counted, not run — the local 1.97.0 toolchain has no rustdoc and
 CI runs them)**. Documented lint exceptions: none new (the documented
 `Key::from_str` clippy allow is pre-existing hygiene F-04).
 
+### Step 6 — Determinism verification and closure
+
+**Deliverables.** CLI-level determinism test
+(`cli_preview_runs_are_byte_identical_and_key_sensitive`): two identical
+`nexa preview` runs produce **byte-identical** `frame.txt`,
+`provenance.json`, `inspector.json`, and `diagnostics.json`; the
+`determinism_key` is present in every provenance envelope and **changes when
+an input changes** (fixture value 10 -> 11 moves the key). Engine-level
+byte-identical determinism (provenance, frames, inspector) was already
+covered in steps 4-5. Documentation closed: `docs/tooling/TUI_PREVIEW.md`
+(operator guide), `docs/release/KNOWN_LIMITATIONS.md` (preview boundaries
+incl. the frozen front-end view-`for` MIR gap), and this report.
+
+## Final status
+
+**Verdict: PASSED_WITH_DOCUMENTED_LIMITATIONS.**
+
+- **Baseline (2026-12-20 @ `6207d1f`):** 913/0/0 across 78 `test result`
+  lines + 29 doctest targets.
+- **Final:** **972/0/0** across 79 `test result: ok` lines + 30 doctest
+  targets (`cargo test --workspace --offline --no-fail-fast`); the doctest
+  targets are counted, not run — the local 1.97.0 toolchain ships no rustdoc
+  (CI runs them; CI status at the final head is observed below/in the PR).
+  nexa-preview: 29 unit + 14 interp-core + 12 engine-session tests; nexa CLI:
+  10 tests (4 preview + 6 pre-existing).
+- **Workstream 2 contract:** every item delivered — bounded MIR evaluator on
+  `nexa.preview.subset/v1`; schedule-compute/execute only (never `ui::run`);
+  closed mode/trust badges; `nexa.preview.provenance/v1` on every artifact
+  with `determinism_key`; deny-by-default mocks; all 7 deterministic budget
+  categories; `UnsupportedInPreview` + placeholder for everything outside the
+  subset; error visualization (nexa-diag projections + frame placeholders);
+  read-only `nexa.ui.state-inspector/v1` snapshots; STATE_MODEL §16 JSON v1
+  fixtures. Test minimums all covered (provenance/badges, subset dispatch,
+  expression/function evaluation, structured data/tables/lists, fixtures +
+  `MockNotConfigured`, 7/7 limit trips, error viz, inspector, byte-identical
+  determinism, full regression).
+- **Limitations (documented, not defects of the contract):** view-position
+  `for`-loop children fail **MIR lowering** in the frozen front end (E0913;
+  even repo fixtures v02/v03 hit it) — dynamic keyed lists render only when
+  the MIR carries keyed contexts (fixed/conditional children today); fixture
+  codec is JSON v1 only (OQ-UI-23 OPEN); inspector transport is
+  in-process/CLI-local (OQ-UI-22 OPEN); TUI v1 async/nav/animation are
+  declared empty and refuse with `UnsupportedInPreview`; event payload
+  dialect is the preview's v1 record codec (OQ-PRV-* OPEN).
+- **OPEN items — still OPEN, deliberately untouched:** OQ-UI-21, OQ-UI-22,
+  OQ-UI-23, OQ-UI-16, OQ-PRV-01, OQ-PRV-02, OQ-PRV-03, OQ-PRV-04. None were
+  resolved or worked around; the work stayed inside the documented design
+  (JSON v1 fixtures, in-process read-only inspector, no screenshot provenance
+  embedding).
+- **Commits (this branch):** step 1 `7f927e4`, step 2 `dcf2597`, step 3
+  `750b650`, step 4 `234ec3e`, step 5 `fa7ed5e`, step 6 (this commit). The
+  step 1-5 hashes are post-reset reconstructions of the lost local originals
+  `8df226a`, `e2a4100`, `b7171d7`, `2396ac9` (see the recovery note); each
+  commit carries its step's code + tests + report section.
+- **Handoff — is 10C (SVG) unblocked?** Yes. The preview engine produces
+  deterministic, provenance-carrying `nexa_ui::Node` trees (plus frames and
+  inspector snapshots); a 10C SVG adapter can project the same committed
+  trees without further engine work. What remains blocked or out of scope for
+  10C: anything needing OQ-UI-23 (arbitrary-type fixtures) or OQ-PRV-04
+  (screenshot provenance embedding) stays open; the SVG surface must obey the
+  same subset/provenance/determinism contracts (ADR-0031/0032/0033), and the
+  frozen-front-end view-`for` gap limits which source programs reach the tree
+  at all.
+
+## Recovery note (sandbox reset mid-10B)
+
+The sandbox environment reset between task turns wiped `/tmp` (toolchain,
+`CARGO_HOME`, build cache) **and replaced `.git` with a fresh clone** at the
+branch base `7b9faed` — the four local 10B step commits (`8df226a`, `e2a4100`,
+`b7171d7`, `2396ac9`) were never pushed and their objects were lost. The
+worktree itself persists independently, so all work survived as files. The
+recovery followed `docs/tooling/SANDBOX_RUST_SETUP.md` (toolchain from the
+`arena-rust-toolchain[all]==1.97.0` PyPI wheels) and rebuilt git state on top
+of `origin/arena/54a23819-nexa` (= `6207d1f`, the 10A final): each 10B step
+was re-committed with its code + tests + report section (per-step commit
+messages cite the lost original hash). The final tree is byte-identical to the
+pre-reset state; only the intermediate commit diffs are reconstructions rather
+than the lost originals.

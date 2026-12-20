@@ -435,11 +435,20 @@ pub component Counter(label: borrow str, start: I32) {
         .arg(&out)
         .output()
         .unwrap();
-    assert!(r.status.success(), "stderr: {}", String::from_utf8_lossy(&r.stderr));
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
     // stdout stays empty (CLI discipline R-006).
     assert!(r.stdout.is_empty());
     // All four artifacts land in the output directory.
-    for name in ["frame.txt", "provenance.json", "inspector.json", "diagnostics.json"] {
+    for name in [
+        "frame.txt",
+        "provenance.json",
+        "inspector.json",
+        "diagnostics.json",
+    ] {
         assert!(out.join(name).is_file(), "artifact {name} missing");
     }
     let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
@@ -498,11 +507,109 @@ extern "C" { fn fetch() -> I32; }
         .arg(&out)
         .output()
         .unwrap();
-    assert!(r.status.success(), "stderr: {}", String::from_utf8_lossy(&r.stderr));
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
     let diagnostics = fs::read_to_string(out.join("diagnostics.json")).unwrap();
-    assert!(diagnostics.contains("MockNotConfigured"), "diagnostics: {diagnostics}");
+    assert!(
+        diagnostics.contains("MockNotConfigured"),
+        "diagnostics: {diagnostics}"
+    );
     let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
     // The gap is visible — never silent.
-    assert!(frame.contains("preview error") || frame.contains("MockNotConfigured"),
-        "frame: {frame}");
+    assert!(
+        frame.contains("preview error") || frame.contains("MockNotConfigured"),
+        "frame: {frame}"
+    );
+}
+
+#[test]
+fn cli_preview_runs_are_byte_identical_and_key_sensitive() {
+    let d = tmp_dir("preview_det");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let fixture = d.join("fixture.json");
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi","start":0}"#).unwrap();
+
+    let run = |out_name: &str| {
+        let out = d.join(out_name);
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "Counter"])
+            .arg("--props")
+            .arg(&props)
+            .arg("--fixture")
+            .arg(&fixture)
+            .args(["--event", "on_click@0,3"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        out
+    };
+    let a = run("out_a");
+    let b = run("out_b");
+    // Identical inputs -> byte-identical artifacts (§6).
+    for name in [
+        "frame.txt",
+        "provenance.json",
+        "inspector.json",
+        "diagnostics.json",
+    ] {
+        let x = fs::read(a.join(name)).unwrap();
+        let y = fs::read(b.join(name)).unwrap();
+        assert_eq!(x, y, "artifact {name} must be byte-identical across runs");
+    }
+
+    // The determinism key is input-sensitive: changing the fixture moves it.
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":11}}"#,
+    )
+    .unwrap();
+    let c = run("out_c");
+    // Substring extraction keeps the test dependency-free.
+    let extract = |out: &PathBuf| -> String {
+        let s = fs::read_to_string(out.join("provenance.json")).unwrap();
+        s.split("\"determinism_key\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .to_string()
+    };
+    let ka = extract(&a);
+    let kc = extract(&c);
+    assert!(!ka.is_empty(), "determinism_key present in provenance");
+    assert_ne!(
+        ka, kc,
+        "determinism_key must change when the fixture changes"
+    );
 }
