@@ -179,7 +179,14 @@ live server.
 |---|---|
 | `8ec5f57` | s1: viewer bundle generator + untrusted-content sanitizer + 7 tests |
 | `bb8051a` | s2: §5.4 local server + CLI integration + 6 tests |
-| (s3) | docs + trust-boundary invariant test + this closeout |
+| `0b9e7ad` | s3: docs + trust-boundary invariant test + this closeout |
+| `634de35` | fix: rustfmt the s2 post-clippy `Debug` impl (fmt gate) |
+
+CI at the final head `634de35` is green on all gates — MSRV floor
+(1.97.0: fmt scoped, clippy `-D warnings`, tests), the OQ-1 Rust
+Toolchain Provisioning Gate (1.100.1), Interop, Docs/Links, and the
+Android 9G integration workflow (push `50664563153`, pull_request
+`50664568134`, Android `50664568071`).
 
 ## Security boundary and limitations (summary)
 
