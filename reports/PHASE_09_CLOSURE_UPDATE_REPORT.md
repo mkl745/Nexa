@@ -1,0 +1,97 @@
+# PHASE 09 — Closure Update Report (OQ-3 resolution & status application)
+
+- **Phase:** 09 · **Task:** Closure Update (apply `reports/PHASE_09_9G_VERIFY_REPORT.md` §6)
+- **Branch:** `arena/54a23819-nexa` (base `7b9faed`; code head of record at task start: `f65ee4a`)
+- **Date:** 2026-12-19
+- **Status (Contract §15):** see §10 (filled at completion)
+
+Verdict vocabulary: PASSED / PASSED_WITH_DOCUMENTED_LIMITATIONS / INCOMPLETE /
+BLOCKED. Claim standard: every CI green cited by run id at a specific SHA;
+owner-reported manual verification is always labelled as such and never mixed
+with automated evidence.
+
+---
+
+## 1. Task & scope
+
+Apply the report-only proposals from the 9G-verify report now that the Android
+emulator + APK verification is observed green and the project owner reports a
+manual physical-device install:
+
+1. Resolve **OQ-3** and update the OQ register/docs.
+2. Update `reports/PHASE_09_REPORT.md` (status `INCOMPLETE` →
+   `PASSED_WITH_DOCUMENTED_LIMITATIONS`, acceptance table, Android/CI audit,
+   limitations).
+3. Append an addendum to `reports/PROJECT_AUDIT.md` (F-02 resolved; F-01/
+   F-03/F-04/F-05/F-08 statuses; OQ-3 resolved; remaining known items).
+4. The pre-existing `nexa-http` flake: small test-side fix if safe, else a
+   clear known-flaky record (never hidden).
+5. Update `docs/release/KNOWN_LIMITATIONS.md`.
+6. Confirm Phase 10 (headless) is fully unblocked; on-screen host rendering of
+   `Scene`/`DisplayList` stays Phase 10 scope.
+
+Out of scope: Phase 10 implementation, Core debts, unrelated OQs, frozen
+parser/sema/HIR. HARD GATE: each step lands as a commit with its report
+section.
+
+## 2. Pre-check gate — baseline discrepancy, documented prominently
+
+Command: `cargo test --workspace --offline --no-fail-fast` (Rust 1.97.0
+provisioned from the PyPI wheels, `CARGO_HOME=/tmp/cargo-home`).
+
+| Reading | Expected | Found | Verdict |
+|---|---|---|---|
+| Task parenthetical | 910 / 0 / 0 (28 rustdoc-limited doctest targets) | — | superseded (see below) |
+| **Latest report baseline** (`reports/PHASE_09_9G_VERIFY_REPORT.md` §3: post-9G-verify aggregate) | **913 / 0 / 0 across 78 harnesses** | **913 passed / 0 failed / 0 ignored across 78 `test result` targets** | **EXACT MATCH → GO** |
+| Doctest targets (rustdoc absent locally) | 28 at the pre-9G-verify baseline | **29** | +1 = `nexa-ui-android`'s Doc-test target (one Doc-test target per documented crate; the new crate adds one) |
+
+**Discrepancy note (flagged, not hidden):** the task's parenthetical
+`910/0/0; 28 rustdoc-limited` is the **pre-9G-verify** baseline
+(`reports/HYGIENE_FIX_2_REPORT.md`), superseded by the 9G-verify work this task
+explicitly builds on. The +3 tests and +1 crate are exactly the sanctioned
+9G-verify additions from commit `b6d0ef8` (2 `nexa-ui-android` verify tests +
+1 android generator test; crate `nexa-ui-android` with its Doc-test target):
+no test was lost, none weakened, zero failures on either reading. The latest
+report's own aggregate (913/0/0, 78) matches exactly. One imprecision is
+corrected as an erratum in this task: `PHASE_09_9G_VERIFY_REPORT.md` §3 said
+"28 rustdoc-limited unchanged"; the actual post-addition count is **29** (the
+new crate's Doc-test target), verified here from the `cargo test` output
+(`error: doctest failed … -p nexa-ui-android --doc` in the 29-target list).
+
+Anything other than 913/0/0/78 (or any failure) would have been genuine drift
+and a STOP/BLOCKED outcome.
+
+## 3. Step 1 — OQ-3 resolved; register/docs updated
+
+**Resolution basis (the two evidence classes kept strictly separate):**
+
+- **Automated CI evidence (observed run ids):** `android-9g.yml` green at
+  `d448ed5`/`f65ee4a` — runs **50591046306** (push) and **50591050127**
+  (pull_request) at `d448ed5`, run **50591996320** (pull_request) at
+  `f65ee4a`: debug-signed APK built from the 9G generators + NDK r28 + Gradle
+  (artifact `nexa-verify-apk`, 5,585,338 bytes), installed on an **API 35
+  x86_64 emulator**, `dev.nexa.app/.NexaActivity` launched, process alive,
+  `NEXA_UI_OK` on-device engine marker found (artifact `nexa-verify-evidence`,
+  719,406 bytes: logcat + pid + screencap).
+- **Manual physical-device verification (owner-reported, 2026-12-19):** the
+  project owner reports installing (and launching) the debug APK on a physical
+  Android device. This is **human verification, not automated CI**; no CI job
+  ran on a physical device and no artifact-backed engine-marker evidence
+  accompanies the device install.
+
+**Register/docs updated (this commit):**
+
+| File | Change |
+|---|---|
+| `reports/PROJECT_AUDIT.md` §4.1 | OQ-3 row → **RESOLVED 2026-12-19** with both evidence classes; Exp 9A measurements recorded as unexecuted, not a Phase 9 gate |
+| `docs/architecture/MASTER_ARCHITECTURE.md` | OQ-3 register row status → **CLEARED 2026-12-19** (Exp 9A measurements remain unexecuted) |
+| `docs/decisions/ADR-0008-ui-rendering-strategy.md` | Status: gate OQ-3 **CLEARED 2026-12-19** |
+| `docs/decisions/ADR-0014-android-ndk-experiment-9a-protocol.md` | Status + dated resolution note: OQ-3 resolved; **the Exp 9A measurement protocol itself (JNI bridge overhead, stripped `.so` size + 16 KB alignment, RTL shaping; NDK r30) was NOT executed** and remains an open measurement follow-up |
+| `docs/decisions/README.md` | ADR-0008 / ADR-0014 status cells updated |
+| `docs/testing/TESTING.md` | The "device/emulator tests do not run … no CI run has been green" limitation replaced with the current facts (CI emulator runs cited; manual device install labelled) |
+| `docs/ui/ACCESSIBILITY.md` | OQ-A11Y-05 context clause refreshed (emulator/device now exist, **no TalkBack session ever run**) — the OQ itself stays **OPEN** (unrelated OQ, not resolved here) |
+| `docs/ui/IOS_AND_OTHER_PLATFORMS.md` | iOS re-entry condition notes OQ-3 closed; macOS/Xcode runner remains the open half |
+| `docs/ui/RENDERING_ARCHITECTURE.md` | "Android host presentation" note: OQ-3 closed; on-screen host presentation itself remains unimplemented (Phase 10 scope) |
+
+**Not claimed:** automated physical-device CI; any arm64 execution evidence
+beyond the owner's manual install; Experiment 9A's measurements.

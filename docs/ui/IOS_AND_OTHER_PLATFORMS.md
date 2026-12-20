@@ -71,7 +71,7 @@ A future iOS (or desktop/web) target preserves parity **by construction**:
 ## 6. Revisit Criteria
 
 Revisit each blocked target when:
-- **iOS:** a macOS runner with Xcode 16+ is enabled in CI and `OQ-3` (Android) closes cleanly.
+- **iOS:** a macOS runner with Xcode 16+ is enabled in CI and `OQ-3` (Android) closes cleanly (`OQ-3` closed 2026-12-19 — the macOS/Xcode runner remains the open half).
 - **Desktop / Web:** Phase 10 preview renderers (TUI/SVG/Web) begin consuming `DisplayList`.
 
 ## 7. Open Questions

@@ -43,9 +43,12 @@ doctest targets described below. The authoritative per-phase numbers are in
   observation (`left: 79 / right: 80`, audit session) but was stable in the
   same 24-run stress; treat any lone failure here as a re-run candidate and
   report repeats as real failures.
-- **Device/emulator tests (Android, OQ-3) do not run in the sandbox** and no
-  CI run has been green yet (`reports/PROJECT_AUDIT.md` F-02). Layout/text
-  cross-host parity is therefore unverified.
+- **Device/emulator tests (Android) do not run in the sandbox itself.** Since
+  2026-12-19 Android verification runs in CI (OQ-3 resolved): `android-9g.yml`
+  builds the debug APK and verifies it on an API 35 x86_64 emulator (runs
+  50591046306/50591050127/50591996320); the physical-device install is
+  owner-reported manual verification, not automated CI. Layout/text cross-host
+  parity is still unverified (no cross-host comparison has been run).
 - **Sanitizer runs** need `clang`/ASan runtime; they are executed per-fix
   sessions and recorded in the associated reports rather than being part of
   the default `cargo test` run.
