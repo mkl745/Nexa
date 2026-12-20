@@ -114,7 +114,7 @@ workflow triggers on `push`, so runs are reachable and were observed.
 | **50579824509 / 50579819883** | **`eba2fbf`** | **Nexa CI** | **success** ✅ |
 | **50579824495 / 50579819847** | **`eba2fbf`** | **Android 9G** | **success** ✅ |
 
-**Final CI state on `eba2fbf` (fully green, all observed):**
+**Final CI state on `eba2fbf` (fully green at that point, all observed):**
 
 - `Docs, Links & Phase 1-2 Spikes` — success (link check + both spike steps).
 - `MSRV floor (1.97.0)` — success (verify 1.97.0, scoped fmt, clippy
@@ -144,6 +144,41 @@ break the 1.97 gate through `unknown_lints`, and rewriting to `as_chunks`
 only at one site would diverge from the established convention. Non-frozen
 file; 1.97 clippy/fmt/tests re-verified (167/0).
 
+### 3.1 Post-report correction — the `7c66134` red run and the real flaky test (user challenge)
+
+The claim "CI fully green" was accurate for the `eba2fbf` runs cited above
+but **not for the report commit's own runs**: on `7c66134`, run 50580374215
+(push) was green while run **50580378743 (pull_request) failed** — OQ-1
+`Tests incl. doc-tests (1.100.1)` at `-p nexa-http --test server`
+(`15 passed; 1 failed`); clippy, fmt, build and MSRV were green even in the
+red run. This report's matrix omitted trailing runs of the report commit
+itself — corrected here.
+
+**Diagnosis (evidence-based, not assumed):** the annotation did not carry the
+failing test name (the extraction window missed the `failures:` list), so the
+harness was reproduced locally under CPU stress: **8/24 runs failed — every
+one `graceful_shutdown_drains_an_in_flight_request`**, panicking with
+`ConnectionRefused` at the response expect (`runtime/nexa-http/tests/server.rs:400`).
+The historically documented flake (`concurrent_clients_are_all_served`,
+`left: 79 / right: 80` from the audit session) was **0/24** in the same
+stress — the old attribution is corrected in `docs/testing/TESTING.md`.
+
+**Root cause and fix (commit `2f16219`, non-frozen test code):** the test
+slept a fixed 30 ms before `server.shutdown()`, racing the client's TCP
+connect; under runner load the listener closed before the request arrived.
+The handler now raises an in-flight flag and the test waits for it (2 s
+bound) before shutting down — synchronization replaces the sleep guess.
+**No assertion was weakened** (response must still be 200/"finished", drain
+report clean, elapsed < 3 s, port closed afterwards). Verified: **0/24
+failures under the same stress** (was 8/24), harness 16/0, fmt/clippy clean,
+workspace tests 910/0/0.
+
+**Re-verified CI on `2f16219` (all observed):** Nexa CI 50583978985
+(pull_request) **success** · Nexa CI 50583975555 (push) **success** ·
+Android 9G 50583979000 **success**. `gh run rerun` is unavailable with this
+token ("cannot be rerun"), so fresh push-triggered runs served as the
+re-run evidence.
+
 ## 4. Commits
 
 | Commit | Item | Summary |
@@ -153,6 +188,7 @@ file; 1.97 clippy/fmt/tests re-verified (167/0).
 | `ea15a32` | 3 | OQ-1 split into per-gate steps + failure-tail annotations |
 | `effa600` | 3 | ANSI-proof error extraction in annotations |
 | `eba2fbf` | 3 | `chunks_exact_to_as_chunks` convention allow at the missed nexa-ui site |
+| `2f16219` | 3.1 | deterministic `graceful_shutdown_drains_an_in_flight_request` (user challenge; flake diagnosis + fix) |
 
 ## 5. Remaining carry-overs (honest)
 
@@ -162,13 +198,18 @@ file; 1.97 clippy/fmt/tests re-verified (167/0).
 2. **Vendored-crate warnings** (rustybuzz: dead-code `full`, `unstable_name_collisions`
    on 1.100; ttf-parser: 7 lifetime-syntax warnings) — lint-capped, non-fatal,
    untouched per byte-exactness; revisit on the next vendor refresh.
-3. **F-04b (Hygiene Fix 1):** box the five `large_enum_variant` payloads in
+3. **`concurrent_clients_are_all_served`** retains one historical stress
+   observation (audit session, `left: 79 / right: 80`) but was 0/24 in the
+   Hygiene-2 stress; it stays documented as timing-sensitive, and any repeat
+   failure must be treated as a real failure.
+4. **F-04b (Hygiene Fix 1):** box the five `large_enum_variant` payloads in
    `nexa-ast` when the freeze lifts; then drop the five documented allows;
    also `Key::from_str` trait form and `arrange_flow` signature regroup.
-4. **OQ-3 device/emulator evidence** (APK + emulator/device run) remains the
+5. **OQ-3 device/emulator evidence** (APK + emulator/device run) remains the
    only unmet Phase 9 criterion — unchanged here, out of scope by instruction.
-5. `gh workflow run` dispatch is 403 with this token (push triggers suffice).
-6. `arena-rust-toolchain` installer script lists a nonexistent `data4` package
+6. `gh workflow run` dispatch and `gh run rerun` are unavailable with this
+   token (push-triggered runs serve both purposes).
+7. `arena-rust-toolchain` installer script lists a nonexistent `data4` package
    (metadata's `[all]` extra is correct); cosmetic upstream issue.
 
 ## 6. Phase 10 readiness (updated from audit §7)
@@ -188,13 +229,21 @@ instruction. No Phase 10 work was started here.
 
 ## 7. Final honest assessment
 
-Both items are closed with code/docs and commits (hard gate met: 5 commits,
+Both items are closed with code/docs and commits (hard gate met: 6 commits,
 per-item sections above). The freeze exception was used exactly as approved —
 5 files, 7 sites, 39/38 lines, no semantic change, no reformatting — and is
-recorded in ADR-0030 with its limits. Every green claimed here is
-API-observed (run and job ids cited); nothing was greened by weakening a
+recorded in ADR-0030 with its limits. Nothing was greened by weakening a
 gate: the fmt scoping is a documented policy decision with rationale, the
 clippy gate runs at full strength over the whole workspace, and the one new
 lint treatment follows the repository's own established two-channel
 convention. The one observation gap closed since Hygiene Fix 1: doc-tests are
 now verified passing (pinned toolchain, OQ-1 step `Doc-tests`).
+
+One over-claim was made and corrected in this very report (§3.1): "CI fully
+green" was stated from the `eba2fbf` runs without checking the report
+commit's own trailing runs, one of which hit a real reproducible test race.
+The user caught it; the flaky test is now deterministic (0/24 stress vs
+8/24), and the claim standard going forward is: **every green cited by run
+id, and the trailing run set of each push verified before the next claim.**
+The final trailing set (this report commit's runs) is verified in the
+session's closing message with run ids.
