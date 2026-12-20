@@ -83,7 +83,11 @@ untouched (record-only diff count stays **256**).
   record-only diffs = **256** (unchanged).
 - Workspace aggregate after additions: **913 passed / 0 failed / 0 ignored
   across 78 harnesses** (+3 = 2 new verify tests + 1 new generator test; no
-  losses; 28 rustdoc-limited unchanged).
+  losses). *(Erratum 2026-12-19, Closure Update: this line originally read
+  "28 rustdoc-limited unchanged"; the correct post-addition count is **29**
+  rustdoc-limited doctest targets — the new `nexa-ui-android` crate adds its
+  own Doc-test target (28 = one per documented crate before). Verified from
+  the `cargo test` output in `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §2.)*
 - Workflow YAML parses (job graph: `android-build`, `apk-build`).
 
 **NOT verifiable locally:** the Gradle/AGP/aapt2 build, NDK clang link, and the

@@ -95,3 +95,31 @@ and a STOP/BLOCKED outcome.
 
 **Not claimed:** automated physical-device CI; any arm64 execution evidence
 beyond the owner's manual install; Experiment 9A's measurements.
+
+## 4. Step 2 — `reports/PHASE_09_REPORT.md` status application
+
+**Primary status: `INCOMPLETE` → `PASSED_WITH_DOCUMENTED_LIMITATIONS`**
+(Contract §15 vocabulary). Surgical updates, structure preserved (21 sections):
+
+| Section | Change |
+|---|---|
+| Header | Status line swapped; the former "Mandatory Honesty Notice" replaced by a dated Closure Update notice recording the new closure basis (both evidence classes, run ids) |
+| §1 | Executive summary: Android verification delivered (913/0/0) |
+| §3 | Acceptance table Android criterion: **UNMET (BLOCKED) → MET (`PASSED_WITH_DOCUMENTED_LIMITATIONS`)** with the APK/emulator/artifact evidence + manual-device label |
+| §4 | 9G → Complete (CI-verified); 9I → Android CI verified; 9J → device FPS still unmeasured |
+| §5 | "Blocked" list: Android item moved to resolved (dated) |
+| §7 | Ledger gains the 9G-verify row (913/0/0, 78 targets); doctest note 28 → 29 with the reason |
+| §8 | CI/Android audit rewritten: **VERIFIED — observed green** with run ids 50591046306 / 50591050127 / 50591996320, artifact names + sizes, the manual-device line (**NOT automated CI**), and the explicit remaining-unverified list |
+| §9 | Debug APK size now measured: **5,585,338 bytes** (~5.6 MB artifact) |
+| §11 | Limitations updated to the six closure items (pixel renderer → Phase 10, emulator-only automated CI, no CI-observed arm64 execution, no TalkBack, no release signing, Exp 9A measurements) + the flaky-test entry with pointers |
+| §12 | OQ table: OQ-3 marked resolved |
+| §16 | Risk "workflow not observed" → RESOLVED with run ids |
+| §17 | Repro expectations updated (913/78/29) |
+| §18 | Follow-on branch commit list appended (hygiene + 9G-verify chain) |
+| §20 | Phase 10 **fully unblocked (headless)**; on-screen host rendering of `Scene`/`DisplayList` explicitly Phase 10 scope |
+| §21 | Closure statement rewritten to `PASSED_WITH_DOCUMENTED_LIMITATIONS`, with the limitations cited as exactly what withholds plain `PASSED` |
+
+**Erratum applied to `reports/PHASE_09_9G_VERIFY_REPORT.md` §3** (same commit):
+the "28 rustdoc-limited unchanged" claim is corrected to **29** with the
+mechanism (one Doc-test target per documented crate; `nexa-ui-android` adds
+one) — discovered by the pre-check in §2 of this report.
