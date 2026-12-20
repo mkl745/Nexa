@@ -319,10 +319,11 @@ incl. the frozen front-end view-`for` MIR gap), and this report.
   (JSON v1 fixtures, in-process read-only inspector, no screenshot provenance
   embedding).
 - **Commits (this branch):** step 1 `7f927e4`, step 2 `dcf2597`, step 3
-  `750b650`, step 4 `234ec3e`, step 5 `fa7ed5e`, step 6 (this commit). The
-  step 1-5 hashes are post-reset reconstructions of the lost local originals
-  `8df226a`, `e2a4100`, `b7171d7`, `2396ac9` (see the recovery note); each
-  commit carries its step's code + tests + report section.
+  `750b650`, step 4 `234ec3e`, step 5 `fa7ed5e`, step 6 `40f1b69`, fmt gate
+  fix `66508ce`, clippy `-D warnings` clean-up `93a3401`. The step 1-5 hashes
+  are post-reset reconstructions of the lost local originals `8df226a`,
+  `e2a4100`, `b7171d7`, `2396ac9` (see the recovery note); each commit carries
+  its step's code + tests + report section.
 - **Handoff — is 10C (SVG) unblocked?** Yes. The preview engine produces
   deterministic, provenance-carrying `nexa_ui::Node` trees (plus frames and
   inspector snapshots); a 10C SVG adapter can project the same committed
