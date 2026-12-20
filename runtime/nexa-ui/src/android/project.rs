@@ -168,11 +168,96 @@ pub fn generate_app_build_gradle(cfg: &AndroidProjectConfig) -> String {
     )
 }
 
-/// Generates `settings.gradle.kts`.
+/// Generates `settings.gradle.kts` with the repository wiring AGP needs
+/// (Hygiene note: the 9G-verify extension adds `pluginManagement` /
+/// `dependencyResolutionManagement` — without them a real `assembleDebug`
+/// cannot resolve the Android Gradle plugin from google()).
 #[must_use]
 pub fn generate_settings_gradle(cfg: &AndroidProjectConfig) -> String {
     format!(
-        "rootProject.name = \"{}\"\ninclude(\":app\")\n",
+        "pluginManagement {{\n\
+         \x20   repositories {{\n\
+         \x20       google()\n\
+         \x20       mavenCentral()\n\
+         \x20       gradlePluginPortal()\n\
+         \x20   }}\n\
+         }}\n\
+         dependencyResolutionManagement {{\n\
+         \x20   repositories {{\n\
+         \x20       google()\n\
+         \x20       mavenCentral()\n\
+         \x20   }}\n\
+         }}\n\
+         rootProject.name = \"{}\"\n\
+         include(\":app\")\n",
         cfg.app_name
+    )
+}
+
+/// Android Gradle Plugin version used by [`generate_root_build_gradle`].
+pub const ANDROID_GRADLE_PLUGIN_VERSION: &str = "8.7.3";
+
+/// Generates the root `build.gradle.kts` (plugin versions only; the app
+/// module applies `com.android.application` without a version).
+#[must_use]
+pub fn generate_root_build_gradle() -> String {
+    format!(
+        "plugins {{\n\
+         \x20   id(\"com.android.application\") version \"{ANDROID_GRADLE_PLUGIN_VERSION}\" apply false\n\
+         }}\n"
+    )
+}
+
+/// Generates `gradle.properties` (JVM headroom for AGP; no secrets).
+#[must_use]
+pub fn generate_gradle_properties() -> String {
+    "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\norg.gradle.caching=true\n".to_string()
+}
+
+/// Generates `NexaActivity.java` — the launcher activity declared by
+/// [`generate_android_manifest`]. Loads `lib<native_lib_name>.so`, calls the
+/// JNI entry `verifyNative()` (glue in `nexa-ui-android/jni/jni_bridge.c`),
+/// and reports the result in a `TextView` plus `Log.i("NexaVerify", …)` for
+/// CI logcat checks. Debug-signed APKs only; no keys anywhere.
+#[must_use]
+pub fn generate_activity_java(cfg: &AndroidProjectConfig) -> String {
+    let pkg = &cfg.application_id;
+    let lib = &cfg.native_lib_name;
+    format!(
+        r#"package {pkg};
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import android.widget.TextView;
+
+/** Launcher activity for the Nexa UI verify app (Phase 09 9G-verify). */
+public class NexaActivity extends Activity {{
+    static {{
+        System.loadLibrary("{lib}");
+    }}
+
+    /** Runs the real nexa-ui pipeline on-device; see nexa-ui-android. */
+    private static native String verifyNative();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {{
+        super.onCreate(savedInstanceState);
+        TextView view = new TextView(this);
+        view.setTextSize(16f);
+        view.setPadding(48, 48, 48, 48);
+        String result;
+        try {{
+            result = verifyNative();
+            Log.i("NexaVerify", result);
+        }} catch (Throwable t) {{
+            result = "NEXA_VERIFY_FAIL " + t;
+            Log.e("NexaVerify", result);
+        }}
+        view.setText(result);
+        setContentView(view);
+    }}
+}}
+"#
     )
 }

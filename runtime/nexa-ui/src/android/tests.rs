@@ -1,7 +1,8 @@
 use crate::android::lifecycle::{ActivityEvent, AndroidLifecycleAction, map_activity_event};
 use crate::android::project::{
-    AndroidAbi, AndroidPermission, AndroidProjectConfig, generate_android_manifest,
-    generate_app_build_gradle, generate_settings_gradle,
+    ANDROID_GRADLE_PLUGIN_VERSION, AndroidAbi, AndroidPermission, AndroidProjectConfig,
+    generate_activity_java, generate_android_manifest, generate_app_build_gradle,
+    generate_gradle_properties, generate_root_build_gradle, generate_settings_gradle,
 };
 
 #[test]
@@ -72,4 +73,33 @@ fn project_generation_emits_manifest_gradle_and_abis() {
 fn abi_rust_targets_match_ndk_triples() {
     assert_eq!(AndroidAbi::Arm64V8a.rust_target(), "aarch64-linux-android");
     assert_eq!(AndroidAbi::X86_64.rust_target(), "x86_64-linux-android");
+}
+
+#[test]
+fn project_generation_emits_build_files_and_activity() {
+    let cfg = AndroidProjectConfig::default();
+
+    let settings = generate_settings_gradle(&cfg);
+    assert!(settings.contains("pluginManagement {"));
+    assert!(settings.contains("google()"));
+    assert!(settings.contains("dependencyResolutionManagement {"));
+    assert!(settings.contains("rootProject.name = \"NexaApp\""));
+    assert!(settings.contains("include(\":app\")"));
+
+    let root = generate_root_build_gradle();
+    assert!(root.contains("com.android.application"));
+    assert!(root.contains(ANDROID_GRADLE_PLUGIN_VERSION));
+    assert!(root.contains("apply false"));
+
+    let props = generate_gradle_properties();
+    assert!(props.contains("org.gradle.jvmargs="));
+    assert!(!props.contains("storePassword"));
+
+    let activity = generate_activity_java(&cfg);
+    assert!(activity.contains("package dev.nexa.app;"));
+    assert!(activity.contains("public class NexaActivity extends Activity"));
+    assert!(activity.contains("System.loadLibrary(\"nexa_ui_android\");"));
+    assert!(activity.contains("private static native String verifyNative();"));
+    assert!(activity.contains("Log.i(\"NexaVerify\", result);"));
+    assert!(!activity.contains("NEXA_KEYSTORE"));
 }

@@ -300,6 +300,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-ui-android"
+version = "0.1.0"
+dependencies = [
+ "nexa-ui",
+]
+
+[[package]]
 name = "rustybuzz"
 version = "0.20.1"
 dependencies = [

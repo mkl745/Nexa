@@ -1,14 +1,30 @@
 name: Android 9G Integration
 
+# Phase 09 9G / 9G-verify. Two verification surfaces:
+#   1. android-build — ABI cross-check (nexa-ui for Android targets + SDK-free
+#      android unit tests). Unchanged from 9G (Hygiene F-02 diagnostics).
+#   2. apk-build — builds a REAL debug-signed APK from the 9G project
+#      generators (runtime/nexa-ui/src/android/project.rs) + the nexa-ui-android
+#      native bridge (real nexa-ui pipeline in libnexa_ui_android.so), and
+#      uploads the APK as an artifact.
+#   3. emulator-verify (added by 9G-verify) — boots an API 35 x86_64 emulator
+#      (KVM on GitHub-hosted runners), installs the APK, launches
+#      dev.nexa.app/.NexaActivity, and verifies the app runs (process alive +
+#      NEXA_UI_OK logcat marker emitted by the on-device nexa-ui pipeline) with
+#      evidence artifacts (logcat + screenshot).
+# Signing: debug only. No keystore, no secrets — ever.
+
 on:
   push:
     branches: [ main, "arena/**" ]
     paths:
       - "runtime/nexa-ui/**"
+      - "runtime/nexa-ui-android/**"
       - ".github/workflows/android-9g.yml"
   pull_request:
     paths:
       - "runtime/nexa-ui/**"
+      - "runtime/nexa-ui-android/**"
       - ".github/workflows/android-9g.yml"
   workflow_dispatch:
 
@@ -71,3 +87,84 @@ jobs:
             echo "::error title=android cross-check failed (F-02 diagnostics)::$msg"
             exit "$rc"
           fi
+
+  # ------------------------------------------------------------------
+  # 9G-verify step 1: APK build path. Generates the Android project from
+  # the 9G generators, compiles the real nexa-ui pipeline for both ABIs
+  # (nexa-ui-android staticlib + NDK-clang JNI bridge -> libnexa_ui_android.so),
+  # assembles a debug-signed APK with Gradle, and uploads it.
+  # ------------------------------------------------------------------
+  apk-build:
+    name: Build debug APK from 9G generators (API 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;28.0.12433566"
+
+      - name: Install Rust 1.97.0 with Android targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Generate Android project (9G generators)
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo run -p nexa-ui --example gen_android_app -- "$RUNNER_TEMP/nexa-app"
+          find "$RUNNER_TEMP/nexa-app" -type f | sort
+
+      - name: Build libnexa_ui_android.so (nexa-ui-android + JNI bridge)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.0.12433566
+        run: |
+          set -euo pipefail
+          NDK_PREBUILT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          for abi_target in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
+            abi="${abi_target%%:*}"
+            target="${abi_target##*:}"
+            echo "== building nexa-ui-android for $abi ($target) =="
+            cargo build -p nexa-ui-android --release --target "$target"
+            jniLibs="$RUNNER_TEMP/nexa-app/app/src/main/jniLibs/$abi"
+            mkdir -p "$jniLibs"
+            "$NDK_PREBUILT/bin/${target}26-clang" \
+              -shared -fPIC \
+              -I"$NDK_PREBUILT/sysroot/usr/include" \
+              -Wl,-z,max-page-size=16384 \
+              -o "$jniLibs/libnexa_ui_android.so" \
+              runtime/nexa-ui-android/jni/jni_bridge.c \
+              "target/$target/release/libnexa_ui_android.a" \
+              -llog -ldl -lm
+            ls -la "$jniLibs"
+          done
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Assemble debug APK
+        working-directory: ${{ runner.temp }}/nexa-app
+        run: |
+          set -euo pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          ls -la app/build/outputs/apk/debug/
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/nexa-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
