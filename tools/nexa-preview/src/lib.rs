@@ -29,6 +29,7 @@ pub mod limits;
 pub mod mocks;
 pub mod provenance;
 pub mod subset;
+pub mod svg;
 pub mod tui;
 
 pub use errors::{DiagnosticKind, PreviewDiagnostic};
