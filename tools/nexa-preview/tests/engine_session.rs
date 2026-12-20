@@ -401,7 +401,11 @@ fn frames_and_inspector_snapshots_are_byte_identical_across_runs() {
     let config = counter_config(Some(
         r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
     ));
-    let run = || PreviewSession::compile(COUNTER, config.clone()).unwrap().render(1);
+    let run = || {
+        PreviewSession::compile(COUNTER, config.clone())
+            .unwrap()
+            .render(1)
+    };
     let a = run();
     let b = run();
     assert_eq!(a.frame, b.frame);
