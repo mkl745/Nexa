@@ -8,7 +8,7 @@
 //! synchronously through the pending-call queue at frame boundaries.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use nexa_http::Value as Json;
@@ -18,7 +18,7 @@ use nexa_ui::{Context, Event, HandlerTable, Key, Node, PropValue, State, UiRunti
 use crate::errors::{DiagnosticKind, Placeholder, PreviewDiagnostic};
 use crate::fixtures::StateFixture;
 use crate::interp::{Addr, ClosureVal, InterpCore, InterpError, Value};
-use crate::limits::{Budgets, LimitCounters, LimitExceeded};
+use crate::limits::{Budgets, LimitCounters};
 use crate::mocks::MockRegistry;
 use crate::provenance::{Mode, Provenance};
 
@@ -156,6 +156,7 @@ impl Shared {
 struct EngineBackend<'a> {
     rt: &'a mut UiRuntime,
     shared_rc: &'a Rc<RefCell<Shared>>,
+    program: Rc<MirProgram>,
     store: &'a mut StateStore,
     queue: &'a Queue,
     diagnostics: &'a mut Vec<PreviewDiagnostic>,
@@ -165,7 +166,6 @@ struct EngineBackend<'a> {
     fixture_values: &'a BTreeMap<(String, String), Json>,
     mocks: &'a mut MockRegistry,
     limits: Rc<RefCell<LimitCounters>>,
-    program: Rc<MirProgram>,
 }
 
 /// Backend for handler/hook bodies (state + handler table + mocks; no tree
@@ -173,11 +173,6 @@ struct EngineBackend<'a> {
 struct BodyBackend<'a> {
     store: &'a mut StateStore,
     queue: &'a Queue,
-    diagnostics: &'a mut Vec<PreviewDiagnostic>,
-    placeholders: &'a mut Vec<Placeholder>,
-    component_names: &'a mut BTreeMap<Vec<(u64, Key)>, String>,
-    state_members: &'a BTreeMap<String, Vec<String>>,
-    fixture_values: &'a BTreeMap<(String, String), Json>,
     mocks: &'a mut MockRegistry,
     handlers: &'a HandlerTable,
     limits: Rc<RefCell<LimitCounters>>,
@@ -314,7 +309,7 @@ fn extern_call(
 ) -> Result<Value, InterpError> {
     let arg = args
         .first()
-        .map(|v| crate::interp::value_preview(v))
+        .map(crate::interp::value_preview)
         .unwrap_or_default();
     let mut borrowed = limits.borrow_mut();
     let result = mocks.call(symbol, &arg, &mut borrowed);
@@ -557,7 +552,7 @@ impl crate::interp::Backend for EngineBackend<'_> {
             // Handler/State handle props pack the engine's runtime handle.
             let pv = match (&name, &value) {
                 (_, Value::Handler(h)) => PropValue::Handler(*h),
-                (_, Value::State(i)) => PropValue::State(*i as u64),
+                (_, Value::State(i)) => PropValue::State(*i),
                 _ => pack_prop(kind, &name, &value)?,
             };
             out.push((name, pv));
@@ -907,7 +902,15 @@ pub struct PreviewSession {
     root_args: Vec<Value>,
     config: PreviewConfig,
     mode: Mode,
-    program: Rc<MirProgram>,
+}
+
+impl std::fmt::Debug for PreviewSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewSession")
+            .field("root_component", &self.config.root_component)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PreviewSession {
@@ -1063,7 +1066,6 @@ impl PreviewSession {
             root_args,
             config,
             mode,
-            program,
         })
     }
 
@@ -1130,33 +1132,30 @@ impl PreviewSession {
             let pending = self.shared.borrow_mut().queue.borrow_mut().pop_front();
             let Some(pending) = pending else { break };
             let mut shared = self.shared.borrow_mut();
-            let Shared {
-                core,
-                store,
-                queue,
-                diagnostics,
-                placeholders,
-                component_names,
-                state_members,
-                fixture_values,
-                mocks,
-                handlers,
-                ..
-            } = &mut *shared;
-            let mut backend = BodyBackend {
-                store,
-                queue,
-                diagnostics,
-                placeholders,
-                component_names,
-                state_members,
-                fixture_values,
-                mocks,
-                handlers,
-                limits: Rc::clone(&core.limits),
+            let result = {
+                let Shared {
+                    core,
+                    store,
+                    queue,
+                    mocks,
+                    handlers,
+                    ..
+                } = &mut *shared;
+                let mut backend = BodyBackend {
+                    store,
+                    queue,
+                    mocks,
+                    handlers,
+                    limits: Rc::clone(&core.limits),
+                };
+                core.call_closure(&mut backend, &pending.closure, pending.args)
             };
-            let result = core.call_closure(&mut backend, &pending.closure, pending.args);
             if let Err(e) = result {
+                let Shared {
+                    diagnostics,
+                    placeholders,
+                    ..
+                } = &mut *shared;
                 shared_diag(diagnostics, placeholders, e);
             }
         }
@@ -1204,7 +1203,7 @@ impl PreviewSession {
     }
 
     fn artifact_now(&mut self) -> PreviewArtifact {
-        let mut shared = self.shared.borrow_mut();
+        let shared = self.shared.borrow_mut();
         let (diagnostics, placeholders) = (shared.diagnostics.clone(), shared.placeholders.clone());
         let incomplete = diagnostics
             .iter()
@@ -1361,6 +1360,7 @@ fn run_render(
     let mut backend = EngineBackend {
         rt,
         shared_rc,
+        program: Rc::clone(&core.program),
         store,
         queue,
         diagnostics,
@@ -1370,7 +1370,6 @@ fn run_render(
         fixture_values,
         mocks,
         limits: Rc::clone(&core.limits),
-        program: Rc::clone(&core.program),
     };
     match core.call_fn(&mut backend, body, args) {
         Ok(Value::Node(node)) => Some(node),

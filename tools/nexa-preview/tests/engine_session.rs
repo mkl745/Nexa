@@ -60,15 +60,18 @@ const EXTERN_USER: &str = r#"pub component Status() {
 extern "C" { fn fetch() -> I32; }
 "#;
 
+/// `(kind, ctx, props)` entry produced by walking a committed tree.
+type RowEntry = (String, Context, Vec<(String, PropValue)>);
+
 /// Collect `(kind, ctx, props)` triples recursively.
-fn walk(node: &Node, out: &mut Vec<(String, Context, Vec<(String, PropValue)>)>) {
+fn walk(node: &Node, out: &mut Vec<RowEntry>) {
     out.push((node.kind.clone(), node.ctx.clone(), node.props.clone()));
     for child in &node.children {
         walk(child, out);
     }
 }
 
-fn text_values(nodes: &[(String, Context, Vec<(String, PropValue)>)]) -> Vec<String> {
+fn text_values(nodes: &[RowEntry]) -> Vec<String> {
     let mut out = Vec::new();
     for (kind, _, props) in nodes {
         if kind == "Text" {
@@ -87,10 +90,7 @@ fn text_values(nodes: &[(String, Context, Vec<(String, PropValue)>)]) -> Vec<Str
     out
 }
 
-fn find_button<'a>(
-    nodes: &'a [(String, Context, Vec<(String, PropValue)>)],
-    label: &str,
-) -> Option<Context> {
+fn find_button(nodes: &[RowEntry], label: &str) -> Option<Context> {
     nodes.iter().find_map(|(kind, ctx, props)| {
         if kind != "Button" {
             return None;
@@ -237,7 +237,7 @@ fn the_frames_budget_trips_deterministically() {
     };
     let a = run();
     let b = run();
-    assert_eq!(a.provenance.incomplete, true);
+    assert!(a.provenance.incomplete);
     assert_eq!(a.provenance.to_json_string(), b.provenance.to_json_string());
     assert!(
         a.diagnostics

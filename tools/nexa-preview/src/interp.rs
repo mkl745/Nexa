@@ -478,12 +478,12 @@ impl InterpCore {
                         frame.locals[l.0 as usize] = Value::Never;
                     }
                     StatementKind::Drop(place) => {
-                        let value = self.read_place(&place)?;
+                        let value = self.read_place(place)?;
                         self.drop_value(backend, &value)?;
                     }
                     StatementKind::Assign(place, rvalue) => {
-                        let value = self.eval_rvalue(&rvalue)?;
-                        self.write_place(&place, value)?;
+                        let value = self.eval_rvalue(rvalue)?;
+                        self.write_place(place, value)?;
                     }
                 }
             }
@@ -1252,7 +1252,7 @@ impl InterpCore {
                         names.len()
                     )));
                 }
-                let props = names.iter().cloned().zip(raw.into_iter()).collect();
+                let props = names.iter().cloned().zip(raw).collect();
                 backend.ui_element(&name, &ctx, props)
             }
             RuntimeOp::UiContextChild => {
@@ -1764,7 +1764,7 @@ fn binary_op(op: MirBinaryOp, a: &Value, b: &Value, ty: MirTy) -> Result<Value, 
                         .ok_or_else(|| InterpError::Runtime("arithmetic overflow".to_string()))?
                 }
                 Shl | Shr => {
-                    if y < 0 || y >= 128 {
+                    if !(0..128).contains(&y) {
                         return Err(InterpError::Runtime("shift out of range".to_string()));
                     }
                     if op == Shl {
@@ -1908,10 +1908,10 @@ fn cast(kind: CastKind, value: &Value, target: MirTy) -> Result<Value, InterpErr
             let v = as_i128(value).ok_or_else(|| {
                 InterpError::Runtime(format!("int cast of {}", value_preview(value)))
             })?;
-            if let Some((lo, hi)) = int_bounds(target.clone()) {
-                if v < lo || v > hi {
-                    return Err(InterpError::Runtime("cast overflow".to_string()));
-                }
+            if let Some((lo, hi)) = int_bounds(target.clone())
+                && (v < lo || v > hi)
+            {
+                return Err(InterpError::Runtime("cast overflow".to_string()));
             }
             store_int(v, target)
         }

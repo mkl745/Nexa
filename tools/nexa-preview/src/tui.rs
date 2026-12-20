@@ -167,19 +167,6 @@ fn prop_f64(props: &[(String, PropValue)], name: &str) -> f64 {
         })
 }
 
-fn prop_u32(props: &[(String, PropValue)], name: &str) -> u32 {
-    props
-        .iter()
-        .find(|(n, _)| n == name)
-        .map_or(0, |(_, v)| match v {
-            PropValue::U32(u) => *u,
-            PropValue::U64(u) => *u as u32,
-            PropValue::I64(i) => *i as u32,
-            PropValue::Bool(b) => u32::from(*b),
-            _ => 0,
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

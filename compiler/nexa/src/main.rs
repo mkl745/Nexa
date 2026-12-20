@@ -1442,7 +1442,6 @@ fn cmd_doctor(opts: &GlobalOpts) -> ExitCode {
 /// directory.
 fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     use nexa_preview::engine::{PreviewConfig, PreviewSession};
-    use nexa_preview::errors::DiagnosticKind;
     use nexa_preview::fixtures::StateFixture;
     use nexa_preview::mocks::{MockManifest, MockRegistry};
 
@@ -1481,7 +1480,7 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     let mut fixture = None;
     if let Some(path) = &opts.preview_fixture {
         match std::fs::read_to_string(path) {
-            Ok(text) => match StateFixture::parse(&path.display().to_string(), &text) {
+            Ok(text) => match StateFixture::parse(path.display().to_string(), &text) {
                 Ok(f) => fixture = Some(f),
                 Err(d) => {
                     eprintln!("nexa: {}: {}", path.display(), d.message);
@@ -1497,7 +1496,7 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     let mut mocks = MockRegistry::deny_all();
     if let Some(path) = &opts.preview_mocks {
         match std::fs::read_to_string(path) {
-            Ok(text) => match MockManifest::parse(&path.display().to_string(), &text) {
+            Ok(text) => match MockManifest::parse(path.display().to_string(), &text) {
                 Ok(m) => mocks = MockRegistry::from_manifest(&m),
                 Err(d) => {
                     eprintln!("nexa: {}: {}", path.display(), d.message);
