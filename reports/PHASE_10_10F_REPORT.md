@@ -155,3 +155,77 @@ failed steps).
 
 **Suite before → after (step 2).** nexa-preview 60 → 62; cli_tests 21 →
 25. Final aggregate recorded below.
+
+## Step 3 — Docs and closeout
+
+**Docs.** New `docs/tooling/STUDIO.md` (the Workstream-6 contract: panels
++ structured feeds table, CLI, trust boundary = 10E's verbatim, mode
+honesty incl. the STATIC ANALYSIS badge rule, deferred/OPEN register);
+`docs/release/KNOWN_LIMITATIONS.md` gains the 10F section (read-only
+local-only Studio; LSP editor / NACR recovery / agent API are Phase 11
+and are marked "not available" with no fake content; OQ-UI-22/23 +
+OQ-PRV-01/02 OPEN; static sessions never claim simulation).
+
+## Final verification
+
+- Full suite `cargo test --workspace --offline --no-fail-fast` at the 10F
+  head: **1020/0/0 across 79 `test result: ok` lines + 30 doctest targets**
+  (30 = rustdoc-missing toolchain artifact, recorded since 10B; baseline
+  1008 → +12 new tests exactly: 6 bundle/panel + 2 server + 4 CLI). No
+  regression in any existing suite (viewer goldens, preview/screenshot
+  goldens, all prior suites unchanged).
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: clean.
+- fmt policy respected (10F files rustfmt-clean; frozen/vendored
+  untouched).
+- Manual smoke: `nexa studio app.nx --component Main -o out` renders all
+  panels with manifest/dependency-graph/outline/state content; an invalid
+  manifest key is honestly reported as a failed `manifest` step (E0818);
+  `--serve` reuses the 10E tokenized loopback boundary.
+
+## Commits
+
+| Commit | Step |
+|---|---|
+| `68e77f6` | s1: Studio bundle generator (panels + sanitizer reuse) + 6 tests |
+| `3dffd28` | s2: server doc-table + `nexa studio` CLI + 6 tests |
+| (s3) | docs (`STUDIO.md`, KNOWN_LIMITATIONS) + this closeout |
+
+## Studio-vs-LSP/recovery deferred items
+
+- **LSP-backed editor integration — Phase 11.** Delivered instead: a
+  basic read-only code view (numbered source + sha256) and a symbol
+  outline that is a *projection of the frozen parser's item list*
+  (kind/name/line) — no language-server protocol, no editing, no
+  completion. The Editor (LSP) panel explicitly says "not available".
+- **NACR / recovery engine — Phase 11.** Delivered instead: a
+  "Recovery history" panel that says "Not available" and fabricates
+  nothing (no recovery entries exist in any document).
+- **Agent API — Phase 11.** Not implemented; marked in the structured
+  data document (`deferred.agent_api`).
+
+## OPEN items — deliberately still OPEN
+
+OQ-UI-21 (workflow), **OQ-UI-22** (inspector transport/authorization —
+Studio surfaces session-local snapshots only; no Studio endpoint protocol
+or authorization model chosen), **OQ-UI-23** (fixture codecs/selectors —
+JSON v1 only), OQ-PRV-01 (PNG), OQ-PRV-02 (mutation triggers), OQ-PRV-03
+(hot reload), OQ-PRV-04 (native harness grants). None were resolved or
+worked around.
+
+## Handoff
+
+- **Is the Phase 10 closure report next?** Yes — with 10F complete, all
+  of Workstreams 2–6 (10B–10F) are implemented per the 10A contract and
+  the Phase 10 closure report is the natural next step (it is explicitly
+  out of scope for this task; started only on a new mandate).
+- What 10F unblocked: the staged Studio shell + its structured documents
+  (`nexa.studio.session/v1` / `project/v1` / `outline/v1`) and the
+  generalized local server (`ServerDocs`) for future consumers.
+- What remains blocked: cross-process inspector transport/authorization
+  (OQ-UI-22), fixture codecs/selectors (OQ-UI-23), any preview mutation
+  UI (OQ-PRV-02), PNG (OQ-PRV-01), hot reload (OQ-PRV-03), native harness
+  grants (OQ-PRV-04), and all Phase-11 items (LSP editor, NACR recovery,
+  agent API).
+
+**Status: 10F complete — stopping here per the task ("Stop after the
+report. Do NOT start Phase 10 closure or any Phase 11 workstream.").**
