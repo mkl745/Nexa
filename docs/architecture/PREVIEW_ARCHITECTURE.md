@@ -1,6 +1,13 @@
 # Headless Preview Architecture (TUI, SVG & Web Viewer)
 
-> **Document Status:** Phase 01 Baseline (2026-12-16)  
+> **Document Status:** Phase 01 Baseline (2026-12-16) — **superseded-in-part by
+> [`docs/tooling/PREVIEW_ARCHITECTURE.md`](../tooling/PREVIEW_ARCHITECTURE.md)
+> (Phase 10 W1, 2026-12-20)**, which is the normative preview architecture.
+> This baseline remains background: its §3 JSON preview shape stays the
+> referenced 9D-consumer adapter example (LAYOUT_ENGINE §4.3), and its §4–§7
+> rules are carried forward. Conflicts resolve in favor of the Phase 10
+> document (notably §6's TOML fixture example → STATE_MODEL §16 JSON
+> `nexa.ui.state-fixture/v1`; ADR-0031/0032/0033).  
 > **Covers:** Workstream 11 (Preview Architecture).  
 > **Goal:** Give developers, CI pipelines, and AI agents instant visual & structural UI feedback **without requiring an Android SDK, emulator, GPU, or native mobile compilation**.
 
