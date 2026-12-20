@@ -409,9 +409,11 @@ Implemented 2026-12-19; see `reports/PHASE_09_9E_IMPL_REPORT.md` for the
 full decision ledger (D-1..D-21). What is deliberately **not** claimed:
 
 - **Cross-platform text parity (NFR-LAY-01/01b) is unverified.** The
-  geometry-bit-identical claim requires the Android parity runner; none is
-  available (`COMPATIBILITY_STRATEGY.md` §3, ADR-0014/OQ-3). T-PAR-TXT is
-  deferred with it. The claim's *inputs* are pinned instead: vendored
+  geometry-bit-identical claim requires the Android parity runner and a
+  cross-host comparison run; none has been executed. (An Android CI
+  environment exists since OQ-3 resolved 2026-12-19 — API 35 emulator + owner
+  device — but the parity *runner* is still unbuilt, so T-PAR-TXT stays
+  deferred.) The claim's *inputs* are pinned instead: vendored
   rustybuzz 0.20.1 + unicode-bidi 0.3.18 + unicode-linebreak 0.1.5 and the
   10-face Noto subset stack, all with recorded sha256s
   (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
@@ -430,10 +432,13 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   `None` in the Semantics IR, and `TextField` cannot be disabled.
 - **Focus restoration is not implemented.** Focus loss on unmount clears to
   none (OQ-A11Y-03 decision); no nearest-ancestor restoration exists.
-- **No device or screen-reader verification.** No accessibility behaviour has
-  been seen on a device; platform mapping (9G) and Tier 2 verification
-  (OQ-A11Y-05) are open, and `ACCESSIBILITY.md` §12's non-claims stand. No
-  WCAG/VPAT/conformance claim is made.
+- **No screen-reader verification.** Accessibility behaviours have never been
+  observed under TalkBack or any screen reader (OQ-A11Y-05 open). The verify
+  app computes the Semantics IR on-device (its diagnostics appear in the CI
+  `NEXA_UI_OK` summary), but that is engine output, not a screen-reader
+  session; platform mapping (9G) and Tier 2 verification remain open, and
+  `ACCESSIBILITY.md` §12's non-claims stand. No WCAG/VPAT/conformance claim
+  is made.
 - **Theme values are placeholders.** The default palette is explicitly not a
   design deliverable (two disabled-text values adjusted for the §8 ≥3:1
   floor, impl decision D-10); custom brand themes cannot be loaded
@@ -475,3 +480,40 @@ Consequences and honesty notes:
   -- -D warnings` runs over the whole workspace and is green (Hygiene Fix 2,
   ADR-0030). Any new clippy warning in a frozen crate is again `BLOCKED`
   under the normal freeze rule.
+
+## Phase 09 closure — Android verification limitations (2026-12-19/20)
+
+Phase 9 is closed **`PASSED_WITH_DOCUMENTED_LIMITATIONS`**. The Android
+criterion is verified (CI runs 50591046306 / 50591050127 / 50591996320: debug
+APK built from the 9G generators + SDK/NDK + Gradle, installed and launched on
+an API 35 x86_64 emulator, `NEXA_UI_OK` on-device engine marker; plus an
+owner-reported manual physical-device install — human verification, **not**
+automated CI). The limitations that keep the status below plain `PASSED`, and
+that any consumer of the Android deliverable must know:
+
+- **No on-screen pixel host renderer until Phase 10.** The verify app runs the
+  real engine and displays its result via a `TextView`; rasterizing the
+  `Scene`/`DisplayList` onto a surface is Phase 10 scope. Nothing in this
+  deliverable demonstrates pixel output of the Nexa scene.
+- **Automated CI is emulator-only** (API 35 x86_64). There is no automated
+  physical-device CI; the physical-device install is owner-reported manual
+  verification and is always labelled as such in the reports.
+- **No CI-observed arm64 execution evidence.** The emulator executes the
+  x86_64 native library; `arm64-v8a` is built from the same source and its
+  only execution evidence is the owner's manual install.
+- **No TalkBack / screen-reader sessions** (see the 9E section above;
+  OQ-A11Y-05 stays open).
+- **No release signing / AAB / Play distribution.** Debug keystore only — no
+  signing keys or secrets exist in the repository (standing rule).
+- **Experiment 9A measurements were never executed** (JNI bridge overhead,
+  stripped `.so` size + 16 KB ELF alignment, RTL shaping quality; NDK r30
+  protocol in ADR-0014). The APK build used NDK r28. These are recorded as
+  unmeasured, not claimed; they are a follow-up, not a Phase 9 gate.
+
+**Resolved during closure (recorded for history, not a current limitation):**
+the intermittent `nexa-http` flake
+(`the_per_connection_request_cap_is_enforced`) was root-caused (one `read(512)`
+per request vs the server's two-write responses) and fixed test-side
+2026-12-20 (assertions unchanged; 40/40 stress + 913/0/0 full suite). The
+three flaked CI run ids and the full analysis stay in `docs/testing/TESTING.md`
+and `reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6.

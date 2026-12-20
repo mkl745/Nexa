@@ -204,3 +204,19 @@ break are byte-identical to before.
 (Environment-dependent limitations) alongside the earlier
 `graceful_shutdown` record. The history is not erased: the three flaked run
 ids remain cited here and in TESTING.md.
+
+## 7. Step 5 — `docs/release/KNOWN_LIMITATIONS.md`
+
+- The stale 9E bullets refreshed (factual updates only, non-claims preserved):
+  cross-platform text parity — the "no Android runner available (…OQ-3)"
+  clause updated to "runner environment exists (OQ-3 resolved 2026-12-19) but
+  the parity runner/comparison is unbuilt and unexecuted, T-PAR-TXT stays
+  deferred"; the a11y bullet now distinguishes on-device Semantics-IR output
+  from a screen-reader session (none ever run).
+- **New section "Phase 09 closure — Android verification limitations
+  (2026-12-19/20)":** the closure verdict + evidence split (CI emulator runs
+  vs owner-reported manual device install) and the six standing limitations
+  (no pixel host renderer until Phase 10; emulator-only automated CI; no
+  CI-observed arm64 execution; no TalkBack; no release signing; Exp 9A
+  measurements unexecuted), plus the resolved-flake history note (run ids
+  retained).
