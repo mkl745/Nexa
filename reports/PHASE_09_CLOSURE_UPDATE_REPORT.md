@@ -2,8 +2,8 @@
 
 - **Phase:** 09 · **Task:** Closure Update (apply `reports/PHASE_09_9G_VERIFY_REPORT.md` §6)
 - **Branch:** `arena/54a23819-nexa` (base `7b9faed`; code head of record at task start: `f65ee4a`)
-- **Date:** 2026-12-19
-- **Status (Contract §15):** see §10 (filled at completion)
+- **Date:** 2026-12-19/20
+- **Status (Contract §15):** **`PASSED`** (see §10)
 
 Verdict vocabulary: PASSED / PASSED_WITH_DOCUMENTED_LIMITATIONS / INCOMPLETE /
 BLOCKED. Claim standard: every CI green cited by run id at a specific SHA;
@@ -242,6 +242,70 @@ across 78 `test result` targets**; `rustfmt --check` clean;
 (resolved-history note), `PROJECT_AUDIT.md` addendum item 2, and
 `PHASE_09_REPORT.md` §11 (any future reappearance = real failure, not a known
 flake).
+
+## 8. Step 6 — Phase 10 (headless) unblocked confirmation
+
+**Confirmed: Phase 10 (headless) is fully unblocked.** With this closure
+applied, no gate, finding, or open question blocks starting it:
+
+- Phase 09 closed **`PASSED_WITH_DOCUMENTED_LIMITATIONS`** (its mandatory
+  Android criterion met); the recorded limitations (§7's section in
+  `KNOWN_LIMITATIONS.md`) are deliverable facts, not blockers.
+- F-01..F-05 and F-08 resolved with observed evidence (§5 table); the
+  remaining frozen-clippy policy is standing policy (ADR-0030), not an open
+  defect. OQ-3 resolved (§3). OQ-1's policy gate, the fmt policy, clippy
+  `-D warnings`, docs links, and the full test suite (913/0/0) are green at
+  the closure heads (§9).
+- The verified Phase 9 APIs are the Phase 10 contract: 9C `LayoutIr`, 9D
+  `Scene`/`DisplayList`/`Renderer`, 9E text/theme/a11y, 9F
+  `NavStack`/`AnimationClock`.
+- **Scope reminder (unchanged by this closure):** on-screen host rendering of
+  `Scene`/`DisplayList` (surface rasterization on Android/iOS/desktop hosts)
+  is **Phase 10 work** and remains unimplemented; the Phase 9 verify app is
+  not a pixel renderer. Device-side verification tooling is available (CI
+  emulator + owner device) for Phase 10's device track.
+
+**No Phase 10 implementation was started in this task** (STOP honored).
+
+## 9. CI observation ledger — Closure Update commits (standing rule: verified at each head)
+
+| Commit (step) | Nexa CI · push | Nexa CI · pull_request | Android 9G · pull_request |
+|---|---|---|---|
+| `e19d037` (step 1) | 50595206490 ✅ | 50595212086 ✅ | 50595212115 ✅ |
+| `53eddb8` (step 2) | 50595407808 ✅ | 50595413133 ❌ = reliability flake, 4th/last pre-fix occurrence (§6 table) | 50595413162 ✅ |
+| `454a7d8` (step 4) | 50596095833 ❌ = `concurrent_clients` teardown race surfaced (§6.1) | 50596101511 ✅ | 50596101537 ✅ |
+| `da0005d` (step 3) | 50596333491 ✅ | 50596336961 ✅ | 50596337072 ❌ = transient *Assemble debug APK* step (identical Android sources to green runs; generators + `.so` steps green; error text not retrievable — log blobs blocked) |
+| `28f019d` (step 5) | 50596440339 ✅ | 50596444171 ✅ | 50596444224 ❌ = same transient *Assemble debug APK* step |
+| `8f76095` (§6.1 flake fixes) | 50597353011 ✅ | 50597356512 ✅ | 50597356513 ✅ — **all green at the head containing both flake fixes** (the fixed tests execute in these runs) |
+| step-6 report commit (this) | recorded post-push in the PR description | " | " |
+
+Every red above is itemized with its cause; none is masked. The two Android
+transients (`da0005d`, `28f019d`) failed at the *Assemble debug APK* step on
+inputs byte-identical (for the Android build) to the green runs at
+`e19d037`/`454a7d8`/`8f76095` — observed transient infra, recorded here; a
+reappearance on identical inputs should be investigated as infra flake.
+
+## 10. Final verdict
+
+**Verdict (Contract §15): `PASSED`.**
+
+- All six steps delivered; every step's changes landed as commits with their
+  report sections (HARD GATE met — 7 commits total, including the §6.1
+  flake-fix follow-up and this finalization).
+- Pre-check gate matched the latest report baseline exactly (913/0/0 across
+  78 `test result` targets), with the baseline discrepancy and the doctest
+  count erratum documented prominently in §2.
+- Honesty rules held throughout: CI emulator evidence (run ids) and the
+  owner-reported manual physical-device install are never mixed; no automated
+  physical-device CI is claimed; Experiment 9A's measurements are an explicit
+  non-claim; both test flakes keep their full histories (flaked run ids
+  retained) and are fixed with assertions unchanged, not hidden or skipped.
+- Documented deviations: commit order of steps 3/4 swapped (§5/§6 notes);
+  task parenthetical 910/0/0/28 superseded by 913/0/0/78+29 (§2); one
+  pre-existing report imprecision erratum'd (§4).
+- Nothing is BLOCKED. Phase 10 is unblocked and **not started**.
+
+**Stop here as instructed.**
 
 ## 7. Step 5 — `docs/release/KNOWN_LIMITATIONS.md`
 
