@@ -20,6 +20,7 @@
 //! byte-identical outputs (verified by `determinism_key`).
 
 pub mod digest;
+pub mod engine;
 pub mod errors;
 pub mod fixtures;
 pub mod interp;

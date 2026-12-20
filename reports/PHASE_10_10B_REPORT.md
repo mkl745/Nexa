@@ -165,3 +165,73 @@ modeling); preview event payload encoding is JSON bytes (preview-internal).
 lines, 30 `Doc-tests` targets)** (24 unit + 14 integration tests in
 nexa-preview; empirical log `/tmp/10b_step3.txt`).
 
+## Step 4 — Preview engine: schedule-compute/execute over the real nexa-ui runtime
+
+**Deliverables.** `tools/nexa-preview/src/engine.rs` — the preview session
+engine (`PreviewSession::compile` → `render` → `dispatch_event`/`tick`), driving
+the **real** `nexa_ui::UiRuntime` through the bounded interpreter with
+component render fns registered as render callbacks and **schedule-compute/
+execute — never `ui::run`** (§7 closed forever):
+
+- **State slots** use the real `State<T>` dependency machinery end to end: a
+  copyable `SlotVal(u64)` token type keeps the exact `get/set/replace/with/
+  update` semantics (init writes the store without dirtying; `set`/`replace`/
+  `update` commit reserve a new value slot + `handle.set` — one dirty; `get` is
+  the read edge; `with` is a temporary shared-ref borrow; `update` reads the
+  store mirror with no read edge). Fixture overrides apply at `ui_state_init`
+  time (STATE_MODEL §16) via the `(component, member)` target recorded from the
+  AST state-member order.
+- **Handler/hook bodies** run through a pending-call queue (`Rc<RefCell<
+  VecDeque>>`) drained at frame boundaries with a `BodyBackend` (state +
+  handler table + mocks — element construction is render-time only and is
+  refused there as `UnsupportedInPreview`). `UiHandlerNew` registers erasing
+  closures on the real `HandlerTable`; `UiHandlerCall` routes through it — the
+  same path `event_dispatch` uses.
+- **Rendering:** `component_register` (mirroring the emit path's component
+  wrap: render entry at fn start, commit at Return, abort on error) registers
+  the body fn so `schedule_execute` re-renders dirty instances independently
+  (STATE_MODEL §5). Props pack per the emit.rs mapping (str/String→Str,
+  F32/F64/Bool, signed→I64, unsigned/Char→U64, **fieldless enum tags→U32**,
+  Option→tag test, Vec<Node>→Nodes, state/handler→handles); root props arrive
+  as JSON v1 literals shaped like the declared params (ref params wrapped as
+  caller-made references).
+- **Budgets:** frames charged in `tick()`, events in `dispatch_event`, steps/
+  depth/heap/mock-calls through the shared `Rc<RefCell<LimitCounters>>`; every
+  trip produces `PreviewLimitExceeded` + `incomplete:true` deterministically.
+- **Artifacts** carry the mandatory `nexa.preview.provenance/v1` envelope with
+  `determinism_key` sealed over the run's inputs (root, props, fixture,
+  viewport, dir, tick policy, budgets).
+
+**Implementation notes (recorded for the design log).** The MIR closure
+calling convention refines the 10A notes: the `nx_fn_closure_N` body binds
+`_1: &mut env` **only when the closure captures** — captureless bodies (`|| 0`)
+take just the call params; `call_closure` now adapts by arity (env passed iff
+`arg_count == params + 1`). The component-wrap ctx probe indexes
+`locals[1..1+arg_count]` (the return slot at `_0` is excluded).
+
+**Front-end boundary (documented, frozen — not worked around).** `for`-loop
+children in **view** position do not survive MIR lowering today (E0913 in the
+children desugaring; `for` over ranges/Vecs lowers fine in plain fn bodies).
+Dynamic keyed lists from view-for are therefore unreachable from source; the
+engine still evaluates keyed contexts (`UiContextKeyed`/`UiKey*`) and
+`Vec<Node>` children when the MIR carries them (tables/lists render as
+structured children — covered by tests). Recorded in KNOWN_LIMITATIONS.
+
+**Tests** (`tools/nexa-preview/tests/engine_session.rs`, 10 tests):
+component render through the real runtime with fixture state (values, props,
+conditional children); click event → handler body → state change →
+schedule-execute re-render (frame text changed); table/list rendering (3×2
+keyed children with exact cell values); unmocked extern → `MockNotConfigured`;
+mocked extern answers declared values; frames budget and events budget trip
+deterministically (identical provenance across runs); identical inputs →
+byte-identical provenance + identical rendered text; out-of-subset console
+write in a handler → `UnsupportedInPreview` + placeholder (never silent);
+element prop schemas match the Builtins declaration order for every rendered
+element (schema cross-check vs `nexa_sema::builtins`).
+
+**Suite before → after.** 951/0/0 (78 `test result` lines + 30 doctest
+targets) → **960/0/0 (79 `test result` lines + 30 doctest targets)**;
+nexa-preview now 24 unit + 14 interp-core + 10 engine-session tests.
+(Doctest targets are counted, not run: the local toolchain has no rustdoc;
+CI runs them.) Documented lint exception: none new.
+
