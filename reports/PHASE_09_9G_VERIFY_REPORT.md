@@ -2,8 +2,7 @@
 
 **Phase:** 09 · **Step:** 9G-verify
 **Branch:** `arena/54a23819-nexa` (base `7b9faed`)
-**Status:** **IN PROGRESS** — this section is filled per hard-gate step; §5–§7
-are completed after CI runs are observed. Final status is in §7.
+**Status (Contract §15 vocabulary):** **`PASSED_WITH_DOCUMENTED_LIMITATIONS`**
 
 Verdict vocabulary: PASSED / PASSED_WITH_DOCUMENTED_LIMITATIONS / INCOMPLETE /
 BLOCKED. No green claim without an observed run id at the branch head SHA.
@@ -184,42 +183,190 @@ was observed at `db65188`: the Android workflow did not trigger on push).
 
 ## 5. Observed CI runs (ids, URLs, log excerpts)
 
-_(Filled after the pushes are observed via the checks API. Claim discipline:
-green runs are cited by run id at the branch head SHA; anything not observed is
-reported as "committed; run unobserved", never as green.)_
+Claim standard: every green cited by run id at a specific SHA; both `push` and
+`pull_request` triggers observed; nothing "unobserved" is claimed green.
+Run URLs follow `https://github.com/mkl745/Nexa/actions/runs/<id>`.
+
+### 5.1 `b6d0ef8` — first observation (APK build path)
+
+| Workflow / job | push run 50587197435 | pull_request run 50587200207 |
+|---|---|---|
+| Android · `apk-build` (NEW) | **success** — artifact `nexa-verify-apk` = 5,585,351 bytes | **success** |
+| Android · `android-build` (unchanged) | success | success |
+| Nexa CI · MSRV floor (1.97.0) | failure (exit 101) | failure (exit 101) |
+| Nexa CI · OQ-1 (1.100.1) incl. full tests | success | success |
+
+### 5.2 `db65188` — MSRV observability; the flake named
+
+| Workflow / job | push run 50588323441 | pull_request run 50588326202 |
+|---|---|---|
+| Nexa CI · MSRV floor (1.97.0) | failure — annotation names **`nexa-http --test reliability`: `the_per_connection_request_cap_is_enforced`** (6 passed; 1 failed) | **success** |
+| Nexa CI · OQ-1 (1.100.1) | failure — same test (`test result: FAILED. 6 passed; 1 failed` → `-p nexa-http --test reliability`) | **success** |
+| Android workflow | not triggered (commit touches neither runtime paths nor android-9g.yml) | success |
+
+Same SHA, push red / PR green — the intermittency signature. Failure excerpt
+(from the check annotation, ANSI-stripped):
+
+```
+---- the_per_connection_request_cap_is_enforced stdout ----
+thread 'the_per_connection_request_cap_is_enforced' panicked at
+  runtime/nexa-http/tests/reliability.rs:260:5:
+assertion `left == right` failed: the cap must close the connection after 3 requests
+  left: 2
+ right: 3
+```
+
+Local characterization (this sandbox, rustc 1.97.0): 0/30 failures in
+isolation, 0/30 with the full suite at `RUST_TEST_THREADS=4` — the race needs
+loaded-runner conditions. The test writes the next pipelined request before
+draining the previous response with single `read()` + `contains("200 OK")`
+counting; a close-time RST or a coalesced/split read drops or merges the third
+response count (matches `left: 2`). **Pre-existing** (nexa-http, untouched by
+this task's commits); fix proposed as handoff in §8, not executed here.
+
+### 5.3 `bb91de2` / `c8dcb88` — emulator iterations (both failed; root causes found)
+
+| SHA | runs | `apk-build` | `emulator-verify` |
+|---|---|---|---|
+| `bb91de2` | 50589195467 (push) + 50589201605 (PR) | success ×2 | **failure** ×2 — `The process '/usr/bin/sh' failed with exit code 1` at ~90 s, no evidence dir |
+| `c8dcb88` | 50590034185 (push) + 50590038841 (PR) | success ×2 | **failure** ×2 — same signature |
+
+Root cause (from the action's source on github.com — `script-parser.ts` splits
+the `script:` input per newline and `main.ts` runs each line in its own
+`sh -c`): multi-line scripts lose variables/blocks; `mkdir -p "$EVID"` ran
+with unbound `EVID` → `mkdir -p ""` → exit 1. Fix `d448ed5`: single-line
+`script: bash .github/scripts/android-emulator-verify.sh`. Details in §4.
+
+### 5.4 `d448ed5` — VERIFIED GREEN at the code head (both triggers)
+
+| Workflow / job | push run 50591046306 | pull_request run 50591050127 |
+|---|---|---|
+| Android · `android-build` | **success** | **success** |
+| Android · `apk-build` | **success** — artifact `nexa-verify-apk` = 5,585,338 bytes | **success** |
+| Android · `emulator-verify` | **success** (job 156105477714) | **success** (job 156105518376) |
+| **Nexa CI** (push 50591046318 / PR 50591050123) | **success** (all jobs) | **success** (all jobs) |
+
+`emulator-verify` success means the script's gates all passed on the API 35
+x86_64 emulator: APK installed (`adb install -r`), `dev.nexa.app/.NexaActivity`
+launched (`am start -W`), **process alive** (`pidof dev.nexa.app` non-empty),
+and the **`NEXA_UI_OK` logcat marker from the on-device nexa-ui pipeline
+found** (`grep -qF NEXA_UI_OK`), with evidence uploaded:
+
+- `nexa-verify-evidence` = **719,406 bytes** (artifact id 17351975932):
+  `logcat.txt`, `pid.txt`, `verify-screenshot.png` (run 50591046306).
+- `nexa-verify-apk` = **5,585,338 bytes** (artifact id 17351822328).
+
+Log excerpt available to any GitHub client from the job summary page (the
+script's final line prints the marker); artifact **contents** are hosted on
+GitHub artifact blob storage, which this sandbox cannot fetch (same
+restriction as run-log blobs) — the user can download both artifacts from the
+run pages above. No run of any kind is claimed green without the ids in this
+section.
 
 ## 6. OQ-3 status proposal and Phase 9 closure recommendation (REPORT-ONLY)
 
-_(Filled in the final section after §5. This report does not edit
-reports/PHASE_09_REPORT.md or any OQ entry — proposals only.)_
+**Not applied anywhere in this commit** — `reports/PHASE_09_REPORT.md` and
+`reports/PROJECT_AUDIT.md` are deliberately untouched; these are proposals for
+a separate decision.
+
+**OQ-3** ("Android SDK/NDK/emulator unavailable; Android CI run unverified →
+observed failing (F-02)"; resolution criterion: *fix workflow/toolchain wiring;
+run to green; then device/emulator run*):
+
+> **Proposed status: RESOLVED.** android-9g.yml is green at `d448ed5` on both
+> triggers (runs 50591046306 / 50591050127): cross-check green (F-02's fix
+> held), a real debug-signed APK built from the 9G generators + SDK/Gradle
+> (artifact `nexa-verify-apk`), and an **emulator run performed and verified**
+> (API 35 x86_64, install → launch → process alive → `NEXA_UI_OK` on-device
+> engine marker → evidence artifacts). The F-02 "observed failing" entry is
+> superseded by these run ids.
+
+**Phase 9 mandatory criterion** ("a real Nexa UI application builds and runs on
+a verified Android environment"):
+
+> **Proposed: criterion MET at the emulator level** — the application is a real
+> Nexa UI application (generated project + `libnexa_ui_android.so` embedding
+> the full nexa-ui pipeline: composition, 9E shaping, 9C integer layout, 9D
+> scene/display list with A11Y focus, semantics IR, 9F navigation), and the
+> verified environment is a booted API 35 emulator on a KVM-capable
+> GitHub-hosted runner.
+
+**Phase 09 closure (PHASE_09_REPORT.md primary status):**
+
+> **Proposed: `INCOMPLETE` → `PASSED_WITH_DOCUMENTED_LIMITATIONS`.**
+> Documented limitations that remain honest and out of the claim:
+> 1. **Physical-device testing never performed** (emulator only; the APK's
+>    arm64-v8a libraries are built from the same source but only x86_64 was
+>    executed).
+> 2. **The Nexa display list is not rasterized to on-screen pixels** — the
+>    on-device app runs the engine and displays its verification result in a
+>    `TextView`; the host renderer/surface layer is Phase 10 work.
+> 3. **TalkBack/on-device accessibility** still unexercised (9E semantics IR is
+>    computed on-device, per the marker counts, but no screen-reader session).
+> 4. Release/AAB signing and Play distribution remain out of the 0.1.0 stop
+>    line (debug-signed APK only).
+> The pre-existing `nexa-http` reliability flake (§5.2) is orthogonal to the
+> Android criterion; it is named, characterized, and handed off (§8) — it does
+> not bear on the Phase 9 criterion either way.
 
 ## 7. Final verdict for 9G-verify + what is NOT verified
 
-_(Final.)_ **Status: IN PROGRESS** until §5–§6 are filled.
+**9G-verify: `PASSED_WITH_DOCUMENTED_LIMITATIONS`.** Both hard-gated steps
+landed with observed CI evidence at `d448ed5` (APK build path §3+§5.1/§5.4;
+emulator run path §4+§5.4): a real Nexa UI application **builds** (debug APK
+from the 9G generators + NDK + Gradle) and **runs** (installed and launched on
+an API 35 x86_64 emulator; process alive; on-device `NEXA_UI_OK` engine
+marker), with artifacts for independent inspection. Every intermediate red run
+is documented with its root cause and fix (§3.1, §4, §5.3) — no failure was
+hidden and no unobserved run was claimed green.
 
-Explicitly out of scope / never claimed here:
-- **Physical-device testing** (emulator only; may remain a documented
-  limitation of Phase 9).
-- **Pixel rendering of the Nexa scene on-screen** — the on-device app runs the
-  real engine (composition → shaped text → integer layout → scene → display
-  list → semantics → nav) and displays the engine's verification result in a
-  `TextView`; rasterizing the display list to a surface is the Phase 10 host
-  renderer. The APK visibly shows only the marker text.
-- **arm64 execution** — the APK contains arm64-v8a + x86_64 libraries (built
-  from the same source); the emulator executes the x86_64 copy.
-- Release/AAB signing, Play distribution, adapter-sdk JARs (0.1.0 is the
-  documented Phase 9 stop line).
+**NOT verified (explicit non-claims):**
+- **Physical-device testing** — emulator only. May remain a documented
+  limitation of Phase 9 (see §6).
+- **Pixel rendering of the Nexa scene on-screen** — the app runs the real
+  engine (composition → shaped text → integer layout → scene → display list →
+  semantics → nav) and shows the engine's verification result in a `TextView`;
+  rasterizing the display list to a surface is the Phase 10 host renderer.
+- **arm64 execution** — the APK contains arm64-v8a + x86_64 libraries; the
+  emulator executed the x86_64 copy.
+- **Release/AAB signing, Play distribution, adapter-sdk JARs** (0.1.0 stop
+  line).
+- **Artifact/log contents** are on GitHub blob storage, unreachable from this
+  sandbox; they are downloadable from the run pages in §5.4.
+- **`nexa-http --test reliability` flake** (§5.2): pre-existing, named,
+  intermittently red at `b6d0ef8`/`db65188`, green at `d448ed5`; not fixed in
+  this task (out of scope — handoff below).
 
 ## 8. Reproducible plan / handoff
 
+**Repro (fully green path at `d448ed5`):**
 1. Local: `cargo test --workspace --offline --no-fail-fast` (expect 913/0/0,
-   78 harnesses) + `cargo test -p nexa-ui-android`.
-2. CI: push to `arena/54a23819-nexa`; `android-9g.yml` runs `android-build`
-   (unchanged cross-check), `apk-build` (APK artifact `nexa-verify-apk`),
-   `emulator-verify` (boot API 35 x86_64, install, launch, verify
-   `NEXA_UI_OK`, evidence artifacts `nexa-verify-evidence`).
-3. Evidence to collect per run: run ids/URLs for `push` AND `pull_request` at
-   the head SHA, job conclusions, and the verify log lines (marker + pid).
-4. If the emulator job cannot run/complete: the exact failure (runner/KVM/
-   arch/SDK/Gradle) is recorded in §5 and the sub-item verdict is BLOCKED with
-   the gap and this plan — no verified-Android claim without evidence.
+   78 harnesses; 28 rustdoc-limited doctest targets) + `cargo test -p
+   nexa-ui-android` + `cargo test -p nexa-ui --lib android::tests`.
+2. CI: any push touching `runtime/nexa-ui/**` or `runtime/nexa-ui-android/**`
+   runs `android-9g.yml`: `android-build` (ABI cross-check), `apk-build`
+   (artifact `nexa-verify-apk`), `emulator-verify` (API 35 x86_64: install →
+   launch → `pidof` → `NEXA_UI_OK` logcat marker → artifact
+   `nexa-verify-evidence`).
+3. Evidence per run: run ids/URLs for `push` AND `pull_request` at the head
+   SHA, job conclusions, artifacts (name + size via the API; contents from the
+   run page), and the verify log's `NEXA_UI_OK` line.
+
+**Handoff items (not executed in this task):**
+1. **`nexa-http --test reliability` flake** (`the_per_connection_request_cap_is_enforced`,
+   `runtime/nexa-http/tests/reliability.rs:222-261`): pre-existing race — the
+   test writes the next pipelined request before draining the previous
+   response and counts with a single `read()` + `contains("200 OK")`; a
+   close-time RST or coalesced read drops/merges the third response
+   (observed `left: 2, right: 3` at `b6d0ef8` §3.1 and `db65188` §5.2; 0/60
+   local stress). Proposed fix (test-side, no server change, no assertion
+   weakening): drain each response to completion before writing the next
+   request (or accumulate the full stream and count
+   `HTTP/1.1 200 OK` occurrences), keeping the "cap closes after 3" and
+   "exactly 3 served" assertions.
+2. **OQ-3 / Phase 9 closure application** (§6): the exact status edits to
+   `reports/PROJECT_AUDIT.md` (OQ-3 row) and `reports/PHASE_09_REPORT.md`
+   (primary status) are drafted in §6 and await a separate decision — this
+   report intentionally does not edit either file.
+3. **Physical-device + TalkBack verification** — the natural next platform
+   step (documented limitation; see §6/§7).
