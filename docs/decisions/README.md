@@ -41,3 +41,4 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0027](ADR-0027-semantics-ir-and-a11y-requirement-wording.md) | Semantics IR Beside the Layout IR, and the NFR-A11Y-01 Wording Revision (resolves OQ-RND-02) | **Proposed** (design only; acceptance pending) | Phase 09 (9E) |
 | [ADR-0028](ADR-0028-vendored-rustybuzz-text-shaper.md) | Text Shaper Delivery: Vendored Pure-Rust `rustybuzz` (HarfBuzz Port) (resolves OQ-TXT-02) | **Proposed** (experiment complete; acceptance pending) | Phase 09 (9E) |
 | [ADR-0029](ADR-0029-navigation-stack-and-deterministic-animation-timing.md) | Value-Based Navigation Stack and Deterministic Fixed-Point Animation Timing | **Proposed** (design only; acceptance pending) | Phase 09 (9F) |
+| [ADR-0030](ADR-0030-narrow-freeze-exception-clippy-remediation.md) | Narrow Freeze Exception: Clippy `-D warnings` Remediation in Frozen Front-End Crates (7 lints only) | **Accepted** | Hygiene Fix 2 |

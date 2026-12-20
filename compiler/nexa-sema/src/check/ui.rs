@@ -363,11 +363,8 @@ impl<'a, 'b> FnChecker<'a, 'b> {
     /// `String`, or a user `impl From<K> for ui::Key`.
     fn key_conv_ok(&mut self, k: TyId) -> bool {
         let mut t = k;
-        loop {
-            match self.analyzer.model.types.deep_resolved(t) {
-                Ty::Reference(_, inner) => t = inner,
-                _ => break,
-            }
+        while let Ty::Reference(_, inner) = self.analyzer.model.types.deep_resolved(t) {
+            t = inner;
         }
         let form = self.analyzer.model.types.deep_resolved(t);
         if matches!(

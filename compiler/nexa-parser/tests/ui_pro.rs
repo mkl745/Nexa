@@ -646,15 +646,14 @@ fn canon_block(block: &Block, out: &mut String) {
     if let Some(tail) = &block.tail {
         out.push_str(" tail ");
         canon_expr(tail, out);
-    } else if trailing_semi {
-        if let Some(Stmt {
+    } else if trailing_semi
+        && let Some(Stmt {
             kind: StmtKind::Expr { expr, .. },
             ..
         }) = block.statements.last()
-        {
-            out.push_str(" tail ");
-            canon_expr(expr, out);
-        }
+    {
+        out.push_str(" tail ");
+        canon_expr(expr, out);
     }
     out.push_str(" }");
 }

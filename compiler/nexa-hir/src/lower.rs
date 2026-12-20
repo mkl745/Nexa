@@ -598,11 +598,13 @@ impl<'a> LowerCtx<'a> {
                 span: component_span,
             };
             let root_key = self.ui_key_none(component_span);
-            let root_context_init = self.builtin_method_call(
+            let root_context_init = Self::builtin_method_call(
                 "Context",
                 "child",
-                self.local_expr(context_local, component_span),
-                ParamMode::Borrow,
+                (
+                    self.local_expr(context_local, component_span),
+                    ParamMode::Borrow,
+                ),
                 Vec::new(),
                 vec![root_slot, root_key],
                 context_ty,
@@ -639,7 +641,7 @@ impl<'a> LowerCtx<'a> {
                 }
             }
 
-            let fragment_call = HirExpr {
+            HirExpr {
                 kind: HirExprKind::Call {
                     kind: HirCallKind::Function {
                         symbol: fragment_symbol,
@@ -652,8 +654,7 @@ impl<'a> LowerCtx<'a> {
                 },
                 ty: node_ty,
                 span: component_span,
-            };
-            fragment_call
+            }
         };
         let body = canonicalize_fn_body(
             HirBlock {
@@ -948,17 +949,20 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// Builds a builtin-method call. `receiver` pairs the receiver expression
+    /// with its parameter mode (Hygiene-2 lint fix: the pair is grouped and the
+    /// unused `&self` dropped to stay within clippy's argument limit; the
+    /// constructed HIR is unchanged).
     fn builtin_method_call(
-        &self,
         owner: &str,
         name: &str,
-        receiver: HirExpr,
-        receiver_mode: ParamMode,
+        receiver: (HirExpr, ParamMode),
         substs: Vec<(u32, HirTyId)>,
         args: Vec<HirExpr>,
         ty: HirTyId,
         span: Span,
     ) -> HirExpr {
+        let (receiver, receiver_mode) = receiver;
         HirExpr {
             kind: HirExprKind::Call {
                 kind: HirCallKind::BuiltinMethod {
@@ -1006,11 +1010,10 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn ui_vec_push(&self, vec_local: HirLocalId, value: HirExpr, span: Span) -> HirExpr {
-        self.builtin_method_call(
+        Self::builtin_method_call(
             "Vec",
             "push",
-            self.local_expr(vec_local, span),
-            ParamMode::Mut,
+            (self.local_expr(vec_local, span), ParamMode::Mut),
             Vec::new(),
             vec![value],
             self.unit_ty,
@@ -1096,11 +1099,13 @@ impl<'a> LowerCtx<'a> {
             ty: usize_ty,
             span: element.span,
         };
-        let child_context_init = self.builtin_method_call(
+        let child_context_init = Self::builtin_method_call(
             "Context",
             "child",
-            self.local_expr(current_context, element.span),
-            ParamMode::Borrow,
+            (
+                self.local_expr(current_context, element.span),
+                ParamMode::Borrow,
+            ),
             Vec::new(),
             vec![slot_expr, key],
             context_ty,
@@ -1804,11 +1809,13 @@ impl<'a> LowerCtx<'a> {
             .hir
             .types
             .intern(HirTy::Struct(DEF_UI_CONTEXT, Vec::new()));
-        let context_init = self.builtin_method_call(
+        let context_init = Self::builtin_method_call(
             "Context",
             "keyed",
-            self.local_expr(parent_context, view_for.span),
-            ParamMode::Borrow,
+            (
+                self.local_expr(parent_context, view_for.span),
+                ParamMode::Borrow,
+            ),
             Vec::new(),
             vec![self.local_expr(key_local, view_for.span)],
             context_ty,
@@ -1896,11 +1903,8 @@ impl<'a> LowerCtx<'a> {
                 .get(&(target.span.file, target.id))
         {
             let mut semantic_ty = self.analysis.model.types.resolve(receiver_ty);
-            loop {
-                match self.analysis.model.types.ty(semantic_ty) {
-                    Ty::Reference(_, inner) => semantic_ty = *inner,
-                    _ => break,
-                }
+            while let Ty::Reference(_, inner) = self.analysis.model.types.ty(semantic_ty) {
+                semantic_ty = *inner;
             }
             let semantic_item = match self.analysis.model.types.ty(semantic_ty) {
                 Ty::Struct(def, args) if *def == DEF_VEC => args.first().copied(),
