@@ -145,3 +145,76 @@ negative) is rejected.
 
 **Suite before → after (step 2).** nexa-preview 49 → 55 unit tests (11 web);
 nexa CLI tests 19 → 21. Final aggregate recorded below.
+
+## Step 3 — Docs, trust-boundary invariant test, closeout
+
+**Docs.** New `docs/ui/WEB_VIEWER.md` (the W5 consumer contract: bundle
+documents, panes, the §5.4/T8 trust boundary in full, transport rules,
+inspector/fixture OPEN-question scope, CLI, honest limitations);
+`docs/release/KNOWN_LIMITATIONS.md` gains the 10E section (read-only
+local-only viewer; OQ-UI-22/23/OQ-PRV-01/02 OPEN; subset-only animation
+info; no PNG; simulated-not-pixel-perfect).
+
+**Additional test (step 3).** `session_token_never_leaks_into_served_documents`:
+the transport secret appears in no served body on any path (determinism
+invariant — bundle bytes are session-independent), verified against the
+live server.
+
+## Final verification
+
+- Full suite `cargo test --workspace --offline --no-fail-fast` at the 10E
+  head: **1008/0/0 across 79 `test result: ok` lines + 30 doctest targets**
+  (30 = rustdoc-missing toolchain artifact, recorded since 10B; baseline
+  994 → +14 new tests exactly). No regression in any existing suite
+  (screenshot/preview goldens intact).
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: clean.
+- `cargo fmt` policy: no change to the known record-only
+  `nexa-ui-android`/vendor formatting output; 10E files rustfmt-clean.
+- Manual smoke: `nexa preview … --web` bundle correct; `--web-serve`
+  tokenized URL printed on stderr; `--port` misuse exit 2.
+
+## Commits
+
+| Commit | Step |
+|---|---|
+| `8ec5f57` | s1: viewer bundle generator + untrusted-content sanitizer + 7 tests |
+| `bb8051a` | s2: §5.4 local server + CLI integration + 6 tests |
+| (s3) | docs + trust-boundary invariant test + this closeout |
+
+## Security boundary and limitations (summary)
+
+Trust boundary = everything project-derived (strings, fixtures, diagnostics,
+inspector values, the SVG) is untrusted and is escaped/sanitized (script
+elements, event handlers, URL/`style`-based loaders, doctype/entities all
+stripped; provenance comment + badge preserved). The page is script-free
+with no external loads; the server is `127.0.0.1`-only with a CSPRNG
+per-session token (never in document bytes), strict CSP + nosniff +
+no-referrer + no-store, a fixed document allowlist (no host file access),
+GET-only with header caps, body/transfer-encoding rejection, timeouts and
+bounded concurrency. Limitations: read-only (no mutation, OQ-PRV-02),
+in-process/local transport only (OQ-UI-22), JSON-v1 fixtures only
+(OQ-UI-23), subset-only animation info, SVG projection honesty (no PNG,
+no pixel-perfect native claim).
+
+## OPEN items — deliberately still OPEN
+
+OQ-UI-21 (workflow), **OQ-UI-22 (inspector transport/authorization)**,
+**OQ-UI-23 (fixture codec/selectors)**, OQ-PRV-01 (PNG), OQ-PRV-02
+(mutation triggers), OQ-PRV-03 (native comparison), OQ-PRV-04 (consumers).
+None were resolved or worked around.
+
+## Handoff
+
+- **Is 10F Studio unblocked?** W5's viewer is complete and its surface is
+  the settled 10C/10D contract + the `nexa.preview.web/v1` bundle; 10F
+  (Studio TUI) is unblocked *within the 10A/10B read-only inspector and
+  the 10E bundle/server surfaces* — its UI must not introduce state-editing
+  or a second transport (OQ-PRV-02 / OQ-UI-22 remain OPEN). 10F
+  nav/animation handling must follow the subset manifest contract (declare
+  empty in v1, surface per-evidence when present).
+- **Blocked on OQ-UI-22:** any inspector access outside the in-process
+  read-only envelope (remote/attached transport, authz model).
+- **Blocked on OQ-UI-23:** any fixture beyond the JSON v1
+  `nexa.ui.state-fixture/v1` shape, and per-instance selectors.
+
+**Status: 10E complete — stopping here per the task ("do NOT start 10F").**
