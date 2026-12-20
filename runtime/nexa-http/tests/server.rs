@@ -379,8 +379,15 @@ fn concurrent_clients_are_all_served() {
 
 #[test]
 fn graceful_shutdown_drains_an_in_flight_request() {
+    // Signal from the handler itself once the request is actually being
+    // processed; the previous fixed 30 ms sleep before shutdown() raced the
+    // client connect under load and failed with ConnectionRefused
+    // (reproduced 8/24 under CPU stress; Hygiene-2 follow-up).
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&in_flight);
     let mut router = Router::new();
-    router.get("/slow", |_| {
+    router.get("/slow", move |_| {
+        flag.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(120));
         Response::text("finished")
     });
@@ -392,7 +399,14 @@ fn graceful_shutdown_drains_an_in_flight_request() {
 
     let client = HttpClient::new(Duration::from_secs(5));
     let request = std::thread::spawn(move || client.get(addr, "/slow"));
-    std::thread::sleep(Duration::from_millis(30));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !in_flight.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "request never reached the handler"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let started = Instant::now();
     let report = fixture.server.shutdown();
     let elapsed = started.elapsed();

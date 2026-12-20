@@ -33,11 +33,16 @@ doctest targets described below. The authoritative per-phase numbers are in
   ships no `rustdoc`, so the 28 doctest targets fail to *launch* there (not
   test failures). Where `rustdoc` exists (CI's pinned toolchain), run
   `cargo test --workspace --doc`.
-- **Flaky test (pre-existing):** `runtime/nexa-http/tests/server.rs::
-  concurrent_clients_are_all_served` is timing-sensitive under concurrency
-  stress (observed 1-in-4 failure under load: `left: 79 / right: 80`). It
-  passes on ordinary runs; treat a lone failure here as a re-run candidate
-  and report repeats as real failures.
+- **Timing-sensitive tests in `runtime/nexa-http/tests/server.rs`.**
+  `graceful_shutdown_drains_an_in_flight_request` was reproducibly flaky
+  under CPU stress (8/24 runs: `ConnectionRefused` — the test slept a fixed
+  30 ms before `shutdown()` and raced the client connect; hit in CI run
+  50580378743). Fixed 2026-12-20 with an in-flight handshake from the
+  handler itself (0/24 under the same stress; no assertion weakened).
+  `concurrent_clients_are_all_served` carries one historical stress
+  observation (`left: 79 / right: 80`, audit session) but was stable in the
+  same 24-run stress; treat any lone failure here as a re-run candidate and
+  report repeats as real failures.
 - **Device/emulator tests (Android, OQ-3) do not run in the sandbox** and no
   CI run has been green yet (`reports/PROJECT_AUDIT.md` F-02). Layout/text
   cross-host parity is therefore unverified.
