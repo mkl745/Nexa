@@ -297,7 +297,8 @@ fn utf8_char_end(bytes: &[u8], start: usize) -> usize {
 
 /// Exact decimal spelling of an LU value in dp (integer when divisible,
 /// otherwise the exact 6-place fixed-point decimal — never rounded).
-fn fmt_dp(raw: i32) -> String {
+#[must_use]
+pub fn fmt_dp(raw: i32) -> String {
     if raw % 64 == 0 {
         format!("{}", raw / 64)
     } else {

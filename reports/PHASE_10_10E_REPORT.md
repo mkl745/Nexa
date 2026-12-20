@@ -1,0 +1,98 @@
+# PHASE 10 — 10E: Web Viewer — Implementation Report
+
+**Workstream 5** per `docs/tooling/PREVIEW_ARCHITECTURE.md` (§5.4 boundary,
+§7 W5 row), ADR-0031/0032/0033, SECURITY_MODEL T8, and the 10C/10D SVG
+consumer contract (`docs/ui/SVG_PREVIEW.md` §2/§8).
+
+## Baseline and pre-conditions
+
+- **Pre-condition verified before any code:** the non-doc aggregate matches
+  `reports/PHASE_10_10D_REPORT.md`'s final count exactly — **994/0/0 across
+  79 `test result: ok` lines** (+ 30 rustdoc-limited doctest targets) from
+  `cargo test --workspace --offline --no-fail-fast` at `8228ed6`.
+- Toolchain: Rust 1.97.0 per the task recipe (PyPI wheels; no rustup).
+- Normative reading: PREVIEW_ARCHITECTURE §5.4 (viewer boundary: strictly
+  `127.0.0.1` binding, CSPRNG per-session bearer/query token printed by the
+  CLI, strict CSP `default-src 'self'; script-src 'self'; object-src 'none'`,
+  all user/fixture text XML/HTML-escaped, no `<script>`/`on*` content from
+  project data, frames served as data), §7 W5 row (SVG canvas, component
+  tree, layout hierarchy, state/properties inspector envelope, viewport
+  dims, errors/warnings, fixture list, supported-animation info; label every
+  pane by mode; must-not: execute project content, expose real I/O, mutate
+  state — OQ-PRV-02), SECURITY_MODEL T8 (XSS/CSRF, HTTP hardening, token,
+  localhost-only) + §4 (CSPRNG delegation to OS primitives; no custom
+  crypto), the 10B/10C/10D reports, SVG_PREVIEW.md §2/§8.
+
+## Architecture decision (no ambiguity stop)
+
+The W5 row fixes *what* the viewer shows and §5.4 fixes *how* it is served;
+neither fixes the CLI shape (10A left W5 as an adapter). Finalized
+consistently with the existing CLI (step 2): `nexa preview … --web` writes
+the deterministic viewer bundle into the artifact directory; `--web-serve
+[--port N]` runs the §5.4 local server. The **bundle documents** are the
+deterministic "Web output" of the MVP4 gate; the session token is a
+transport secret and never enters them.
+
+## Step 1 — Viewer bundle generator + sanitizer (`tools/nexa-preview/src/web.rs`)
+
+**Deliverable.** `render_bundle` builds the deterministic four-document
+viewer bundle (`viewer.html`, `viewer.json`, `frame.svg`, `style.css`) from
+the shared pipeline artifacts — no parallel parser/UI semantics (the layout
+panel runs the same 9C `layout_committed`; the SVG is the 10C/10D
+projection; the inspector is the 10B read-only envelope):
+
+- **Panels (all present, every pane labelled by mode):** SVG canvas (inline
+  sanitized projection with the provenance comment and the `SIMULATED
+  PREVIEW` badge preserved — never cropped), component tree (committed
+  node kinds + props), layout hierarchy (9C frames in LU + dp, clips,
+  overflow), state & properties (inspector envelope JSON, explicitly
+  read-only — OQ-PRV-02 stays OPEN), viewport dimensions (dp + LU + theme
+  + direction + bounds), errors & warnings (diagnostics + placeholders +
+  incomplete/limit), preview fixtures & mocks (label + sha256 digest from
+  the provenance envelope), supported-animation information (the 10B
+  subset manifest read-only: `async`/`nav`/`animation` **declared empty in
+  preview v1** — never invented; 10F data would surface here when
+  present), provenance summary (schema/mode/badge/determinism_key/
+  incomplete).
+- **`viewer.json`:** canonical sorted-key data document (`nexa.preview.web/v1`)
+  with the same facts plus the full provenance envelope and the sanitized
+  SVG string — machine consumers get data as data.
+- **Security (rule 3 / §5.4 / T8), layered:**
+  1. every user/fixture/diagnostic string is HTML-escaped on output;
+  2. `sanitize_svg` defensively re-filters the pipeline SVG before it is
+     embedded/served: drops `<!DOCTYPE>`/`<!ENTITY>` (XXE/billion-laughs),
+     `<script>`/`<foreignObject>`/`<iframe>`/`<object>`/`<embed>`/`<link>`/
+     `<meta>`/`<base>`/`<form>`/media/`<animate>`, `on*` event attributes
+     (broad `on`+alpha heuristic; `opacity` is the sole documented
+     exception), URL attributes with `javascript:`/`vbscript:`/`data:text/
+     html`/`file:`/`//`/`http(s):` schemes (no host network or file access
+     from content), and `style` attributes with `url(`/`expression(`;
+  3. the page itself is **script-free** and references no external
+     resources (stylesheet is a same-origin bundle document — the §5.4 CSP
+     has no `style-src 'unsafe-inline'`);
+  4. the strict CSP is embedded as a `<meta>` policy (sent as an HTTP
+     header by the step-2 server) — `default-src 'self'; script-src 'self';
+     object-src 'none'` plus stricter explicit directives.
+- **Determinism:** identical inputs → byte-identical `html`/`json`/`svg`/
+  `css` (no timestamps, no randomness in documents); total size bounded by
+  `MAX_BUNDLE_BYTES` (64 MiB `output` budget alignment — bounded
+  resources).
+- **Honesty:** the page states it is a read-only simulated preview, no
+  pixel-perfect native claim; mode labels preserved on every pane.
+
+**Tests (7 new; nexa-preview 42 → 49 unit tests).** All required panes
+render with real content (tree/layout/inspector/viewport/diagnostics/
+fixtures/animation/provenance + ≥9 mode labels); hostile text is escaped on
+every surface (raw `<script>`/`<img` never appear); `sanitize_svg` strips
+executable/external constructs (script, handlers, `javascript:`, host/file
+refs, doctype/entities, foreignObject/iframe) while keeping legitimate
+content (`opacity`, shapes); sanitization preserves the generated SVG's
+provenance comment + badge; the page has no scripts/handlers/external loads
+and carries the CSP; bundle bytes are byte-identical across renders with a
+pinned golden sha256
+(`3615fc591c4d142ee5daf37535a096acc08abbb68ef04a499bbf28bab5ff011c`);
+missing root renders error panels (never a crash) with labels still
+surfaced.
+
+**Suite before → after.** 994/0/0 → **1001/0/0** predicted (final count
+recorded in the closeout section after the full suite run).

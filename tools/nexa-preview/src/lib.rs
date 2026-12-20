@@ -31,6 +31,7 @@ pub mod provenance;
 pub mod subset;
 pub mod svg;
 pub mod tui;
+pub mod web;
 
 pub use errors::{DiagnosticKind, PreviewDiagnostic};
 pub use limits::{Budgets, LimitCategory, LimitExceeded};
