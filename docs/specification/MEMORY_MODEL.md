@@ -8,6 +8,27 @@ A place is a named binding, field, index, or dereference. `Copy` is compiler-kno
 
 Function arguments: `borrow` (default) creates shared, call-scoped view; `mut` creates exclusive view; `take` transfers owner. Return values are owned by default. Return-borrow elision accepts a borrow derived from exactly one input borrow; with multiple candidate inputs, caller must return owned value (explicit region parameters are deferred). Borrow of a local cannot escape. `view(owner)` iterator/slice handles are second-class, non-Copy, non-Send/Sync and cannot be stored in owned general structs or outlive owner.
 
+### 1.1 Enum pattern matches: verified P0.1 boundary (ADR-0034)
+
+For the tested enum-match cases, a borrowed scrutinee keeps its origin and
+mode through nested enum, tuple, and struct payload patterns. Non-Copy
+bindings become scoped shared/mutable views; Copy payloads are copied. An
+explicit conversion of a borrowed payload into an owned binding or return is
+rejected with E0201. For an owned, drop-needing scrutinee, guards observe
+borrowed bindings first and owned bindings are committed only on a successful
+guard edge. A selected arm transfers bound paths and drops wildcard, omitted,
+and partial-pattern remainders exactly once.
+
+MIR's P0.1 proof is limited to statically selected enum payload paths guarded
+by a matching discriminant proof. It rejects borrowed enum payload moves,
+projected enum access without that proof, branch-inconsistent path moves, and
+unsupported dynamic-index enum payload moves. No HIR/MIR schema change was
+made. This is not a general partial-move/reinitialization proof: non-enum
+partial moves, general dynamic-index/dereference overlap, reassignment through
+projections, and user-`Drop` partial moves remain outside the verified P0.1
+contract. State-operation enum/partial-move E0920 gates remain in place; see
+`docs/release/KNOWN_LIMITATIONS.md` and ADR-0034.
+
 ## 2. Borrowing and exclusivity
 
 At any point a place has either any number of immutable borrows OR one mutable borrow, never both. Overlapping projections conflict; proven-disjoint fields may be borrowed independently. Index projections are conservatively overlapping except compiler-proven constants or audited `split_at_mut` producing paired views that lock the parent until both end. Reborrow shortens scope; `mut T` may reborrow as `borrow T`. No shared mutable alias in safe code without an interior-mutability cell.

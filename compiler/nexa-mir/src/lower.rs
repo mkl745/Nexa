@@ -958,7 +958,16 @@ impl LocalInit {
 #[derive(Clone, Debug)]
 struct ScopeFrame {
     locals: Vec<LocalId>,
+    drops: Vec<Place>,
+    consumed_roots: Vec<LocalId>,
     defers: Vec<HirExpr>,
+}
+
+#[derive(Debug)]
+enum PatternBindMode<'a> {
+    Normal,
+    Guard(&'a mut BTreeSet<HirLocalId>),
+    Skip(&'a BTreeSet<HirLocalId>),
 }
 
 #[derive(Clone, Debug)]
@@ -1242,6 +1251,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     fn push_scope(&mut self) {
         self.scopes.push(ScopeFrame {
             locals: Vec::new(),
+            drops: Vec::new(),
+            consumed_roots: Vec::new(),
             defers: Vec::new(),
         });
     }
@@ -1275,7 +1286,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             if self.terminated {
                 break;
             }
-            if self.locals[local.0 as usize].ownership.needs_drop {
+            let consumed_here = frame.consumed_roots.contains(&local);
+            if !consumed_here && self.locals[local.0 as usize].ownership.needs_drop {
                 let state = self.init_state[local.0 as usize];
                 match state {
                     LocalInit::Init => {
@@ -1305,8 +1317,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
             }
             let arg_count = self.mono.program.functions[self.fn_id.0 as usize].arg_count;
-            if (local.0 as usize) > arg_count {
+            if !consumed_here && (local.0 as usize) > arg_count {
                 self.push_stmt(StatementKind::StorageDead(local), span);
+            }
+        }
+        if !self.terminated {
+            for place in frame.drops.iter().rev() {
+                self.push_stmt(StatementKind::Drop(place.clone()), span);
+            }
+            for &root in &frame.consumed_roots {
+                self.mark_moved(root, span);
+                let arg_count = self.mono.program.functions[self.fn_id.0 as usize].arg_count;
+                if frame.locals.contains(&root) && (root.0 as usize) > arg_count {
+                    self.push_stmt(StatementKind::StorageDead(root), span);
+                }
             }
         }
     }
@@ -2160,18 +2184,83 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 
     fn bind_irrefutable_pattern(&mut self, pat: &HirPattern, src: Place, src_ty: MirTyId) {
+        let mut mode = PatternBindMode::Normal;
+        self.bind_irrefutable_pattern_mode(pat, src, src_ty, &mut mode);
+    }
+
+    fn bind_pattern_vars_for_guard(
+        &mut self,
+        pat: &HirPattern,
+        src: Place,
+        src_ty: MirTyId,
+        copied: &mut BTreeSet<HirLocalId>,
+    ) {
+        let mut mode = PatternBindMode::Guard(copied);
+        self.bind_irrefutable_pattern_mode(pat, src, src_ty, &mut mode);
+    }
+
+    fn bind_pattern_vars_except(
+        &mut self,
+        pat: &HirPattern,
+        src: Place,
+        src_ty: MirTyId,
+        skipped: &BTreeSet<HirLocalId>,
+    ) {
+        let mut mode = PatternBindMode::Skip(skipped);
+        self.bind_irrefutable_pattern_mode(pat, src, src_ty, &mut mode);
+    }
+
+    fn bind_irrefutable_pattern_mode(
+        &mut self,
+        pat: &HirPattern,
+        src: Place,
+        src_ty: MirTyId,
+        mode: &mut PatternBindMode<'_>,
+    ) {
         match &pat.kind {
             HirPatternKind::Wildcard => {}
             HirPatternKind::Binding { local, mutable } => {
+                if matches!(&*mode, PatternBindMode::Skip(skipped) if skipped.contains(local)) {
+                    return;
+                }
                 let name = self
                     .hir_locals
                     .get(local.0 as usize)
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| format!("v{}", local.0));
-                let ml = self.alloc_user_local(name, src_ty, *mutable, pat.span);
+                let binding_ty = self.mono_ty(pat.ty, pat.span);
+                let is_copy = self.mono.program.types.is_copy(src_ty);
+                let pattern_borrow = match self.mono.program.types.get(binding_ty) {
+                    MirTy::Ref(inner) if *inner == src_ty => Some(false),
+                    MirTy::MutRef(inner) if *inner == src_ty => Some(true),
+                    _ => None,
+                };
+                let guard_borrow = pattern_borrow.is_none()
+                    && !is_copy
+                    && matches!(&*mode, PatternBindMode::Guard(_));
+                let borrow_mutable = pattern_borrow.or_else(|| guard_borrow.then_some(false));
+                let local_ty = if guard_borrow {
+                    self.mono.intern_ref(src_ty, false)
+                } else {
+                    binding_ty
+                };
+                let ml = self.alloc_user_local(name, local_ty, *mutable, pat.span);
                 self.hir_to_mir.insert(*local, Place::local(ml));
-                let op = self.read_place(src, src_ty, pat.span);
-                self.emit_assign_local(ml, Rvalue::Use(op), pat.span);
+                if let Some(mutable) = borrow_mutable {
+                    self.emit_assign_local(
+                        ml,
+                        Rvalue::Ref { mutable, place: src },
+                        pat.span,
+                    );
+                } else {
+                    let op = self.read_place(src, src_ty, pat.span);
+                    self.emit_assign_local(ml, Rvalue::Use(op), pat.span);
+                }
+                if is_copy
+                    && let PatternBindMode::Guard(copied) = mode
+                {
+                    copied.insert(*local);
+                }
             }
             HirPatternKind::Tuple(subs) => {
                 let mut base = src;
@@ -2190,7 +2279,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 for (i, sub) in subs.iter().enumerate() {
                     if let Some(&ety) = elems.get(i) {
                         let fp = base.clone().project(Projection::Field(i, ety));
-                        self.bind_irrefutable_pattern(sub, fp, ety);
+                        self.bind_irrefutable_pattern_mode(sub, fp, ety, mode);
                     }
                 }
             }
@@ -2211,7 +2300,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 for (idx, sub) in fields {
                     if let Some(af) = adt_fields.get(*idx) {
                         let fp = base.clone().project(Projection::Field(*idx, af.ty));
-                        self.bind_irrefutable_pattern(sub, fp, af.ty);
+                        self.bind_irrefutable_pattern_mode(sub, fp, af.ty, mode);
                     }
                 }
             }
@@ -2237,11 +2326,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             field: i,
                             ty: vty,
                         });
-                        self.bind_irrefutable_pattern(sub, fp, vty);
+                        self.bind_irrefutable_pattern_mode(sub, fp, vty, mode);
                     }
                 }
             }
-            HirPatternKind::Literal(_) | HirPatternKind::Or(_) => {}
+            HirPatternKind::Or(alts) => {
+                if let Some(first) = alts.first() {
+                    self.bind_irrefutable_pattern_mode(first, src, src_ty, mode);
+                }
+            }
+            HirPatternKind::Literal(_) => {}
         }
     }
 
@@ -3097,6 +3191,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         )
     }
 
+    fn match_scrutinee_is_borrowed(&self, expr: &HirExpr) -> bool {
+        if matches!(self.mono.hir.types.get(expr.ty), HirTy::Ref(_, _)) {
+            return true;
+        }
+        match &expr.kind {
+            HirExprKind::Field { target, .. } | HirExprKind::Index { target, .. } => {
+                self.match_scrutinee_is_borrowed(target)
+            }
+            HirExprKind::Unary {
+                op: HirUnaryOp::Deref,
+                expr: inner,
+            } => self.match_scrutinee_is_borrowed(inner),
+            _ => false,
+        }
+    }
+
     fn lower_match(
         &mut self,
         scrutinee: &HirExpr,
@@ -3105,18 +3215,50 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         expected: Option<MirTyId>,
         span: Span,
     ) -> (Operand, MirTyId) {
-        let (so, st) = self.lower_expr(scrutinee, None);
-        let scrut_local = self.alloc_temp(st, scrutinee.span);
-        self.emit_assign_local(scrut_local, Rvalue::Use(so), scrutinee.span);
-        let mut scrut_place = Place::local(scrut_local);
-        let mut scrut_ty = st;
-        while matches!(
-            self.mono.program.types.get(scrut_ty),
-            MirTy::Ref(_) | MirTy::MutRef(_)
-        ) {
-            scrut_place.projections.push(Projection::Deref);
-            scrut_ty = self.compute_place_ty(&scrut_place);
-        }
+        let borrowed = self.match_scrutinee_is_borrowed(scrutinee);
+        let (scrut_place, scrut_ty, scrut_owner, drop_unmoved_scrutinee) = if borrowed {
+            if let Some((mut place, mut ty)) = self.lower_place(scrutinee) {
+                while matches!(
+                    self.mono.program.types.get(ty),
+                    MirTy::Ref(_) | MirTy::MutRef(_)
+                ) {
+                    place.projections.push(Projection::Deref);
+                    ty = self.compute_place_ty(&place);
+                }
+                (place, ty, None, false)
+            } else {
+                let (operand, ty) = self.lower_expr(scrutinee, None);
+                let temp = self.alloc_temp(ty, scrutinee.span);
+                self.emit_assign_local(temp, Rvalue::Use(operand), scrutinee.span);
+                let mut place = Place::local(temp);
+                let mut value_ty = ty;
+                while matches!(
+                    self.mono.program.types.get(value_ty),
+                    MirTy::Ref(_) | MirTy::MutRef(_)
+                ) {
+                    place.projections.push(Projection::Deref);
+                    value_ty = self.compute_place_ty(&place);
+                }
+                (place, value_ty, None, false)
+            }
+        } else if matches!(&scrutinee.kind, HirExprKind::Local(_))
+            && let Some((place, ty)) = self.lower_place(scrutinee)
+            && place.is_local()
+        {
+            // Inspect a named owned place in situ. Only a non-Copy pattern
+            // binding consumes it; discriminant-only and wildcard matches
+            // leave it initialized for later use and ordinary scope cleanup.
+            let owner = place.local;
+            let drop_unmoved = self.mono.program.types.needs_drop(ty);
+            (place, ty, Some(owner), drop_unmoved)
+        } else {
+            // Rvalue scrutinees need a scoped owner so wildcard and partial
+            // patterns cannot strand a temporary outside lexical cleanup.
+            let (operand, ty) = self.lower_expr(scrutinee, None);
+            let temp = self.alloc_scoped_temp(ty, scrutinee.span);
+            self.emit_assign_local(temp, Rvalue::Use(operand), scrutinee.span);
+            (Place::local(temp), ty, Some(temp), true)
+        };
 
         let res_ty = expected.unwrap_or_else(|| self.mono_ty(expr_ty, span));
         let has_val =
@@ -3145,7 +3287,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
             self.switch_to(arm_body_bb);
             self.push_scope();
-            self.bind_pattern_vars(&arm.pattern, scrut_place.clone(), scrut_ty);
+            let mut guard_copy_bindings = BTreeSet::new();
+            if arm.guard.is_some() && scrut_owner.is_some() {
+                self.bind_pattern_vars_for_guard(
+                    &arm.pattern,
+                    scrut_place.clone(),
+                    scrut_ty,
+                    &mut guard_copy_bindings,
+                );
+            } else {
+                self.bind_pattern_vars(&arm.pattern, scrut_place.clone(), scrut_ty);
+            }
             if let Some(guard) = &arm.guard {
                 let (go, gt) = self.lower_expr(guard, Some(self.mono.bool_ty));
                 let gv = self.coerce_operand(go, gt, self.mono.bool_ty, guard.span);
@@ -3171,6 +3323,24 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 );
                 self.restore_init(&saved_in_arm);
                 self.switch_to(guard_ok);
+            }
+            if let Some(owner) = scrut_owner {
+                if arm.guard.is_some() {
+                    self.bind_pattern_vars_except(
+                        &arm.pattern,
+                        scrut_place.clone(),
+                        scrut_ty,
+                        &guard_copy_bindings,
+                    );
+                }
+                self.schedule_owned_match_cleanup(
+                    &arm.pattern,
+                    scrut_place.clone(),
+                    scrut_ty,
+                    owner,
+                    drop_unmoved_scrutinee,
+                    arm.span,
+                );
             }
             let (bo, bt) = self.lower_expr(&arm.body, dest.map(|_| res_ty));
             if !self.terminated {
@@ -3393,6 +3563,207 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
             }
             _ => self.bind_irrefutable_pattern(pat, src, src_ty),
+        }
+    }
+
+    fn schedule_owned_match_cleanup(
+        &mut self,
+        pat: &HirPattern,
+        place: Place,
+        ty: MirTyId,
+        owner: LocalId,
+        drop_unmoved_scrutinee: bool,
+        span: Span,
+    ) {
+        if !self.mono.program.types.needs_drop(ty) {
+            return;
+        }
+        let mut drops = Vec::new();
+        let moved = match self.collect_pattern_remainder(pat, place.clone(), ty, &mut drops) {
+            Ok(moved) => moved,
+            Err(()) => return,
+        };
+        if !moved {
+            if !drop_unmoved_scrutinee {
+                return;
+            }
+            drops.clear();
+            drops.push(place);
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.drops.extend(drops);
+            if !scope.consumed_roots.contains(&owner) {
+                scope.consumed_roots.push(owner);
+            }
+        } else {
+            for place in drops.into_iter().rev() {
+                self.push_stmt(StatementKind::Drop(place), span);
+            }
+            self.mark_moved(owner, span);
+        }
+    }
+
+    /// Returns whether this pattern transfers any non-Copy field. Every field
+    /// left behind is added to `drops`; an untouched subtree is dropped as one
+    /// aggregate so its own drop implementation remains in the chain.
+    fn collect_pattern_remainder(
+        &mut self,
+        pat: &HirPattern,
+        place: Place,
+        ty: MirTyId,
+        drops: &mut Vec<Place>,
+    ) -> Result<bool, ()> {
+        match &pat.kind {
+            HirPatternKind::Binding { .. } => {
+                let binding_ty = self.mono_ty(pat.ty, pat.span);
+                if !self.mono.program.types.is_copy(ty) && binding_ty == ty {
+                    Ok(true)
+                } else {
+                    if self.mono.program.types.needs_drop(ty) {
+                        drops.push(place);
+                    }
+                    Ok(false)
+                }
+            }
+            HirPatternKind::Wildcard | HirPatternKind::Literal(_) => {
+                if self.mono.program.types.needs_drop(ty) {
+                    drops.push(place);
+                }
+                Ok(false)
+            }
+            HirPatternKind::Tuple(subs) => {
+                let fields = match self.mono.program.types.get(ty).clone() {
+                    MirTy::Tuple(fields) if fields.len() == subs.len() => fields,
+                    _ => {
+                        self.mono.emit_error(
+                            pat.span,
+                            "unsupported tuple remainder in owned match",
+                        );
+                        return Err(());
+                    }
+                };
+                let start = drops.len();
+                let mut moved = false;
+                for (index, (sub, field_ty)) in subs.iter().zip(fields).enumerate() {
+                    let field_place = place
+                        .clone()
+                        .project(Projection::Field(index, field_ty));
+                    moved |= self.collect_pattern_remainder(sub, field_place, field_ty, drops)?;
+                }
+                self.finish_aggregate_remainder(pat.span, place, ty, start, moved, drops)
+            }
+            HirPatternKind::Struct { fields, .. } => {
+                let adt = match self.mono.program.types.get(ty).clone() {
+                    MirTy::Adt(id) => self.mono.program.types.adt(id).clone(),
+                    _ => {
+                        self.mono.emit_error(
+                            pat.span,
+                            "unsupported struct remainder in owned match",
+                        );
+                        return Err(());
+                    }
+                };
+                if adt.kind != AdtKind::Struct {
+                    self.mono.emit_error(
+                        pat.span,
+                        "struct pattern does not refer to a struct in owned match",
+                    );
+                    return Err(());
+                }
+                let start = drops.len();
+                let mut moved = false;
+                for (index, field) in adt.fields.iter().enumerate() {
+                    let field_place = place
+                        .clone()
+                        .project(Projection::Field(index, field.ty));
+                    if let Some((_, sub)) = fields.iter().find(|(field_index, _)| *field_index == index)
+                    {
+                        moved |=
+                            self.collect_pattern_remainder(sub, field_place, field.ty, drops)?;
+                    } else if self.mono.program.types.needs_drop(field.ty) {
+                        drops.push(field_place);
+                    }
+                }
+                self.finish_aggregate_remainder(pat.span, place, ty, start, moved, drops)
+            }
+            HirPatternKind::Variant {
+                variant, payload, ..
+            } => {
+                let adt = match self.mono.program.types.get(ty).clone() {
+                    MirTy::Adt(id) => self.mono.program.types.adt(id).clone(),
+                    _ => {
+                        self.mono.emit_error(
+                            pat.span,
+                            "unsupported enum remainder in owned match",
+                        );
+                        return Err(());
+                    }
+                };
+                let Some(variant_def) = adt.variants.get(*variant) else {
+                    self.mono.emit_error(pat.span, "enum variant out of bounds in owned match");
+                    return Err(());
+                };
+                if variant_def.fields.len() != payload.len() {
+                    self.mono.emit_error(
+                        pat.span,
+                        "enum payload arity mismatch in owned match cleanup",
+                    );
+                    return Err(());
+                }
+                let field_types = variant_def.fields.clone();
+                let start = drops.len();
+                let mut moved = false;
+                for (index, (sub, field_ty)) in payload.iter().zip(field_types).enumerate() {
+                    let field_place = place.clone().project(Projection::VariantField {
+                        variant: *variant,
+                        field: index,
+                        ty: field_ty,
+                    });
+                    moved |= self.collect_pattern_remainder(sub, field_place, field_ty, drops)?;
+                }
+                self.finish_aggregate_remainder(pat.span, place, ty, start, moved, drops)
+            }
+            HirPatternKind::Or(_) => {
+                self.mono.emit_error(
+                    pat.span,
+                    "owned matches with or-patterns are not yet supported for drop-bearing values",
+                );
+                Err(())
+            }
+        }
+    }
+
+    fn finish_aggregate_remainder(
+        &mut self,
+        span: Span,
+        place: Place,
+        ty: MirTyId,
+        drop_start: usize,
+        moved: bool,
+        drops: &mut Vec<Place>,
+    ) -> Result<bool, ()> {
+        if moved && self.type_has_user_drop(ty) {
+            self.mono.emit_error(
+                span,
+                "cannot partially move fields out of a value with a user-defined Drop implementation",
+            );
+            return Err(());
+        }
+        if moved {
+            Ok(true)
+        } else {
+            drops.truncate(drop_start);
+            if self.mono.program.types.needs_drop(ty) {
+                drops.push(place);
+            }
+            Ok(false)
+        }
+    }
+
+    fn type_has_user_drop(&self, ty: MirTyId) -> bool {
+        match self.mono.program.types.get(ty) {
+            MirTy::Adt(id) => self.mono.program.types.adt(*id).drop_fn.is_some(),
+            _ => false,
         }
     }
 

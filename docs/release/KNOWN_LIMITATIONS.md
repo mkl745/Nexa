@@ -70,11 +70,12 @@ Current boundaries:
   deliberately demonstrates the field-wise result. Ordinary `.clone()` on
   String/Vec/structs remains E0801 and is a separate, out-of-scope MIR lowering
   issue.
-- **The payload boundary is not universal.** Non-Copy Option/Result/user enums
-  and Mutex remain E0920-gated. Box/LockGuard/closures and other types
-  without sound generated clone glue are rejected rather than called through a
-  missing symbol. The Core enum and partial-move defects remain separate
-  projects; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
+- **The clone payload boundary is not universal.** For `State::get_clone`,
+  non-Copy Option/Result/user enums and Mutex remain E0920-gated. Box/LockGuard/
+  closures and other types without sound generated clone glue are rejected
+  rather than called through a missing symbol. State enum clone operations and
+  general partial-move/reassignment support remain separate from ordinary
+  enum-match ownership; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
   `PHASE_09_9B1E_IMPL_A_REPORT.md` §4.6.
 - **Slot teardown landed on the 9B.4 shutdown path.** Cloning does not
   destroy or move the slot value. `set` still drops displaced initialized
@@ -120,11 +121,12 @@ Current boundaries:
   origins and emits E0920 for partial moves into both `set` and `replace`,
   working around a pre-existing Core drop-flag defect without changing Core.
   Whole owned locals and temporaries remain accepted.
-- **Enums remain gated.** A recursive State-operation gate rejects nominally
-  non-Copy Option/Result/user enums and owned nested occurrences with E0920
-  before set/replace/with/get_clone emission. Copy enums remain eligible. The separate
-  Core enum ownership bug is not fixed, and ordinary non-state non-Copy enum
-  paths retain their existing limitations.
+- **State enum operations remain gated.** A recursive State-operation gate
+  rejects nominally non-Copy Option/Result/user enums and owned nested
+  occurrences with E0920 before set/replace/with/get_clone emission. Copy enums
+  remain eligible. Ordinary enum matches have the separately bounded P0.1
+  contract above; this does not certify every enum ownership shape or lift any
+  State-operation gate.
 - **Rust mirror State bounds remain separate.** `runtime/nexa-ui/src/lib.rs`
   still does not gain the generated-C non-Copy State operations from this
   backend work. It now includes a `HookTable` host mirror for erased hook
@@ -269,75 +271,58 @@ and Pro twin with identical traces (STATE_MODEL §12, §17).
   operand type to the payload `T`. It is a semantic change in MIR, covered by
   the regression test `state_get_as_borrow_argument_reads_payload_value`.
 
-## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
+## Core enum match ownership (P0.1, ADR-0034)
 
-**Status: temporary and partially scoped; this is not a Core enum fix.**
+P0.1 is implemented and verified for the tested Core enum-match ownership
+shapes. The temporary C-emitter declaration gate for non-Copy user enums has
+been removed. Ordinary non-State matches may now construct, inspect, consume,
+and clean up non-Copy `Option<T>`, `Result<T, E>`, and user-enum payloads
+without the old blanket declaration diagnostic.
 
-Backend 0 (`compiler/nexa-codegen-c`) now rejects a retained user enum when any
-variant payload is not safe to copy before it emits C. The diagnostic is
-`E0920` at `Stage::Codegen`, attached to the complete source enum declaration:
+Verified behavior:
 
-```text
-enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now
-```
+- In a borrowed match, non-Copy payload bindings are scoped shared or mutable
+  views according to the scrutinee's mode; Copy payloads remain copied. A
+  borrowed payload cannot be materialized as an owned value or returned as an
+  owned value (E0201).
+- An owned, drop-needing match retains one owner through pattern tests and
+  guards. Guard-visible bindings are borrowed until the guard succeeds. On a
+  selected arm, moved bindings transfer ownership and wildcard/unbound/partial
+  remainders are dropped once; failed guards preserve the scrutinee for later
+  arms.
+- MIR verification tracks statically selected enum payload paths and active
+  variants without changing the frozen HIR/MIR schemas. It rejects moves from
+  borrowed enum payloads, payload projections without a matching discriminant
+  proof, inconsistent path moves at branch joins, parent drops after a
+  projected move, and dynamic-index enum payload moves that are not tracked.
+- Sanitizer regressions cover borrowed and owned `Option<String>` and
+  `Result<String, I32>`, user enums with `String`, `Vec`, Copy and custom-Drop
+  fields, nested struct and generic enum payloads, guard success/failure, and
+  wildcard/partial cleanup. Generated C is run at O0 and O2 under ASan/UBSan
+  with LSan enabled; the custom `Probe::drop` counter asserts exactly six drops
+  in both matrices.
 
-The check covers every variant field, including mixed Copy/non-Copy variants,
-`String`, `Vec<T>`, generic instantiations, and structs or other aggregates
-that transitively contain an owning or otherwise non-Copy value. Multiple
-monomorphizations of one source declaration are deduplicated by that
-declaration's file and byte span, so the diagnostic is emitted once per
-declaration rather than once per use. No C artifact is returned after a
-rejection.
+The verified boundary is deliberately narrower than a general move/drop-flag
+system. The new path proof covers statically selected enum-pattern projections;
+non-enum partial moves, general dynamic-index/dereference overlap, and
+reinitialization after a partial move remain outside this P0.1 proof. The MIR
+lowerer diagnoses unsupported partial moves from a value with user-defined
+`Drop` rather than synthesizing conditional field drop glue. Do not infer that
+all aggregate moves, assignments, or projections are now universally safe.
 
-Copy-only enums remain available for construction, matching, return, and
-struct storage. To preserve the existing native `Shape::Box(Rect)` example,
-the payload predicate also accepts a drop-free aggregate whose nested fields
-are all copy-safe even when MIR's nominal `is_copy` flag is false. This is a
-memory-safety compatibility rule, not a claim that every such aggregate
-implements the language's nominal `Copy` trait. Owned values, custom-`Drop`
-payloads, opaque payloads, and unsupported non-Copy types fail closed.
+The separate State-operation fences remain in place: non-Copy enum and
+interior-mutability payloads are still rejected by the relevant State `set`,
+`replace`, `with`, `get_clone`, and `update` policies (including their existing
+E0920 diagnostics). General non-Copy `.clone()` support is also still separate.
+P0.1 does not address the owned-event temporary leak (P0.2), one-shot
+State closure cleanup (P0.3), general partial-move/reassignment work (P1), or
+Clone/State feature expansion (P2).
 
-### Boundaries of this workaround
-
-- **Unused declarations:** MIR construction is demand-driven. An enum that is
-  never instantiated or otherwise retained has no MIR `AdtDef`, so a
-  C-emitter-only check cannot reject it. The focused test
-  `unused_enum_is_not_retained_by_mir` records this boundary explicitly. No
-  parser, sema, HIR-lowering, or MIR change was made to manufacture such a
-  declaration record.
-- **Builtin and opaque ADTs — confirmed gap for Option/Result:** the
-  declaration gate applies to `AdtRole::User` enums. Builtin
-  `Option`/`Result`/`IoError`/`TryFromError` and opaque ADTs do not have a user
-  source declaration span in MIR and keep their existing ordinary paths. The
-  follow-up ASan probe in `reports/PHASE_09_9B1D_OPTION_RESULT_PROBE.md`
-  confirms that `Option<String>` and `Result<String, I32>` double-free in
-  borrowed observation/consumption, owned return, and struct storage, and leak
-  in owned wildcard matches. This exclusion is therefore a **known soundness
-  gap**, not a safe exemption; other builtin/opaque cases remain unprobed.
-  The additive 9B.1d State gate now rejects non-Copy builtin and structurally
-  nested enums specifically before `replace`/`with`/`get_clone` C emission;
-  `get` and `update` retain their Copy guards, while `set` and `get_clone` use
-  their documented payload policies. This closes the State replace/with/
-  get_clone gap but does not repair ordinary non-state paths. Rejected enum State cases have no
-  runtime ASan claim and must not be added to the passing runtime matrix.
-- **Not a general enum-safety proof:** the check is a temporary rejection
-  boundary for the retained user-enum cases above. It does not repair match
-  binding, ownership transfer, drop lowering, or any frontend stage.
-
-### Expiration and removal condition
-
-Remove `CEmitter::check_enum_payloads`, its helper, and its call from
-`emit_c11` **only when the separately tracked Core sema/HIR/MIR enum ownership
-fix lands** and the enum lifecycle regression tests from
-`reports/PHASE_09_9B1D_CLEANUP_REPORT.md` pass without the gate. The additive
-State structural enum gate has the same removal condition; enabling non-enum
-non-Copy replace/with is not a reason to remove either guard. At that point
-re-enable the supported non-Copy enum cases and remove these limitations.
-
-See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for the original declaration
-guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
-and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
-supported non-enum replace/with boundary.
+Regression evidence is in `compiler/nexa-codegen-c/tests/enum_match_ownership.rs`,
+`compiler/nexa-codegen-c/tests/enum_payload_workaround.rs`, and the six
+ownership-path verifier tests in `compiler/nexa-mir/src/verify.rs`. See
+`reports/PHASE_10_5B_REPORT.md` for baseline/aggregate results, exact sanitizer
+commands, the retained State gates, and limitations.
 
 ## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec, 9B.6a-pin)
 

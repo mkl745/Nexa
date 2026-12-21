@@ -299,7 +299,7 @@ fn partial_field_move_into_replace_is_rejected() {
 }
 
 #[test]
-fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
+fn user_enum_state_replace_remains_rejected_by_state_gate() {
     let source = state_source(
         "enum Choice { Text(String) }",
         "Choice",
@@ -311,10 +311,14 @@ fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
     let diagnostic = &diagnostics.as_slice()[0];
     assert_eq!(diagnostic.code, E_CODEGEN);
     assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert_eq!(
-        diagnostic.message,
-        "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now"
+    assert!(
+        diagnostic
+            .message
+            .starts_with("State<T>::replace does not support payloads structurally containing non-Copy enums"),
+        "expected the retained State replace gate, got: {}",
+        diagnostic.message
     );
+    assert!(diagnostic.message.contains("T = Choice"));
 }
 
 #[test]

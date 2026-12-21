@@ -356,32 +356,27 @@ pub component Mixed() {
     );
 }
 
-/// Owned enum payloads are rejected by the existing codegen enum gate
-/// (E0920, 9B.1d; Core enum defect) before any clone emission. The clone
-/// predicate also excludes them, so no enum clone fn can ever be produced.
+/// Non-Copy enum matching is independent of clone generation: the P0.1
+/// declaration gate is gone, while no clone glue is promised until `.clone()`
+/// support is implemented and the separate State E0920 gates are revisited.
 #[test]
-fn owned_enum_payload_is_gated_before_clone_emission() {
+fn owned_enum_payload_emits_without_unrequested_clone_glue() {
     let source = "\
 enum Label { Empty, Text(String) }
-pub component EnumLocal() {
-    let label: Label = Label::Text(String::from(\"t\"))
-    view { Text(text: \"x\") }
+fn consume(take label: Label) -> () {
+    match label {
+        Label::Empty => (),
+        Label::Text(text) => { let owned: String = text; },
+    }
 }
+fn main() -> () { consume(Label::Text(String::from(\"t\"))) }
 ";
-    let diagnostics = emit_source("owned_enum_clone", source)
-        .err()
-        .unwrap_or_else(|| panic!("owned enum payload must stay rejected by the existing gate"));
+    let (c, verified) = emit_source("owned_enum_clone", source)
+        .expect("non-Copy enum match codegen must not depend on Clone");
+    let id = id_for(&verified, MirTy::Adt(adt_id(&verified, "Label")));
     assert!(
-        diagnostics
-            .as_slice()
-            .iter()
-            .any(|d| d.code == "E0920" && d.message.contains("non-Copy")),
-        "expected the existing non-Copy enum E0920 gate, got {:?}",
-        diagnostics
-            .as_slice()
-            .iter()
-            .map(|d| d.message.clone())
-            .collect::<Vec<_>>()
+        !c.contains(&format!("nx_clone_{id}(")),
+        "an unused Clone implementation must not be synthesized for Label:\\n{c}"
     );
 }
 

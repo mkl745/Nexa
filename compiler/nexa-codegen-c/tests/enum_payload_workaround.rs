@@ -5,18 +5,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, E_CODEGEN, OverflowMode, Sanitizer,
+    ArtifactKind, BuildProfile, CodegenBackend, CodegenOptions, OverflowMode, Sanitizer,
 };
 use nexa_codegen_c::{C11Backend, emit_c11};
-use nexa_diag::{Diagnostics, Stage};
+use nexa_diag::Diagnostics;
 use nexa_hir::{lower_to_hir, verify_hir};
 use nexa_mir::{OptLevel, VerifiedMir, compile_hir_to_verified_mir};
 use nexa_parser::parse;
 use nexa_sema::analyze_full;
 use nexa_sema::model::SourceUnit;
-use nexa_source::{FileId, SourceMap, Span};
+use nexa_source::SourceMap;
 
-const MESSAGE: &str = "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now";
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct Compilation {
@@ -26,6 +25,10 @@ struct Compilation {
 }
 
 fn compile(source: &str, output: PathBuf) -> Compilation {
+    compile_at(source, output, OptLevel::O0)
+}
+
+fn compile_at(source: &str, output: PathBuf, opt_level: OptLevel) -> Compilation {
     let mut sources = SourceMap::new();
     let file = sources.add_file(
         PathBuf::from("enum_payload_workaround.nx"),
@@ -57,11 +60,11 @@ fn compile(source: &str, output: PathBuf) -> Compilation {
     assert!(!hir_diagnostics.has_errors(), "{:?}", hir_diagnostics);
     let hir_verification = verify_hir(&hir);
     assert!(!hir_verification.has_errors(), "{:?}", hir_verification);
-    let (verified, stats) = compile_hir_to_verified_mir(&hir, OptLevel::O0)
-        .expect("MIR verification failed for workaround fixture");
+    let (verified, stats) = compile_hir_to_verified_mir(&hir, opt_level)
+        .expect("MIR verification failed for enum payload fixture");
     let mut options = CodegenOptions::for_host(output, BuildProfile::Debug);
     options.artifact_kind = ArtifactKind::Object;
-    options.opt_level = OptLevel::O0;
+    options.opt_level = opt_level;
     options.overflow = OverflowMode::Checked;
     options.opt_stats = stats;
     Compilation {
@@ -83,79 +86,151 @@ fn emit(source: &str) -> Result<(String, Vec<String>), Diagnostics> {
     )
 }
 
-fn declaration_span(source: &str, declaration: &str) -> Span {
-    let start = source.find(declaration).expect("declaration in fixture") as u32;
-    Span::new(FileId(0), start, start + declaration.len() as u32)
+const NONCOPY_ENUM_MATRIX: &str = r#"
+use std::collections::Vec;
+use std::console::write;
+
+struct Probe { id: I32 }
+struct Bundle { title: String, rest: Probe }
+
+impl Drop for Probe {
+    fn drop(mut self) -> () {
+        let ignored = write("D")
+    }
 }
 
-fn assert_rejected_at_declaration(source: &str, declaration: &str) {
-    let compilation = compile(
-        source,
-        std::env::temp_dir().join("nexa_enum_payload_workaround_rejected.o"),
-    );
-    let diagnostics = emit_c11(
-        &compilation.verified,
-        &compilation.sources,
-        &compilation.options,
-    )
-    .expect_err("non-Copy enum payload must be rejected before C emission");
-    assert_eq!(
-        diagnostics.as_slice().len(),
-        1,
-        "expected one declaration diagnostic, got {diagnostics:?}"
-    );
-    let diagnostic = &diagnostics.as_slice()[0];
-    assert_eq!(diagnostic.code, E_CODEGEN);
-    assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert_eq!(diagnostic.message, MESSAGE);
-    assert_eq!(
-        diagnostic.primary_span,
-        Some(declaration_span(source, declaration)),
-        "diagnostic must point to the complete enum declaration"
-    );
+enum Payload {
+    Empty,
+    Number(I32),
+    Text(String, Probe),
+    Bundle(Bundle),
+    One(Probe),
+    Numbers(Vec<I32>),
 }
+enum Maybe<T> { None, Some(T) }
+
+fn observe_payload(borrow value: Payload) -> () {
+    match value {
+        Payload::Text(title, probe) => {
+            let title_view: borrow String = title;
+            let probe_view: borrow Probe = probe;
+        },
+        Payload::Bundle(bundle) => { let view: borrow Bundle = bundle; },
+        Payload::One(probe) => { let view: borrow Probe = probe; },
+        _ => (),
+    }
+}
+
+fn consume_text(take value: Payload, take accept: Bool) -> () {
+    match value {
+        Payload::Text(title, _) if accept => { let owned: String = title; },
+        Payload::Text(title, _) => { let owned: String = title; },
+        _ => (),
+    }
+}
+
+fn consume_bundle(take value: Payload) -> () {
+    match value {
+        Payload::Bundle(Bundle { title }) => { let owned: String = title; },
+        _ => (),
+    }
+}
+
+fn consume_generic(take value: Maybe<Bundle>) -> () {
+    match value {
+        Maybe::Some(Bundle { title }) => { let owned: String = title; },
+        Maybe::Some(_) => (),
+        Maybe::None => (),
+    }
+}
+
+fn consume_vec(take value: Payload) -> () {
+    match value {
+        Payload::Numbers(numbers) => { let owned: Vec<I32> = numbers; },
+        _ => (),
+    }
+}
+
+fn copy_payload(take value: Payload) -> I32 {
+    match value {
+        Payload::Number(number) => number,
+        _ => 0,
+    }
+}
+
+fn drop_wildcard(take value: Payload) -> () {
+    match value {
+        Payload::One(_) => (),
+        _ => (),
+    }
+}
+
+fn main() -> () {
+    let borrowed: Payload = Payload::Text(String::from("borrowed"), Probe { id: 1 })
+    observe_payload(borrowed)
+
+    let guarded_false: Payload = Payload::Text(String::from("guard-false"), Probe { id: 2 })
+    consume_text(guarded_false, false)
+    let guarded_true: Payload = Payload::Text(String::from("guard-true"), Probe { id: 3 })
+    consume_text(guarded_true, true)
+
+    let record: Payload = Payload::Bundle(Bundle { title: String::from("record"), rest: Probe { id: 4 } })
+    consume_bundle(record)
+    let generic: Maybe<Bundle> = Maybe::Some(Bundle { title: String::from("generic"), rest: Probe { id: 5 } })
+    consume_generic(generic)
+
+    let mut numbers: Vec<I32> = Vec::new()
+    numbers.push(11)
+    numbers.push(12)
+    let vector: Payload = Payload::Numbers(numbers)
+    consume_vec(vector)
+    let copied: I32 = copy_payload(Payload::Number(42))
+    let empty_copy: I32 = copy_payload(Payload::Empty)
+
+    let wildcard: Payload = Payload::One(Probe { id: 6 })
+    drop_wildcard(wildcard)
+}
+"#;
 
 #[test]
-fn string_payload_is_rejected_at_enum_declaration() {
-    let declaration = "enum E { A(String) }";
-    let source =
-        format!("{declaration}\nfn main() -> () {{\n    let e = E::A(String::from(\"x\"))\n}}\n");
-    assert_rejected_at_declaration(&source, declaration);
-}
-
-#[test]
-fn mixed_copy_and_non_copy_variants_are_rejected_once() {
-    let declaration = "enum E { A(I32), B(String) }";
-    let source =
-        format!("{declaration}\nfn main() -> () {{\n    let e = E::B(String::from(\"x\"))\n}}\n");
-    assert_rejected_at_declaration(&source, declaration);
-}
-
-#[test]
-fn vec_payload_is_rejected_at_enum_declaration() {
-    let declaration = "enum E { A(Vec<I32>) }";
-    let source = format!(
-        "use std::collections::Vec;\n{declaration}\nfn main() -> () {{\n    let e = E::A(Vec::new())\n}}\n"
-    );
-    assert_rejected_at_declaration(&source, declaration);
-}
-
-#[test]
-fn transitively_owning_struct_payload_is_rejected() {
-    let declaration = "enum E { A(Inner) }";
-    let source = format!(
-        "struct Inner {{ value: String }}\n{declaration}\nfn main() -> () {{\n    let e = E::A(Inner {{ value: String::from(\"x\") }})\n}}\n"
-    );
-    assert_rejected_at_declaration(&source, declaration);
-}
-
-#[test]
-fn generic_enum_is_reported_once_per_declaration() {
-    let declaration = "enum Maybe<T> { Empty, Full(T) }";
-    let source = format!(
-        "use std::collections::Vec;\n{declaration}\nfn string_value() -> Maybe<String> {{ Maybe::Full(String::from(\"x\")) }}\nfn vec_value() -> Maybe<Vec<I32>> {{ Maybe::Full(Vec::new()) }}\nfn main() -> () {{\n    let a = string_value()\n    let b = vec_value()\n}}\n"
-    );
-    assert_rejected_at_declaration(&source, declaration);
+fn non_copy_user_enum_payloads_match_and_drop_exactly_once() {
+    let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "nexa_enum_payload_matrix_{}_{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("create enum ownership fixture directory");
+    for (label, opt_level) in [("o0", OptLevel::O0), ("o2", OptLevel::O2)] {
+        let output = directory.join(format!("enum_payload_{label}"));
+        let mut compilation = compile_at(NONCOPY_ENUM_MATRIX, output.clone(), opt_level);
+        compilation.options.artifact_kind = ArtifactKind::Executable;
+        compilation.options.sanitizers = vec![Sanitizer::Address, Sanitizer::Undefined];
+        C11Backend
+            .emit_and_link(
+                &compilation.verified,
+                &compilation.sources,
+                &compilation.options,
+            )
+            .unwrap_or_else(|error| {
+                panic!("non-Copy user enum fixture must compile at {label}: {error:?}")
+            });
+        let run = Command::new(&output)
+            .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+            .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+            .output()
+            .unwrap_or_else(|error| panic!("run sanitized {label} user enum fixture: {error}"));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success(),
+            "sanitized {label} user enum fixture failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            stdout, "DDDDDD",
+            "each initialized Probe in the enum matrix must run Drop exactly once at {label}"
+        );
+    }
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[test]
