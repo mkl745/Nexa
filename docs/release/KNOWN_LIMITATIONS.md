@@ -117,6 +117,18 @@ Current boundaries:
   the current slot value has no final teardown drop. Sanitizer tests disable
   leak checking for arena-retained allocations; this must not be described as
   leak-free.
+- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d;
+  ADR-0036).** Generated C tracks each drop-bearing environment field, clears
+  its ownership bit when a complete capture moves to a result or local, and
+  drops consumed `UiStateSlot` initializer environments after the freshness
+  branch and `State::with`/`State::update` environments after successful
+  synchronous adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
+  destruction for fresh and skipped initialization, nested `Probe` captures,
+  and early/normal exits. Panic/abort cleanup is exempt per
+  `MEMORY_MODEL.md` §4. Partial moves inside a captured aggregate remain
+  E0920-gated; persistent Handler/hook environments remain runtime-owned until
+  their existing release path. This does not relax the non-Copy `update` gate
+  or the other State API boundaries below.
 - **Partial moves are rejected.** Codegen detects projected field/index move
   origins and emits E0920 for partial moves into both `set` and `replace`,
   working around a pre-existing Core drop-flag defect without changing Core.
@@ -156,8 +168,9 @@ Current boundaries:
   glue remains responsible when the adapter is not invoked, and the
   handler-environment lifetime remains independent. This closes only the
   successful generated-Handler event-value leak; P0.3 one-shot State closure
-  cleanup, ordinary closure parameter ownership, and general partial-move,
-  reassignment, and argument-ownership work remain separate and gated.
+  cleanup was verified separately in Phase 10.5d (ADR-0036). Ordinary closure
+  parameter ownership and general partial-move, reassignment, and
+  argument-ownership work remain separate and gated.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
@@ -318,9 +331,10 @@ The separate State-operation fences remain in place: non-Copy enum and
 interior-mutability payloads are still rejected by the relevant State `set`,
 `replace`, `with`, `get_clone`, and `update` policies (including their existing
 E0920 diagnostics). General non-Copy `.clone()` support is also still separate.
-P0.1 does not address the owned-event temporary leak (P0.2), one-shot
-State closure cleanup (P0.3), general partial-move/reassignment work (P1), or
-Clone/State feature expansion (P2).
+P0.1 does not address the owned-event temporary leak (P0.2), general
+partial-move/reassignment work (P1), or Clone/State feature expansion (P2).
+P0.3 one-shot State closure cleanup is separately verified in Phase 10.5d
+(ADR-0036).
 
 Regression evidence is in `compiler/nexa-codegen-c/tests/enum_match_ownership.rs`,
 `compiler/nexa-codegen-c/tests/enum_payload_workaround.rs`, and the six

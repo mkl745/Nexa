@@ -1637,6 +1637,11 @@ impl<'a> CEmitter<'a> {
                 let ft = self.c_ty(f.ty);
                 let _ = writeln!(self.out, "    {ft} f{i};");
             }
+            for (i, f) in cl.env_fields.iter().enumerate() {
+                if self.types().needs_drop(f.ty) {
+                    let _ = writeln!(self.out, "    bool _owned{i};");
+                }
+            }
         }
         self.out.push_str("};\n");
         self.leave_def(&key);
@@ -1770,7 +1775,10 @@ impl<'a> CEmitter<'a> {
                 let cl = self.types().closure(cid).clone();
                 for (i, f) in cl.env_fields.iter().enumerate() {
                     if self.types().needs_drop(f.ty) {
-                        let _ = writeln!(self.out, "    nx_drop_{}(&p->f{i});", f.ty.0);
+                        let _ = writeln!(self.out, "    if (p->_owned{i}) {{");
+                        let _ = writeln!(self.out, "        p->_owned{i} = false;");
+                        let _ = writeln!(self.out, "        nx_drop_{}(&p->f{i});", f.ty.0);
+                        self.out.push_str("    }\n");
                     }
                 }
             }
@@ -3174,7 +3182,8 @@ impl<'a> CEmitter<'a> {
                 // exactly once per (instance, ordinal) (§9.3.1).
                 let (c, ord) = (&args[0].0, &args[1].0);
                 let clo = &args[2].0;
-                let cid = match *self.types().get(args[2].1) {
+                let closure_ty = args[2].1;
+                let cid = match *self.types().get(closure_ty) {
                     MirTy::Closure(cid) => cid,
                     _ => {
                         self.err(
@@ -3213,6 +3222,9 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_initialize(_ss{h}, &_sv{h}, sizeof({retc})); }}"
                 );
+                if self.types().needs_drop(closure_ty) {
+                    let _ = writeln!(self.out, "      nx_drop_{}(&({clo}));", closure_ty.0);
+                }
                 let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
             }
             RuntimeOp::UiStateGet => {
@@ -3424,6 +3436,9 @@ impl<'a> CEmitter<'a> {
                         "    if (nx_ui_state_update({st}, sizeof({tc}), {adapter}, {env}) != 0) nx_panic_cstr(\"ui state update failed\", \"{}\", {line}u);",
                         escape_c_path(&file)
                     );
+                    if self.types().needs_drop(closure) {
+                        let _ = writeln!(self.out, "    nx_drop_{}(&({clo}));", closure.0);
+                    }
                     let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
                     return;
                 }
@@ -3442,6 +3457,9 @@ impl<'a> CEmitter<'a> {
                     escape_c_path(&file),
                     line
                 );
+                if self.types().needs_drop(closure) {
+                    let _ = writeln!(self.out, "      nx_drop_{}(&({clo}));", closure.0);
+                }
                 let _ = writeln!(self.out, "      {dst} = _wo{h}; }}");
             }
             RuntimeOp::UiHandlerNew => {
@@ -3870,11 +3888,20 @@ impl<'a> CEmitter<'a> {
                 if vals.is_empty() {
                     format!("(({ct}){{0}})")
                 } else {
-                    let fields: Vec<String> = vals
+                    let mut fields: Vec<String> = vals
                         .iter()
                         .enumerate()
                         .map(|(i, v)| format!(".f{i} = {v}"))
                         .collect();
+                    let closure = self.types().closure(*cid).clone();
+                    fields.extend(
+                        closure
+                            .env_fields
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, field)| self.types().needs_drop(field.ty))
+                            .map(|(i, _)| format!("._owned{i} = true")),
+                    );
                     format!("(({ct}){{ {} }})", fields.join(", "))
                 }
             }
@@ -3946,9 +3973,71 @@ impl<'a> CEmitter<'a> {
         expr
     }
 
+    /// Identify a move rooted at one complete closure-environment field. The
+    /// returned place addresses the environment object itself so its per-field
+    /// ownership bit can be cleared before the moved value is read.
+    fn closure_capture_move_target(
+        &self,
+        f: &MirFn,
+        place: &Place,
+    ) -> Option<(ClosureId, usize, bool, Place)> {
+        if f.locals.get(1).map(|param| param.id) != Some(place.local) {
+            return None;
+        }
+        let root_ty = f.locals.get(place.local.0 as usize)?.ty;
+        let (MirTy::Ref(closure_ty) | MirTy::MutRef(closure_ty)) = self.types().get(root_ty) else {
+            return None;
+        };
+        let MirTy::Closure(cid) = self.types().get(*closure_ty) else {
+            return None;
+        };
+        if self.types().closure(*cid).call_fn != f.id {
+            return None;
+        }
+        let deref_prefix = 1usize;
+        if deref_prefix == 1 && !matches!(place.projections.first(), Some(Projection::Deref)) {
+            return None;
+        }
+        let Some(Projection::Field(field, _)) = place.projections.get(deref_prefix) else {
+            return None;
+        };
+        let env = Place {
+            local: place.local,
+            projections: place.projections[..deref_prefix].to_vec(),
+        };
+        Some((
+            *cid,
+            *field,
+            place.projections.len() == deref_prefix + 1,
+            env,
+        ))
+    }
+
     fn emit_operand(&mut self, f: &MirFn, op: &Operand) -> String {
         match op {
-            Operand::Copy(p) | Operand::Move(p) => self.emit_place(f, p),
+            Operand::Copy(place) => self.emit_place(f, place),
+            Operand::Move(place) => {
+                let value = self.emit_place(f, place);
+                if let Some((closure, field, complete, env_place)) =
+                    self.closure_capture_move_target(f, place)
+                    && let Some(captured) = self.types().closure(closure).env_fields.get(field)
+                    && self.types().needs_drop(captured.ty)
+                {
+                    if complete {
+                        let env = self.emit_place(f, &env_place);
+                        let _ = writeln!(self.out, "    ({env})._owned{field} = false;");
+                    } else if place_ty(self.types(), f, place)
+                        .is_ok_and(|ty| self.types().needs_drop(ty))
+                    {
+                        self.err(
+                            E_CODEGEN,
+                            f.span,
+                            "E0920: partial moves from a closure-environment capture remain unsupported; move the complete captured value instead (Core drop-flag limitation)".to_string(),
+                        );
+                    }
+                }
+                value
+            }
             Operand::Constant(c) => self.emit_const(c),
         }
     }
