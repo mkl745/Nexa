@@ -17,11 +17,15 @@ aborting.
 
 The ownership gap is in `FnBuilder::lower_closure_body` in
 `compiler/nexa-mir/src/lower.rs`: it maps closure parameters to MIR locals but
-does not add owned, drop-needing parameters to the closure body's scope
-cleanup. `lower_fn_body` already registers `take` parameters with the normal
-scope cleanup and a drop flag. The closure path must give the transferred
-event the same callee-side ownership semantics. Existing move/drop flags can
-suppress cleanup if the closure moves its event parameter onward.
+does not add the transferred event to the closure body's scope cleanup. HIR
+currently marks closure parameters `ParamMode::Borrow` because closure syntax
+does not encode a parameter mode. Therefore the implementation must not
+register every non-Copy closure parameter as owned; that would drop values in
+ordinary borrowing closures. Instead, MIR lowering must identify the concrete
+closure passed to synchronous `Handler::new`, carry that ownership context in
+lowerer-only metadata until the pending closure body is lowered, and register
+only its drop-needing event parameter for cleanup. Existing move/drop flags
+can suppress cleanup if the callback moves its event onward.
 
 This ADR authorizes only P0.2. It does not authorize P0.3 one-shot State
 closure cleanup, general partial-move/reassignment work, State API or Clone
@@ -29,11 +33,14 @@ expansion, runtime ABI changes, or Phase 11 semantic editing.
 
 ## Decision
 
-For each generated closure body, register every `ParamMode::Take` parameter
-whose MIR type needs drop as an initialized owned local in that body's scope,
-using the existing drop-flag and cleanup machinery. The closure drops an
-unmoved parameter on every normal scope exit; a parameter moved onward is not
-dropped again because the existing move path clears its ownership flag.
+When lowering synchronous `Handler::new`, mark the concrete MIR closure
+passed as its callback in lowerer-only ownership metadata. In
+`lower_closure_body`, only for a marked Handler callback, register its
+by-value, drop-needing event parameter as an initialized owned local in the
+body scope, using the existing drop-flag and cleanup machinery. The closure
+drops an unmoved event on every normal scope exit; an event moved onward is
+not dropped again because the existing move path clears its ownership flag.
+Ordinary closure parameters retain their current borrowing behavior.
 
 The successful dispatch transfer remains callee-owned: do **not** add a
 second success-path event drop in `nx_ui_handler_call_with_drop` or its
@@ -63,7 +70,7 @@ The following is the complete frozen-stage allowlist for P0.2:
 
 | Frozen-stage file | Exact P0.2 change authorized |
 |---|---|
-| `compiler/nexa-mir/src/lower.rs` | In `FnBuilder::lower_closure_body`, register only drop-needing `ParamMode::Take` closure parameters with the closure-body scope, initialize their existing drop flags as owned-at-entry, and rely on normal scope cleanup. Preserve the moved-parameter flag behavior so a forwarded event is not destroyed twice. Do not alter other closure lowering or MIR data structures. |
+| `compiler/nexa-mir/src/lower.rs` | In `Handler::new` association lowering, identify and record the concrete callback `ClosureId` in lowerer-only metadata. In `FnBuilder::lower_closure_body`, register only a marked callback's drop-needing by-value event parameter with the closure-body scope and initialize its existing drop flag as owned-at-entry; rely on normal scope cleanup and the moved-parameter flag to avoid a second drop after forwarding. Do not register ordinary closure parameters, alter HIR's default mode, or change MIR data structures. |
 
 No other frozen-stage file is authorized. In particular, do not change
 `compiler/nexa-mir/src/ir.rs`, `compiler/nexa-mir/src/verify.rs`, HIR, sema,
