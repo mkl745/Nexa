@@ -519,10 +519,17 @@ reference at scope exit/reassignment through `nx_ui_handler_drop`. The generated
 drop helper calls that function. `Handler::call(event)` is recognized by sema
 and MIR and emits `nx_ui_handler_call(handle, &event, sizeof(event))`; for a
 drop-needing event type, codegen selects
-`nx_ui_handler_call_with_drop(..., nx_drop_<type>_void)` so stale-handle abort
-can destroy the event first. The runtime validates the generation and keeps a
-temporary retain during the synchronous adapter invocation. The table and
-non-atomic refcounts remain UI-executor confined.
+`nx_ui_handler_call_with_drop(..., nx_drop_<type>_void)`. On a live handle, the
+synchronous adapter transfers the event by value to the generated closure's
+event parameter. Existing MIR scope/drop-flag cleanup destroys an unmoved,
+drop-needing event once on normal closure exit; if the closure moves it onward,
+the destination owns it and the source flag prevents a second drop. The runtime
+does not drop the event after a successful callback. If the handle is stale or
+rejected before the adapter runs, the runtime instead uses the supplied drop
+callback once before aborting. The runtime validates the generation and keeps a
+temporary retain during the synchronous adapter invocation; handler-environment
+retention and destruction remain independent. The table and non-atomic
+refcounts remain UI-executor confined.
 
 This C-level creation/call/drop path plus the 9B.4 dispatch entry points
 below now routes real UI events from the committed tree.
@@ -549,9 +556,12 @@ type-specific drop glue). `nx_ui_event_dispatch(ev)` consumes the event:
   `payload_drop != NULL` (§14.1: a stale rejection destroys a drop-needing
   payload before panicking). The payload **value's ownership transfers into
   the invocation** (§14.1: the closure is invoked with `E` by value); the
-  dispatcher frees only its payload container. The callee-side drop of the
-  moved value belongs to the frozen Core call-argument ownership path (the
-  5th Core debt — see KNOWN_LIMITATIONS.md).
+  dispatcher frees only its payload container. For a generated Handler
+  callback, MIR scope/drop-flag cleanup destroys an unmoved drop-needing event
+  once on normal closure exit; moving it onward transfers ownership and
+  suppresses a second source drop. There is no runtime drop after successful
+  callback return. The runtime's stale/rejected path still invokes the payload
+  drop callback before aborting.
 - **Discarded** (§7.1) — detached/unmounted/not-in-committed-tree target,
   unknown event kind, absent optional handler (`NX_UIV_NONE`), or a legacy
   pre-ADR-0020 thunk handle (`gen == 0`): the payload value is destroyed

@@ -146,14 +146,18 @@ Current boundaries:
   emitted by codegen. OQ-UI-16 is resolved by ADR-0020; generated-C lifecycle
   timing and dispatch are driven by the 9B.4 runner, not an open
   erased-closure design question.
-- **The fifth Core debt, the owned-event temporary leak, remains open.** The
-  9B.2-impl-b ASan finding was not changed. 9B.4's dispatch contract
-  transfers event-value ownership into the handler invocation (and dispatch
-  drop glue disposes of discarded/rejected values), but generated closure
-  bodies still do not consume moved arguments, so a drop-needing event value
-  routed to a generated closure can still leak its value temporary. Fix it
-  as a separate Core ownership task rather than treating hook-env ownership
-  as resolving it.
+- **The fifth Core debt, the owned-event temporary leak, is closed for
+  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035).**
+  Lowering marks the concrete `Handler::new` callback and registers its
+  drop-needing by-value event parameter with existing scope/drop-flag cleanup.
+  The generated-C reproducer and ignored, observed, and forwarded custom-Drop
+  cases pass with exact output under ASan/UBSan/LSan at O0 and O2. A moved event
+  is not dropped again by the callback. Runtime stale/rejected-dispatch drop
+  glue remains responsible when the adapter is not invoked, and the
+  handler-environment lifetime remains independent. This closes only the
+  successful generated-Handler event-value leak; P0.3 one-shot State closure
+  cleanup, ordinary closure parameter ownership, and general partial-move,
+  reassignment, and argument-ownership work remain separate and gated.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.

@@ -845,6 +845,9 @@ int main(void) {
     nx_ui_handler_call(handle, &event, sizeof(event));
     nx_ui_handler_drop(handle);
     nx_u_call_through_language();
+    /* Phase 09 9B.2 owned-event leak reproducer: successful dispatch transfers
+     * this String to the generated closure's take parameter. */
+    nx_u_call_owned_event();
     return 0;
 }
 "#,
@@ -864,7 +867,7 @@ int main(void) {
             "-Wno-unused-but-set-variable",
             "-Wno-unused-variable",
             "-Wno-unused-parameter",
-            "-fsanitize=address",
+            "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer",
         ])
         .arg(&c_path)
@@ -879,7 +882,8 @@ int main(void) {
         String::from_utf8_lossy(&comp.stderr)
     );
     let run = Command::new(&bin)
-        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
         .output()
         .expect("run generated handler harness");
     assert!(
@@ -887,6 +891,116 @@ int main(void) {
         "handler env must survive return, call correctly, and be dropped:\\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// P0.2: a successful generated Handler call transfers its owned event to the
+/// closure parameter. The parameter must be dropped on normal exit, but not
+/// after it has been moved onward. Run at both optimization levels with
+/// ASan/UBSan/LSan and assert one custom Drop per event.
+#[test]
+fn generated_owned_event_parameters_drop_exactly_once_at_o0_and_o2() {
+    let source = r#"
+use std::string::String;
+use std::console::write;
+use ui::Handler;
+
+struct OwnedEvent { payload: String }
+impl Drop for OwnedEvent {
+    fn drop(mut self) -> () {
+        let ignored = write("E")
+    }
+}
+
+pub fn call_ignored_drop_event() -> () {
+    let handler = Handler::new(move |event: OwnedEvent| { () })
+    handler.call(OwnedEvent { payload: String::from("i") })
+}
+
+pub fn call_observed_drop_event() -> () {
+    let handler = Handler::new(move |event: OwnedEvent| {
+        std::assert(event.payload.len_bytes() == 1);
+    })
+    handler.call(OwnedEvent { payload: String::from("o") })
+}
+
+pub fn call_forwarded_drop_event() -> () {
+    let handler = Handler::new(move |event: OwnedEvent| {
+        let forwarded: OwnedEvent = event
+    })
+    handler.call(OwnedEvent { payload: String::from("f") })
+}
+
+fn main() -> () {
+    call_ignored_drop_event()
+    call_observed_drop_event()
+    call_forwarded_drop_event()
+}
+"#;
+    let dir = tmp_dir("handler_owned_event_drops");
+    fs::write(dir.join("main.nx"), source).unwrap();
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+
+    for (label, opt_level) in [("o0", OptLevel::O0), ("o2", OptLevel::O2)] {
+        let obj = dir.join(format!("handler_owned_event_{label}.o"));
+        let out = build_file_profiled(
+            &dir.join("main.nx"),
+            &obj,
+            ArtifactKind::Object,
+            opt_level,
+            OverflowMode::Checked,
+            vec![],
+            false,
+            vec![],
+            RuntimeProfile::Server,
+        )
+        .expect("owned event Handler fixtures must compile in the server profile");
+        let mut c = out.emitted_c.expect("emitted C source");
+        c.push_str("\nint main(void) { nx_u_main(); return 0; }\n");
+        let c_path = dir.join(format!("handler_owned_event_{label}.c"));
+        fs::write(&c_path, c).unwrap();
+        let bin = dir.join(format!("handler_owned_event_{label}"));
+        let comp = Command::new(&tc.cc)
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wno-unused-function",
+                "-Wno-unused-label",
+                "-Wno-unused-but-set-variable",
+                "-Wno-unused-variable",
+                "-Wno-unused-parameter",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin)
+            .arg("-lm")
+            .output()
+            .expect("spawn C compiler for owned event harness");
+        assert!(
+            comp.status.success(),
+            "generated {label} owned-event C must compile:\\n{}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+        let run = Command::new(&bin)
+            .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+            .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+            .output()
+            .expect("run generated owned-event harness");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success(),
+            "sanitized {label} owned-event harness failed:\\nstdout:\\n{stdout}\\nstderr:\\n{stderr}"
+        );
+        assert_eq!(
+            stdout, "EEE",
+            "ignored, observed, and forwarded events must each be destroyed exactly once at {label}"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

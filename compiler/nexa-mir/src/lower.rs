@@ -50,6 +50,9 @@ struct MonoCtx<'a> {
     adt_map: BTreeMap<(DefId, Vec<MirTyId>), AdtId>,
     extern_map: BTreeMap<SymbolId, ExternId>,
     wrapper_map: BTreeMap<(MirFnId, Vec<MirTyId>, MirTyId), MirFnId>,
+    /// Closure functions whose by-value event parameter transfers to a live
+    /// generated Handler invocation and therefore needs callee cleanup.
+    handler_event_closures: BTreeSet<ClosureId>,
     used_names: BTreeSet<String>,
     pending: VecDeque<PendingFn>,
 }
@@ -102,6 +105,7 @@ impl<'a> MonoCtx<'a> {
             adt_map: BTreeMap::new(),
             extern_map: BTreeMap::new(),
             wrapper_map: BTreeMap::new(),
+            handler_event_closures: BTreeSet::new(),
             used_names: BTreeSet::new(),
             pending: VecDeque::new(),
         }
@@ -1393,7 +1397,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         captures: &[(HirCapture, MirTyId)],
         body: &HirExpr,
     ) {
-        let _ = closure_id;
+        let handler_event_closure = self.mono.handler_event_closures.contains(&closure_id);
         self.push_scope();
         let has_env = !captures.is_empty();
         if has_env {
@@ -1409,6 +1413,31 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         for (i, p) in params.iter().enumerate() {
             let pid = LocalId((param_offset + i) as u32);
             self.hir_to_mir.insert(p.local, Place::local(pid));
+            if handler_event_closure && i == 0 {
+                // Handler callbacks are unary: HIR closure parameters default
+                // to Borrow, but the adapter transfers its event by value.
+                // Record that MIR-local ownership only for the event parameter;
+                // ordinary closures and any non-event parameter remain borrowed.
+                // Drop flags suppress cleanup after an onward move.
+                self.locals[pid.0 as usize].mode = Some(ParamMode::Take);
+                if self.locals[pid.0 as usize].ownership.needs_drop {
+                    let flag = self.alloc_temp(self.mono.bool_ty, p.span);
+                    self.prologue.push(Statement {
+                        kind: StatementKind::Assign(
+                            Place::local(flag),
+                            Rvalue::Use(Operand::Constant(MirConst {
+                                ty: self.mono.bool_ty,
+                                value: MirConstVal::Bool(true),
+                            })),
+                        ),
+                        span: p.span,
+                    });
+                    self.drop_flags.insert(pid, flag);
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.locals.push(pid);
+                    }
+                }
+            }
             if let Some(pat) = &p.pattern {
                 let pty = self.locals[pid.0 as usize].ty;
                 self.bind_irrefutable_pattern(pat, Place::local(pid), pty);
@@ -4516,6 +4545,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             // `ui::Handler::new(closure)` (rule H) → `Handler<E>` (§9.3.1).
             ("Handler", "new") => {
                 let ops = self.lower_ui_args(args);
+                if let Some(Operand::Copy(place) | Operand::Move(place)) = ops.first() {
+                    let closure_ty = self.compute_place_ty(place);
+                    if let MirTy::Closure(closure_id) = self.mono.program.types.get(closure_ty) {
+                        self.mono.handler_event_closures.insert(*closure_id);
+                    }
+                }
                 (
                     self.emit_rt_call(RuntimeOp::UiHandlerNew, ops, ret_ty, span),
                     ret_ty,

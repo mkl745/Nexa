@@ -231,9 +231,18 @@ fn handler_abi_stale_handles_panic_and_abort() {
     let ev = run(&bin, sanitized, &["--stale-call-with-drop"]);
     let ev_err = stderr(&ev);
     assert!(!ev.status.success(), "stale-call-with-drop succeeded");
+    assert_eq!(
+        ev_err.matches("EVENT_DROPPED").count(),
+        1,
+        "stale dispatch must drop the event exactly once before aborting\nstderr={ev_err}"
+    );
+    let dropped_at = ev_err.find("EVENT_DROPPED").expect("one event drop marker");
+    let panic_at = ev_err
+        .find("handler call after replace/drop (stale handle)")
+        .expect("stale-handle panic diagnostic");
     assert!(
-        ev_err.contains("EVENT_DROPPED"),
-        "the event payload was not dropped before the panic\nstderr={ev_err}"
+        dropped_at < panic_at,
+        "the event drop must precede the stale-handle panic\nstderr={ev_err}"
     );
     assert!(
         !ev_err.contains("ADAPTER_INVOKED") && !stdout(&ev).contains("ADAPTER_INVOKED"),
