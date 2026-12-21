@@ -85,6 +85,7 @@ These exact non-frozen paths are authorized as P0.2 follow-throughs:
 | Path | Exact P0.2 change authorized |
 |---|---|
 | `compiler/nexa-codegen-c/tests/native_tests.rs` | Extend the existing generated-C Handler test to execute the 9B.2 `Handler::call(String::from("x"))` reproducer under ASan/LSan. Add generated-closure event cases for an ignored parameter, an observed parameter, and a parameter moved/forwarded onward; assert exact custom-drop output and run the ownership fixture at O0 and O2. Keep existing assertions and tests intact. |
+| `runtime/nexa-ui/tests/handler_abi_smoke.rs` | Tighten the existing stale-event rejection assertion to require exactly one `EVENT_DROPPED` marker before the stale-handle panic and no adapter invocation. Do not change runtime source or ABI. |
 | `docs/runtime/RUNTIME_API.md` | Document the successful by-value transfer into the closure's owned parameter and its callee-side cleanup; distinguish it from stale/rejected dispatch cleanup. |
 | `docs/ui/STATE_MODEL.md` | Clarify §14.1: a live call transfers the event to the closure parameter; the runtime retains the stale/rejected drop responsibility. Do not alter Handler environment lifetime rules. |
 | `docs/release/KNOWN_LIMITATIONS.md` | After all P0.2 evidence passes, close only the owned-event temporary leak item. Keep P0.3 and all other Core limitations/gates unchanged. |
