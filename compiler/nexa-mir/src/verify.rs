@@ -552,7 +552,9 @@ fn places_may_overlap(left: &Place, right: &Place) -> bool {
 
 fn clear_local_path_facts(state: &mut FlowState, local: LocalId) {
     state.consumed_paths.retain(|place| place.local != local);
-    state.active_variants.retain(|place, _| place.local != local);
+    state
+        .active_variants
+        .retain(|place, _| place.local != local);
     if let Some(source) = state.discriminant_sources.get_mut(local.0 as usize) {
         *source = None;
     }
@@ -595,10 +597,9 @@ fn refine_switch_edge(
 
     // A fresh discriminant switch refines the source enum but invalidates any
     // stale facts for nested enum payloads from an earlier tag check.
-    state.active_variants.retain(|known, _| {
-        known.local != source.local
-            || !place_is_prefix(&source, known)
-    });
+    state
+        .active_variants
+        .retain(|known, _| known.local != source.local || !place_is_prefix(&source, known));
     if succ == *otherwise {
         return;
     }
@@ -624,7 +625,29 @@ fn check_place_path_access(
     place: &Place,
     span: Span,
     state: &FlowState,
+    diags: Option<&mut Diagnostics>,
+) -> bool {
+    check_place_path_access_impl(place, span, state, diags, false)
+}
+
+/// A compiler-generated whole-local drop is the one operation allowed to
+/// overlap moved static field descendants: it destroys only the remainder.
+/// P0.1 enum paths keep their existing, match-specific proof and behavior.
+fn check_remainder_drop_access(
+    place: &Place,
+    span: Span,
+    state: &FlowState,
+    diags: Option<&mut Diagnostics>,
+) -> bool {
+    check_place_path_access_impl(place, span, state, diags, place.is_local())
+}
+
+fn check_place_path_access_impl(
+    place: &Place,
+    span: Span,
+    state: &FlowState,
     mut diags: Option<&mut Diagnostics>,
+    allow_moved_field_descendants: bool,
 ) -> bool {
     let mut valid = true;
     let mut prefix = Place::local(place.local);
@@ -648,11 +671,13 @@ fn check_place_path_access(
         prefix.projections.push(projection.clone());
     }
 
-    if let Some(moved) = state
-        .consumed_paths
-        .iter()
-        .find(|moved| places_may_overlap(moved, place))
-    {
+    if let Some(moved) = state.consumed_paths.iter().find(|moved| {
+        places_may_overlap(moved, place)
+            && !(allow_moved_field_descendants
+                && place_is_prefix(place, moved)
+                && moved.projections.len() > place.projections.len()
+                && is_static_field_path(moved))
+    }) {
         if let Some(d) = diags.as_mut() {
             if place_has_dynamic_or_deref(moved) || place_has_dynamic_or_deref(place) {
                 d.push(Diagnostic::error(
@@ -690,9 +715,9 @@ fn format_place_for_diag(place: &Place) -> String {
             Projection::Deref => out.push_str(".*"),
             Projection::Field(index, _) => out.push_str(&format!(".{index}")),
             Projection::Index(local) => out.push_str(&format!("[_{0}]", local.0)),
-            Projection::VariantField {
-                variant, field, ..
-            } => out.push_str(&format!("::variant{variant}.{field}")),
+            Projection::VariantField { variant, field, .. } => {
+                out.push_str(&format!("::variant{variant}.{field}"))
+            }
         }
     }
     out
@@ -705,10 +730,78 @@ fn place_has_variant_field(place: &Place) -> bool {
         .any(|projection| matches!(projection, Projection::VariantField { .. }))
 }
 
+fn is_static_field_path(place: &Place) -> bool {
+    !place.projections.is_empty()
+        && place
+            .projections
+            .iter()
+            .all(|projection| matches!(projection, Projection::Field(..)))
+}
+
+/// P1.1 permits moves through static struct/tuple fields only. Every strict
+/// container is checked here so a user-defined Drop type is never partially
+/// moved; the final field value itself may have any drop-bearing type.
+fn static_field_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
+    if !is_static_field_path(place) {
+        return false;
+    }
+    let Some(root) = f.locals.get(place.local.0 as usize) else {
+        return false;
+    };
+    let mut current = root.ty;
+    for projection in &place.projections {
+        let Projection::Field(index, declared_ty) = projection else {
+            return false;
+        };
+        let field_ty = match types.try_get(current) {
+            Some(MirTy::Tuple(fields)) => fields.get(*index).copied(),
+            Some(MirTy::Adt(adt_id)) => types.try_adt(*adt_id).and_then(|adt| {
+                (adt.kind == AdtKind::Struct && adt.drop_fn.is_none())
+                    .then(|| adt.fields.get(*index).map(|field| field.ty))
+                    .flatten()
+            }),
+            _ => None,
+        };
+        if field_ty != Some(*declared_ty) {
+            return false;
+        }
+        current = *declared_ty;
+    }
+    true
+}
+
+/// Closure environments have their own P0.3 complete-capture ownership bits
+/// and retain the existing codegen E0920 for nested partial capture moves.
+/// Keep those moves out of the general P1.1 local-path state machine.
+fn is_closure_capture_place(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
+    if f.locals.get(1).map(|local| local.id) != Some(place.local)
+        || !matches!(place.projections.first(), Some(Projection::Deref))
+        || !matches!(place.projections.get(1), Some(Projection::Field(..)))
+    {
+        return false;
+    }
+    let Some(env_local) = f.locals.get(place.local.0 as usize) else {
+        return false;
+    };
+    let closure_ty = match types.try_get(env_local.ty) {
+        Some(MirTy::Ref(inner) | MirTy::MutRef(inner)) => *inner,
+        _ => return false,
+    };
+    let Some(MirTy::Closure(closure_id)) = types.try_get(closure_ty) else {
+        return false;
+    };
+    types
+        .try_closure(*closure_id)
+        .is_some_and(|closure| closure.call_fn == f.id)
+}
+
 fn projected_move_is_supported(place: &Place) -> bool {
     place_has_variant_field(place)
         && place.projections.iter().all(|projection| {
-            matches!(projection, Projection::Field(..) | Projection::VariantField { .. })
+            matches!(
+                projection,
+                Projection::Field(..) | Projection::VariantField { .. }
+            )
         })
 }
 
@@ -1802,7 +1895,8 @@ fn step_stmt(
                     format!("drop of dead local _{i}"),
                 ));
             }
-            let path_valid = check_place_path_access(place, stmt.span, state, diags.as_deref_mut());
+            let path_valid =
+                check_remainder_drop_access(place, stmt.span, state, diags.as_deref_mut());
             if place_has_variant_field(place) && !projected_move_is_supported(place) {
                 if let Some(d) = diags.as_mut() {
                     d.push(Diagnostic::error(
@@ -1982,7 +2076,15 @@ fn step_stmt(
             }
 
             // Now apply LHS write.
-            step_write_place(types, f, place, stmt.span, new_origin, state, diags.as_deref_mut());
+            step_write_place(
+                types,
+                f,
+                place,
+                stmt.span,
+                new_origin,
+                state,
+                diags.as_deref_mut(),
+            );
             if place.is_local()
                 && let Some(source) = new_discriminant_source
             {
@@ -2072,6 +2174,216 @@ fn step_write_place(
             .retain(|moved| moved.local != place.local || !place_is_prefix(place, moved));
         clear_variant_facts_at_or_below(state, place);
     }
+}
+
+/// Preserve the existing consuming `for`-loop lowering for a Vec whose
+/// elements do not need drop glue. This recognizes the complete generated
+/// induction pattern rather than granting arbitrary dynamic-index moves.
+fn drop_free_for_index_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
+    let [Projection::Index(index)] = place.projections.as_slice() else {
+        return false;
+    };
+    let Some(index_local) = f.locals.get(index.0 as usize) else {
+        return false;
+    };
+    if types.try_get(index_local.ty) != Some(&MirTy::Usize) {
+        return false;
+    }
+    let Some(root) = f.locals.get(place.local.0 as usize) else {
+        return false;
+    };
+    let Some(MirTy::Vec(element_ty)) = types.try_get(root.ty) else {
+        return false;
+    };
+    let element_ty = *element_ty;
+    if types.is_copy(element_ty)
+        || types.needs_drop(element_ty)
+        || place_ty(types, f, place).ok() != Some(element_ty)
+    {
+        return false;
+    }
+
+    let mut move_blocks = Vec::new();
+    for (block_index, block) in f.blocks.iter().enumerate() {
+        for statement in &block.statements {
+            if let StatementKind::Assign(_, Rvalue::Use(Operand::Move(source))) = &statement.kind
+                && source == place
+            {
+                move_blocks.push(BlockId(block_index as u32));
+            }
+        }
+    }
+    let [move_block] = move_blocks.as_slice() else {
+        return false;
+    };
+
+    for (header_index, header) in f.blocks.iter().enumerate() {
+        let Some(Terminator {
+            kind:
+                TerminatorKind::SwitchInt {
+                    discr: Operand::Copy(discr),
+                    targets,
+                    otherwise,
+                },
+            ..
+        }) = &header.terminator
+        else {
+            continue;
+        };
+        if !discr.is_local() || targets.len() != 1 || targets[0].0 != 1 {
+            continue;
+        }
+        let header_id = BlockId(header_index as u32);
+        let condition = discr.local;
+        let Some(len) = header.statements.iter().find_map(|statement| {
+            let StatementKind::Assign(target, Rvalue::BinaryOp(MirBinaryOp::Lt, left, right)) =
+                &statement.kind
+            else {
+                return None;
+            };
+            (target.is_local()
+                && target.local == condition
+                && matches!(left, Operand::Copy(place) if place.is_local() && place.local == *index))
+            .then(|| match right {
+                Operand::Copy(place) if place.is_local() => Some(place.local),
+                _ => None,
+            })
+            .flatten()
+        }) else {
+            continue;
+        };
+        let body = BlockId(targets[0].1.0);
+        let exit = *otherwise;
+
+        let len_definitions: Vec<_> = f
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|statement| match &statement.kind {
+                StatementKind::Assign(target, rvalue)
+                    if target.is_local() && target.local == len =>
+                {
+                    Some(rvalue)
+                }
+                _ => None,
+            })
+            .collect();
+        if !matches!(len_definitions.as_slice(), [Rvalue::Len(source)] if source.is_local() && source.local == place.local)
+        {
+            continue;
+        }
+
+        let index_definitions: Vec<_> = f
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(block_index, block)| {
+                block
+                    .statements
+                    .iter()
+                    .filter_map(move |statement| match &statement.kind {
+                        StatementKind::Assign(target, rvalue)
+                            if target.is_local() && target.local == *index =>
+                        {
+                            Some((BlockId(block_index as u32), rvalue))
+                        }
+                        _ => None,
+                    })
+            })
+            .collect();
+        if index_definitions.len() != 2
+            || !index_definitions.iter().any(|(_, rvalue)| {
+                matches!(
+                    rvalue,
+                    Rvalue::Use(Operand::Constant(MirConst {
+                        value: MirConstVal::Int(0),
+                        ..
+                    }))
+                )
+            })
+        {
+            continue;
+        }
+        let step_blocks: Vec<_> = index_definitions
+            .iter()
+            .filter_map(|(block_id, rvalue)| {
+                if !matches!(
+                    rvalue,
+                    Rvalue::BinaryOp(
+                        MirBinaryOp::Add,
+                        Operand::Copy(source),
+                        Operand::Constant(MirConst {
+                            value: MirConstVal::Int(1),
+                            ..
+                        })
+                    ) if source.is_local() && source.local == *index
+                ) {
+                    return None;
+                }
+                let block = f.blocks.get(block_id.0 as usize)?;
+                matches!(
+                    block.terminator.as_ref().map(|term| &term.kind),
+                    Some(TerminatorKind::Goto { target }) if *target == header_id
+                )
+                .then_some(*block_id)
+            })
+            .collect();
+        let [step] = step_blocks.as_slice() else {
+            continue;
+        };
+        if !block_reachable_before_for_exit(f, body, *move_block, *step, exit, header_id)
+            || !block_reachable_before_for_exit(f, body, *step, *step, exit, header_id)
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn block_reachable_before_for_exit(
+    f: &MirFn,
+    start: BlockId,
+    goal: BlockId,
+    step: BlockId,
+    exit: BlockId,
+    header: BlockId,
+) -> bool {
+    let mut pending = VecDeque::from([start]);
+    let mut seen = BTreeSet::new();
+    while let Some(block_id) = pending.pop_front() {
+        if block_id == goal {
+            return true;
+        }
+        if block_id == step || block_id == exit || block_id == header || !seen.insert(block_id) {
+            continue;
+        }
+        let Some(block) = f.blocks.get(block_id.0 as usize) else {
+            continue;
+        };
+        let Some(terminator) = &block.terminator else {
+            continue;
+        };
+        match &terminator.kind {
+            TerminatorKind::Goto { target } => pending.push_back(*target),
+            TerminatorKind::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                pending.extend(targets.iter().map(|(_, target)| *target));
+                pending.push_back(*otherwise);
+            }
+            TerminatorKind::Call { target, .. } => {
+                if let Some(target) = target {
+                    pending.push_back(*target);
+                }
+            }
+            TerminatorKind::Assert { target, .. } => pending.push_back(*target),
+            TerminatorKind::Suspend { resume, .. } => pending.push_back(*resume),
+            TerminatorKind::Return | TerminatorKind::Abort { .. } | TerminatorKind::Unreachable => {
+            }
+        }
+    }
+    false
 }
 
 fn step_operand(
@@ -2165,7 +2477,10 @@ fn step_operand(
                 state.init[i] = InitState::Moved;
                 state.origin[i] = RefOrigin::None;
                 clear_local_path_facts(state, place.local);
-            } else if place_has_variant_field(place) && place_moves_out_of_reference(types, f, place) {
+            } else if is_closure_capture_place(types, f, place) {
+                // P0.3 capture moves keep their existing emitter bookkeeping
+                // and E0920 for a nested partial capture move.
+            } else if place_moves_out_of_reference(types, f, place) {
                 if let Some(d) = diags.as_mut() {
                     d.push(Diagnostic::error(
                         E_MIR_OWNERSHIP,
@@ -2193,6 +2508,21 @@ fn step_operand(
                     ));
                 }
                 state.consumed_paths.insert(place.clone());
+            } else if static_field_move_is_supported(types, f, place) {
+                state.consumed_paths.insert(place.clone());
+            } else if drop_free_for_index_move_is_supported(types, f, place) {
+                // The canonical Vec for-loop consumes drop-free elements
+                // without adding any remainder-cleanup obligation.
+            } else if let Some(d) = diags.as_mut() {
+                d.push(Diagnostic::error(
+                    E_MIR_UNSUPPORTED,
+                    Stage::Mir,
+                    span,
+                    format!(
+                        "move from unsupported projected path `{}`; P1.1 supports only static struct/tuple fields",
+                        format_place_for_diag(place)
+                    ),
+                ));
             }
         }
     }
@@ -2441,7 +2771,10 @@ mod ownership_path_tests {
     fn assert_code(program: MirProgram, code: &str) {
         let diagnostics = verify_mir(program).expect_err("fixture must be rejected");
         assert!(
-            diagnostics.as_slice().iter().any(|diagnostic| diagnostic.code == code),
+            diagnostics
+                .as_slice()
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
             "expected {code}, got: {:?}",
             diagnostics
                 .as_slice()
@@ -2665,11 +2998,14 @@ mod ownership_path_tests {
                         otherwise: BlockId(4),
                     },
                 ),
-                block(Vec::new(), TerminatorKind::SwitchInt {
-                    discr: Operand::Copy(Place::local(LocalId(2))),
-                    targets: vec![(1, BlockId(2))],
-                    otherwise: BlockId(3),
-                }),
+                block(
+                    Vec::new(),
+                    TerminatorKind::SwitchInt {
+                        discr: Operand::Copy(Place::local(LocalId(2))),
+                        targets: vec![(1, BlockId(2))],
+                        otherwise: BlockId(3),
+                    },
+                ),
                 block(
                     vec![stmt(StatementKind::Assign(
                         Place::local(LocalId(4)),
@@ -2695,5 +3031,370 @@ mod ownership_path_tests {
             ],
         );
         assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    fn holder_string_types(
+        drop_fn: Option<MirFnId>,
+    ) -> (MirTypeArena, MirTyId, MirTyId, MirTyId, AdtId) {
+        let mut types = MirTypeArena::new();
+        let unit_ty = types.intern(MirTy::Unit);
+        let string_ty = types.intern(MirTy::String);
+        let holder_id = AdtId(0);
+        types.adts.push(AdtDef {
+            id: holder_id,
+            source_def: None,
+            type_args: Vec::new(),
+            display_name: "Holder".into(),
+            c_name: "nx_test_holder".into(),
+            kind: AdtKind::Struct,
+            role: AdtRole::User,
+            fields: vec![
+                AdtField {
+                    name: "name".into(),
+                    ty: string_ty,
+                },
+                AdtField {
+                    name: "remainder".into(),
+                    ty: string_ty,
+                },
+            ],
+            variants: Vec::new(),
+            is_copy: false,
+            repr_c: false,
+            drop_fn,
+            span: Span::default(),
+        });
+        let holder_ty = types.intern(MirTy::Adt(holder_id));
+        (types, unit_ty, string_ty, holder_ty, holder_id)
+    }
+
+    #[test]
+    fn accepts_static_field_moves_and_whole_local_remainder_drop() {
+        let (types, unit_ty, string_ty, holder_ty, _) = holder_string_types(None);
+        let holder = Place::local(LocalId(1));
+        let name = holder.clone().project(Projection::Field(0, string_ty));
+        let remainder = holder.clone().project(Projection::Field(1, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, holder_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(2)),
+                        Rvalue::Use(Operand::Move(name)),
+                    )),
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(remainder)),
+                    )),
+                    stmt(StatementKind::Drop(holder)),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        verify_mir(program).expect("disjoint static field moves leave a valid remainder drop");
+    }
+
+    #[test]
+    fn rejects_use_of_a_previously_moved_static_field() {
+        let (types, unit_ty, string_ty, holder_ty, _) = holder_string_types(None);
+        let name = Place::local(LocalId(1)).project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, holder_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(2)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    )),
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(name)),
+                    )),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn branch_join_allows_remainder_drop_but_not_a_maybe_moved_read() {
+        let (mut types, unit_ty, string_ty, holder_ty, _) = holder_string_types(None);
+        let bool_ty = types.intern(MirTy::Bool);
+        let name = Place::local(LocalId(1)).project(Projection::Field(0, string_ty));
+        let make_program = |read_after_join: bool| {
+            let mut join_statements = Vec::new();
+            if read_after_join {
+                join_statements.push(stmt(StatementKind::Assign(
+                    Place::local(LocalId(3)),
+                    Rvalue::Use(Operand::Move(name.clone())),
+                )));
+            }
+            join_statements.push(stmt(StatementKind::Drop(Place::local(LocalId(1)))));
+            function_program(
+                types.clone(),
+                2,
+                vec![
+                    local(0, unit_ty, true, false),
+                    local(1, holder_ty, false, true),
+                    local(2, bool_ty, true, false),
+                    local(3, string_ty, false, true),
+                ],
+                vec![
+                    block(
+                        Vec::new(),
+                        TerminatorKind::SwitchInt {
+                            discr: Operand::Copy(Place::local(LocalId(2))),
+                            targets: vec![(1, BlockId(1))],
+                            otherwise: BlockId(2),
+                        },
+                    ),
+                    block(
+                        vec![stmt(StatementKind::Assign(
+                            Place::local(LocalId(3)),
+                            Rvalue::Use(Operand::Move(name.clone())),
+                        ))],
+                        TerminatorKind::Goto { target: BlockId(3) },
+                    ),
+                    block(Vec::new(), TerminatorKind::Goto { target: BlockId(3) }),
+                    block(join_statements, TerminatorKind::Return),
+                ],
+            )
+        };
+        verify_mir(make_program(false))
+            .expect("conditional field moves must keep a valid conditional remainder drop");
+        assert_code(make_program(true), E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn rejects_partial_move_through_user_drop_container() {
+        let (types, unit_ty, string_ty, holder_ty, _) = holder_string_types(Some(MirFnId(0)));
+        let name = Place::local(LocalId(1)).project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, holder_ty, false, true),
+                local(2, string_ty, false, true),
+            ],
+            vec![block(
+                vec![stmt(StatementKind::Assign(
+                    Place::local(LocalId(2)),
+                    Rvalue::Use(Operand::Move(name)),
+                ))],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_UNSUPPORTED);
+    }
+
+    #[test]
+    fn rejects_move_through_dereference() {
+        let (mut types, unit_ty, string_ty, holder_ty, _) = holder_string_types(None);
+        let ref_holder_ty = types.intern(MirTy::Ref(holder_ty));
+        let moved_name = Place::local(LocalId(1))
+            .project(Projection::Deref)
+            .project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, ref_holder_ty, true, false),
+                local(2, string_ty, false, true),
+            ],
+            vec![block(
+                vec![stmt(StatementKind::Assign(
+                    Place::local(LocalId(2)),
+                    Rvalue::Use(Operand::Move(moved_name)),
+                ))],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn rejects_write_overlapping_a_moved_static_field() {
+        let (types, unit_ty, string_ty, holder_ty, _) = holder_string_types(None);
+        let name = Place::local(LocalId(1)).project(Projection::Field(0, string_ty));
+        let replacement = Place::local(LocalId(2));
+        let program = function_program(
+            types,
+            2,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, holder_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    )),
+                    stmt(StatementKind::Assign(
+                        name,
+                        Rvalue::Use(Operand::Move(replacement)),
+                    )),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn accepts_drop_free_vec_for_iteration_index_move() {
+        let mut types = MirTypeArena::new();
+        let unit_ty = types.intern(MirTy::Unit);
+        let usize_ty = types.intern(MirTy::Usize);
+        let bool_ty = types.intern(MirTy::Bool);
+        let node_id = AdtId(0);
+        types.adts.push(AdtDef {
+            id: node_id,
+            source_def: None,
+            type_args: Vec::new(),
+            display_name: "Node".into(),
+            c_name: "nx_test_node".into(),
+            kind: AdtKind::Struct,
+            role: AdtRole::Opaque,
+            fields: Vec::new(),
+            variants: Vec::new(),
+            is_copy: false,
+            repr_c: false,
+            drop_fn: None,
+            span: Span::default(),
+        });
+        let node_ty = types.intern(MirTy::Adt(node_id));
+        let vec_ty = types.intern(MirTy::Vec(node_ty));
+        let index = LocalId(2);
+        let root = Place::local(LocalId(1));
+        let indexed_node = root.clone().project(Projection::Index(index));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, vec_ty, false, true),
+                local(2, usize_ty, true, false),
+                local(3, usize_ty, true, false),
+                local(4, bool_ty, true, false),
+                local(5, node_ty, false, false),
+            ],
+            vec![
+                block(
+                    vec![
+                        stmt(StatementKind::Assign(
+                            Place::local(index),
+                            Rvalue::Use(Operand::Constant(MirConst {
+                                ty: usize_ty,
+                                value: MirConstVal::Int(0),
+                            })),
+                        )),
+                        stmt(StatementKind::Assign(
+                            Place::local(LocalId(3)),
+                            Rvalue::Len(root.clone()),
+                        )),
+                    ],
+                    TerminatorKind::Goto { target: BlockId(1) },
+                ),
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(4)),
+                        Rvalue::BinaryOp(
+                            MirBinaryOp::Lt,
+                            Operand::Copy(Place::local(index)),
+                            Operand::Copy(Place::local(LocalId(3))),
+                        ),
+                    ))],
+                    TerminatorKind::SwitchInt {
+                        discr: Operand::Copy(Place::local(LocalId(4))),
+                        targets: vec![(1, BlockId(2))],
+                        otherwise: BlockId(3),
+                    },
+                ),
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(5)),
+                        Rvalue::Use(Operand::Move(indexed_node)),
+                    ))],
+                    TerminatorKind::Goto { target: BlockId(4) },
+                ),
+                block(
+                    vec![
+                        stmt(StatementKind::Drop(root)),
+                        stmt(StatementKind::Assign(
+                            Place::local(LocalId(0)),
+                            Rvalue::Use(Operand::Constant(MirConst {
+                                ty: unit_ty,
+                                value: MirConstVal::Unit,
+                            })),
+                        )),
+                    ],
+                    TerminatorKind::Return,
+                ),
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(index),
+                        Rvalue::BinaryOp(
+                            MirBinaryOp::Add,
+                            Operand::Copy(Place::local(index)),
+                            Operand::Constant(MirConst {
+                                ty: usize_ty,
+                                value: MirConstVal::Int(1),
+                            }),
+                        ),
+                    ))],
+                    TerminatorKind::Goto { target: BlockId(1) },
+                ),
+            ],
+        );
+        verify_mir(program)
+            .expect("canonical Vec iteration over a drop-free element remains supported");
+    }
+
+    #[test]
+    fn rejects_partial_move_through_dynamic_index() {
+        let mut types = MirTypeArena::new();
+        let unit_ty = types.intern(MirTy::Unit);
+        let string_ty = types.intern(MirTy::String);
+        let vec_ty = types.intern(MirTy::Vec(string_ty));
+        let usize_ty = types.intern(MirTy::Usize);
+        let place = Place::local(LocalId(1)).project(Projection::Index(LocalId(2)));
+        let program = function_program(
+            types,
+            2,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, vec_ty, false, true),
+                local(2, usize_ty, true, false),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![stmt(StatementKind::Assign(
+                    Place::local(LocalId(3)),
+                    Rvalue::Use(Operand::Move(place)),
+                ))],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_UNSUPPORTED);
     }
 }

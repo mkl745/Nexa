@@ -129,10 +129,31 @@ Current boundaries:
   E0920-gated; persistent Handler/hook environments remain runtime-owned until
   their existing release path. This does not relax the non-Copy `update` gate
   or the other State API boundaries below.
-- **Partial moves are rejected.** Codegen detects projected field/index move
-  origins and emits E0920 for partial moves into both `set` and `replace`,
-  working around a pre-existing Core drop-flag defect without changing Core.
-  Whole owned locals and temporaries remain accepted.
+- **P1.1 static aggregate field moves and remainder cleanup are supported in a
+  bounded shape set (Phase 10.5e; ADR-0037; see
+  `reports/PHASE_10_5E_REPORT.md`).** Owned struct/tuple roots without a
+  user-defined `Drop` on the root or any strict aggregate container may be
+  partially moved through nested static `Field` projections. Generated C
+  tracks drop-bearing leaves and destroys only the still-owned remainder on
+  scope exit or async-frame cancellation. The O0/O2 ASan/UBSan/LSan matrix
+  checks exact drops for remaining fields, sibling use, nested fields and
+  subtrees, branch cleanup, and cancellation. Supported static-field operands
+  can also transfer into the existing non-enum `State::set`/`replace` paths;
+  this does not relax the State enum/interior-mutability gates or non-Copy
+  `State::update` restriction.
+- **The remainder is deliberately fail-closed outside that shape set.**
+  General partial moves through dynamic indices or dereferences, from borrowed
+  places, through user-`Drop` containers, or from closure-environment captures
+  remain rejected. The State set/replace E0920 backstop remains for unsupported
+  enum-payload, index, and dereference origins, including lowerer-created move
+  temporaries; the existing P0.1 `VariantField` proof remains match-only. The
+  sole indexed-loop compatibility exception recognizes the canonical
+  `Len`-bounded, zero-initialized, increment-by-one `Vec` loop only for
+  non-Copy elements that need no drop glue. It enables no dynamic-index
+  remainder cleanup or general index-overlap reasoning. Reads or writes that
+  overlap a moved static path remain invalid; projected reinitialization and
+  old-value destruction are not included (P1.2 remains open). Panic/abort
+  cleanup is not claimed.
 - **State enum operations remain gated.** A recursive State-operation gate
   rejects nominally non-Copy Option/Result/user enums and owned nested
   occurrences with E0920 before set/replace/with/get_clone emission. Copy enums

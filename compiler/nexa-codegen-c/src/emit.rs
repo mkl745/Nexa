@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use nexa_ast::ParamMode;
 use nexa_codegen::{
     ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode,
     module_unavailable_message,
@@ -54,6 +55,7 @@ pub fn emit_c11(
         tmp_counter: 0,
         state_interior_diagnostics: BTreeSet::new(),
         composed: BTreeMap::new(),
+        partial_drop_roots: BTreeMap::new(),
     };
     emitter.check_supported();
     if emitter.diagnostics.has_errors() {
@@ -63,6 +65,7 @@ pub fn emit_c11(
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
+    emitter.collect_partial_drop_roots();
     emitter.emit_program();
     emitter.check_state_handle_types();
     if emitter.diagnostics.has_errors() {
@@ -95,6 +98,8 @@ struct CEmitter<'a> {
     /// Composed component functions called from a component body whose
     /// properties can be re-delivered by the runtime (see `composed_shape`).
     composed: BTreeMap<u32, ComposedShape>,
+    /// Per-function ownership bits used only by P1.1 static aggregate moves.
+    partial_drop_roots: BTreeMap<MirFnId, BTreeMap<LocalId, Vec<PartialDropLeaf>>>,
 }
 
 /// How a composed component's property reaches its render function.
@@ -121,6 +126,13 @@ struct ComposedShape {
     /// Property passing mode and the C type of the stored field, in
     /// declaration order (the hidden `__ctx` is excluded).
     props: Vec<(PropPass, String)>,
+}
+
+#[derive(Clone, Debug)]
+struct PartialDropLeaf {
+    /// Static field projections from the local root to this drop unit.
+    path: Vec<(usize, MirTyId)>,
+    ty: MirTyId,
 }
 
 impl<'a> CEmitter<'a> {
@@ -2173,6 +2185,314 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    fn collect_partial_drop_roots(&mut self) {
+        let mut functions = BTreeMap::new();
+        for f in &self.program.functions {
+            let mut candidate_roots = BTreeSet::new();
+            for block in &f.blocks {
+                for statement in &block.statements {
+                    if let StatementKind::Assign(_, rvalue) = &statement.kind {
+                        self.collect_partial_move_roots_in_rvalue(f, rvalue, &mut candidate_roots);
+                    }
+                }
+                if let Some(terminator) = &block.terminator {
+                    self.collect_partial_move_roots_in_terminator(
+                        f,
+                        &terminator.kind,
+                        &mut candidate_roots,
+                    );
+                }
+            }
+
+            let mut roots = BTreeMap::new();
+            for local in candidate_roots {
+                let Some(decl) = f.locals.get(local.0 as usize) else {
+                    continue;
+                };
+                let leaves = self.partial_drop_leaves(decl.ty);
+                if !leaves.is_empty() {
+                    roots.insert(local, leaves);
+                }
+            }
+            functions.insert(f.id, roots);
+        }
+        self.partial_drop_roots = functions;
+    }
+
+    fn collect_partial_move_roots_in_rvalue(
+        &self,
+        f: &MirFn,
+        rvalue: &Rvalue,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let mut record = |operand: &Operand| self.record_partial_move_root(f, operand, roots);
+        match rvalue {
+            Rvalue::Use(operand) | Rvalue::UnaryOp(_, operand) => record(operand),
+            Rvalue::BinaryOp(_, left, right) => {
+                record(left);
+                record(right);
+            }
+            Rvalue::Cast { operand, .. } => record(operand),
+            Rvalue::Aggregate(_, operands) => {
+                for operand in operands {
+                    record(operand);
+                }
+            }
+            Rvalue::Ref { .. }
+            | Rvalue::AddressOf { .. }
+            | Rvalue::Discriminant(_)
+            | Rvalue::Len(_) => {}
+        }
+    }
+
+    fn collect_partial_move_roots_in_terminator(
+        &self,
+        f: &MirFn,
+        terminator: &TerminatorKind,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let mut record = |operand: &Operand| self.record_partial_move_root(f, operand, roots);
+        match terminator {
+            TerminatorKind::SwitchInt { discr, .. } => record(discr),
+            TerminatorKind::Call { func, args, .. } => {
+                if let Callee::Indirect(operand) = func {
+                    record(operand);
+                }
+                for operand in args {
+                    record(operand);
+                }
+            }
+            TerminatorKind::Assert { cond, .. } => record(cond),
+            TerminatorKind::Abort { msg } => record(msg),
+            TerminatorKind::Suspend { value, .. } => record(value),
+            TerminatorKind::Goto { .. } | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+        }
+    }
+
+    fn record_partial_move_root(
+        &self,
+        f: &MirFn,
+        operand: &Operand,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let Operand::Move(place) = operand else {
+            return;
+        };
+        if place.projections.is_empty()
+            || !place
+                .projections
+                .iter()
+                .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        if place_ty(self.types(), f, place).is_ok_and(|ty| !self.types().is_copy(ty)) {
+            roots.insert(place.local);
+        }
+    }
+
+    fn partial_drop_leaves(&self, root_ty: MirTyId) -> Vec<PartialDropLeaf> {
+        let root_is_decomposable = match self.types().get(root_ty) {
+            MirTy::Tuple(_) => true,
+            MirTy::Adt(adt_id) => {
+                let adt = self.types().adt(*adt_id);
+                adt.kind == AdtKind::Struct && adt.drop_fn.is_none()
+            }
+            _ => false,
+        };
+        if !root_is_decomposable {
+            return Vec::new();
+        }
+        let mut leaves = Vec::new();
+        self.collect_partial_drop_leaves(root_ty, &mut Vec::new(), &mut leaves);
+        leaves
+    }
+
+    fn collect_partial_drop_leaves(
+        &self,
+        ty: MirTyId,
+        path: &mut Vec<(usize, MirTyId)>,
+        leaves: &mut Vec<PartialDropLeaf>,
+    ) {
+        if !self.types().needs_drop(ty) {
+            return;
+        }
+        match self.types().get(ty).clone() {
+            MirTy::Tuple(fields) => {
+                for (index, field_ty) in fields.into_iter().enumerate() {
+                    path.push((index, field_ty));
+                    self.collect_partial_drop_leaves(field_ty, path, leaves);
+                    path.pop();
+                }
+            }
+            MirTy::Adt(adt_id) => {
+                let adt = self.types().adt(adt_id).clone();
+                if adt.kind == AdtKind::Struct && adt.drop_fn.is_none() {
+                    for (index, field) in adt.fields.iter().enumerate() {
+                        path.push((index, field.ty));
+                        self.collect_partial_drop_leaves(field.ty, path, leaves);
+                        path.pop();
+                    }
+                } else {
+                    leaves.push(PartialDropLeaf {
+                        path: path.clone(),
+                        ty,
+                    });
+                }
+            }
+            _ => leaves.push(PartialDropLeaf {
+                path: path.clone(),
+                ty,
+            }),
+        }
+    }
+
+    fn partial_drop_flag_name(local: LocalId, leaf: &PartialDropLeaf) -> String {
+        let suffix = if leaf.path.is_empty() {
+            "root".to_string()
+        } else {
+            leaf.path
+                .iter()
+                .map(|(index, _)| format!("f{index}"))
+                .collect::<Vec<_>>()
+                .join("_")
+        };
+        format!("_nx_pmdrop_l{}_{}", local.0, suffix)
+    }
+
+    fn partial_drop_flag_expr(&self, f: &MirFn, local: LocalId, leaf: &PartialDropLeaf) -> String {
+        let name = Self::partial_drop_flag_name(local, leaf);
+        if f.async_frame.is_some() {
+            format!("fr->{name}")
+        } else {
+            name
+        }
+    }
+
+    fn partial_drop_leaf_place(local: LocalId, leaf: &PartialDropLeaf) -> Place {
+        let mut place = Place::local(local);
+        for &(index, ty) in &leaf.path {
+            place.projections.push(Projection::Field(index, ty));
+        }
+        place
+    }
+
+    fn is_take_parameter(f: &MirFn, local: LocalId) -> bool {
+        let index = local.0 as usize;
+        index > 0
+            && index <= f.arg_count
+            && f.locals
+                .get(index)
+                .is_some_and(|decl| decl.mode == Some(ParamMode::Take))
+    }
+
+    fn emit_partial_drop_flag_declarations(&mut self, f: &MirFn, in_frame: bool) {
+        let roots = self
+            .partial_drop_roots
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_default();
+        for (local, leaves) in roots {
+            for leaf in leaves {
+                let name = Self::partial_drop_flag_name(local, &leaf);
+                if in_frame {
+                    let _ = writeln!(self.out, "    bool {name};");
+                } else {
+                    let _ = writeln!(self.out, "    bool {name} = false;");
+                }
+            }
+        }
+    }
+
+    fn emit_partial_drop_flags_for_take_params(&mut self, f: &MirFn) {
+        let roots = self
+            .partial_drop_roots
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_default();
+        for (local, leaves) in roots {
+            if Self::is_take_parameter(f, local) {
+                for leaf in leaves {
+                    let flag = self.partial_drop_flag_expr(f, local, &leaf);
+                    let _ = writeln!(self.out, "    {flag} = true;");
+                }
+            }
+        }
+    }
+
+    fn emit_partial_drop_flags_initialized(&mut self, f: &MirFn, local: LocalId) {
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&local))
+            .cloned()
+        else {
+            return;
+        };
+        for leaf in leaves {
+            let flag = self.partial_drop_flag_expr(f, local, &leaf);
+            let _ = writeln!(self.out, "    {flag} = true;");
+        }
+    }
+
+    fn emit_partial_drop_flags_cleared_for_move(&mut self, f: &MirFn, place: &Place) {
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&place.local))
+            .cloned()
+        else {
+            return;
+        };
+        if place.is_local() {
+            for leaf in leaves {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = false;");
+            }
+            return;
+        }
+        if !place
+            .projections
+            .iter()
+            .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        let moved_path: Vec<usize> = place
+            .projections
+            .iter()
+            .filter_map(|projection| match projection {
+                Projection::Field(index, _) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if leaf_path.starts_with(&moved_path) {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = false;");
+            }
+        }
+    }
+
+    fn emit_partial_drop_leaves(
+        &mut self,
+        f: &MirFn,
+        local: LocalId,
+        leaves: &[PartialDropLeaf],
+        indent: &str,
+    ) {
+        for leaf in leaves {
+            let flag = self.partial_drop_flag_expr(f, local, leaf);
+            let place = Self::partial_drop_leaf_place(local, leaf);
+            let value = self.emit_place(f, &place);
+            let _ = writeln!(self.out, "{indent}if ({flag}) {{");
+            let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({value}));", leaf.ty.0);
+            let _ = writeln!(self.out, "{indent}    {flag} = false;");
+            let _ = writeln!(self.out, "{indent}}}");
+        }
+    }
+
     fn emit_fn_def(&mut self, f: &MirFn) {
         self.reset_line_directive();
         self.emit_line_directive(f.span);
@@ -2188,6 +2508,8 @@ impl<'a> CEmitter<'a> {
             let lt = self.c_ty(l.ty);
             let _ = writeln!(self.out, "    {lt} _l{} = {{0}};", l.id.0);
         }
+        self.emit_partial_drop_flag_declarations(f, false);
+        self.emit_partial_drop_flags_for_take_params(f);
         if let Some(ctx) = self.component_context(f) {
             // Local initialization is emitter bookkeeping; this is the first
             // executable component operation and precedes slots/view reads.
@@ -2210,17 +2532,29 @@ impl<'a> CEmitter<'a> {
         match &stmt.kind {
             StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
             StatementKind::Drop(place) => {
-                if let Ok(pty) = place_ty(self.types(), f, place)
+                if place.is_local()
+                    && let Some(leaves) = self
+                        .partial_drop_roots
+                        .get(&f.id)
+                        .and_then(|roots| roots.get(&place.local))
+                        .cloned()
+                {
+                    self.emit_partial_drop_leaves(f, place.local, &leaves, "    ");
+                } else if let Ok(pty) = place_ty(self.types(), f, place)
                     && self.types().needs_drop(pty)
                 {
                     let p = self.emit_place(f, place);
                     let _ = writeln!(self.out, "    nx_drop_{}(&({p}));", pty.0);
+                    self.emit_partial_drop_flags_cleared_for_move(f, place);
                 }
             }
             StatementKind::Assign(place, rv) => {
                 let lhs = self.emit_place(f, place);
                 let rhs = self.emit_rvalue(f, rv, stmt.span);
                 let _ = writeln!(self.out, "    {lhs} = {rhs};");
+                if place.is_local() {
+                    self.emit_partial_drop_flags_initialized(f, place.local);
+                }
             }
         }
     }
@@ -2376,6 +2710,9 @@ impl<'a> CEmitter<'a> {
                     "    if (fr->await_{state}.poll(fr->await_{state}.frame, false) == NX_UI_TASK_PENDING) return NX_UI_TASK_PENDING;"
                 );
                 let _ = writeln!(self.out, "    {dst} = *({out_c} *)fr->await_{state}.out;");
+                if destination.is_local() {
+                    self.emit_partial_drop_flags_initialized(f, destination.local);
+                }
                 // The output is moved out; mark the callee frame TAKEN so its
                 // drop glue frees the frame without dropping the output again.
                 let _ = writeln!(
@@ -2478,6 +2815,7 @@ impl<'a> CEmitter<'a> {
             let lt = self.c_ty(l.ty);
             let _ = writeln!(self.out, "    {lt} _l{};", l.id.0);
         }
+        self.emit_partial_drop_flag_declarations(f, true);
         for &(i, inner) in &value_params {
             let vt = self.c_ty(inner);
             let _ = writeln!(self.out, "    {vt} _v{i};");
@@ -2539,7 +2877,19 @@ impl<'a> CEmitter<'a> {
         let flags: Vec<(LocalId, LocalId)> = af.drop_flags.clone();
         for &(local, flag) in flags.iter().rev() {
             let lty = f.locals[local.0 as usize].ty;
-            if self.types().needs_drop(lty) {
+            if !self.types().needs_drop(lty) {
+                continue;
+            }
+            if let Some(leaves) = self
+                .partial_drop_roots
+                .get(&f.id)
+                .and_then(|roots| roots.get(&local))
+                .cloned()
+            {
+                let _ = writeln!(self.out, "    if (fr->_l{}) {{", flag.0);
+                self.emit_partial_drop_leaves(f, local, &leaves, "        ");
+                self.out.push_str("    }\n");
+            } else {
                 let _ = writeln!(
                     self.out,
                     "    if (fr->_l{}) nx_drop_{}(&fr->_l{});",
@@ -2587,6 +2937,7 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    fr->_l{} = 1;", flag.0);
             }
         }
+        self.emit_partial_drop_flags_for_take_params(f);
         let _ = writeln!(
             self.out,
             "    {fut_c} r = {{ {poll}, {drop_name}, fr, (void *)&fr->_l0, sizeof(struct {frame}) }};"
@@ -2624,16 +2975,16 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    /// Conservatively detect an owned operand originating in a partial
-    /// aggregate move. The lowerer materializes call operands in fresh locals,
-    /// so inspect their MIR `Use(Move(place))` definitions transitively rather
-    /// than only the final runtime-call operand.
-    fn is_partial_move_operand(&self, f: &MirFn, operand: &Operand) -> bool {
-        fn projected_field(place: &Place) -> bool {
+    /// Conservatively detect an owned operand originating in a partial move
+    /// that is still outside P1.1's static-Field support. The lowerer
+    /// materializes call operands in fresh locals, so inspect its
+    /// `Use(Move(place))` definitions transitively, not just the final operand.
+    fn is_unsupported_partial_move_operand(&self, f: &MirFn, operand: &Operand) -> bool {
+        fn has_unsupported_projection(place: &Place) -> bool {
             place.projections.iter().any(|projection| {
                 matches!(
                     projection,
-                    Projection::Field(..) | Projection::VariantField { .. } | Projection::Index(..)
+                    Projection::Deref | Projection::VariantField { .. } | Projection::Index(..)
                 )
             })
         }
@@ -2641,14 +2992,14 @@ impl<'a> CEmitter<'a> {
         let Operand::Move(place) = operand else {
             return false;
         };
-        if projected_field(place) {
+        if has_unsupported_projection(place) {
             return true;
         }
         if !place.projections.is_empty() {
             return false;
         }
 
-        let mut partial_locals = BTreeSet::new();
+        let mut unsupported_locals = BTreeSet::new();
         let mut changed = true;
         while changed {
             changed = false;
@@ -2661,14 +3012,15 @@ impl<'a> CEmitter<'a> {
                 if !target.projections.is_empty() {
                     continue;
                 }
-                let source_is_partial = projected_field(source)
-                    || (source.projections.is_empty() && partial_locals.contains(&source.local));
-                if source_is_partial && partial_locals.insert(target.local) {
+                let source_is_unsupported = has_unsupported_projection(source)
+                    || (source.projections.is_empty()
+                        && unsupported_locals.contains(&source.local));
+                if source_is_unsupported && unsupported_locals.insert(target.local) {
                     changed = true;
                 }
             }
         }
-        partial_locals.contains(&place.local)
+        unsupported_locals.contains(&place.local)
     }
 
     fn emit_call(
@@ -2685,12 +3037,12 @@ impl<'a> CEmitter<'a> {
             Callee::Runtime(RuntimeOp::UiStateSet | RuntimeOp::UiStateReplace)
         ) && args
             .get(1)
-            .is_some_and(|value| self.is_partial_move_operand(f, value))
+            .is_some_and(|value| self.is_unsupported_partial_move_operand(f, value))
         {
             self.err(
                 E_CODEGEN,
                 span,
-                "E0920: State::set/replace cannot consume a partial move from an aggregate field; move a whole owned value instead (Core drop-flag limitation)".to_string(),
+                "E0920: State::set/replace cannot consume an unsupported partial move through an enum, index, or dereference path; use a supported static Field move or move a whole owned value instead (Core drop-flag limitation)".to_string(),
             );
             return;
         }
@@ -2799,6 +3151,9 @@ impl<'a> CEmitter<'a> {
             Callee::Runtime(op) => {
                 self.emit_runtime_call(op, &arg_vars, &dst, dest_ty, span);
             }
+        }
+        if dest.is_local() {
+            self.emit_partial_drop_flags_initialized(f, dest.local);
         }
         if let Some(bb) = target {
             let _ = writeln!(self.out, "    goto bb{};", bb.0);
@@ -4036,6 +4391,7 @@ impl<'a> CEmitter<'a> {
                         );
                     }
                 }
+                self.emit_partial_drop_flags_cleared_for_move(f, place);
                 value
             }
             Operand::Constant(c) => self.emit_const(c),
