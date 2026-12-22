@@ -1,8 +1,8 @@
 # ADR-0038: Drop Initialized Owned Values Before Supported Reassignment (P1.2)
 
 - **Status:** Accepted for Phase 10.5f / P1.2 only.
-- **Status transition:** Proposed → Accepted (2026-12-19), by the explicit Phase 10.5f task authorization.
-- **Date:** 2026-12-19
+- **Status transition:** Proposed → Accepted (2026-12-22), by the explicit Phase 10.5f task authorization.
+- **Date:** 2026-12-22
 - **Decision owners:** Compiler Core maintainers
 - **Related:** `docs/compiler/CORE_DEBT_PLAN.md` §1 item 5, §§2–5; `reports/PHASE_09_9B1F_IMPL_B_REPORT.md` §12; `docs/specification/MEMORY_MODEL.md` §4.
 
