@@ -1630,6 +1630,51 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
+    /// P1.2 supports old-value cleanup for a whole safe mutable-reference
+    /// pointee or a static Field path through plain struct/tuple containers.
+    /// Index, enum, raw/shared/owning-pointer, and nested dereference paths stay
+    /// fail-closed in the MIR verifier.
+    fn supported_reassignment_target(&self, place: &Place, target_ty: MirTyId) -> bool {
+        let Some(root) = self.locals.get(place.local.0 as usize) else {
+            return false;
+        };
+        let types = &self.mono.program.types;
+        let mut current = root.ty;
+        let mut field_start = 0;
+        if matches!(place.projections.first(), Some(Projection::Deref)) {
+            let Some(MirTy::MutRef(inner)) = types.try_get(current) else {
+                return false;
+            };
+            current = *inner;
+            field_start = 1;
+            if place.projections.len() == field_start {
+                return current == target_ty;
+            }
+        } else if place.projections.is_empty() {
+            return false;
+        }
+
+        for projection in &place.projections[field_start..] {
+            let Projection::Field(index, declared_ty) = projection else {
+                return false;
+            };
+            let field_ty = match types.try_get(current) {
+                Some(MirTy::Tuple(fields)) => fields.get(*index).copied(),
+                Some(MirTy::Adt(adt_id)) => types.try_adt(*adt_id).and_then(|adt| {
+                    (adt.kind == AdtKind::Struct && adt.drop_fn.is_none())
+                        .then(|| adt.fields.get(*index).map(|field| field.ty))
+                        .flatten()
+                }),
+                _ => None,
+            };
+            if field_ty != Some(*declared_ty) {
+                return false;
+            }
+            current = *declared_ty;
+        }
+        current == target_ty
+    }
+
     /// Lowers `expr` specifically to satisfy an expected reference/slice argument
     /// without moving or copying the underlying place.
     fn lower_arg_for_param(&mut self, expr: &HirExpr, expected: MirTyId) -> Operand {
@@ -2278,16 +2323,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 if let Some(mutable) = borrow_mutable {
                     self.emit_assign_local(
                         ml,
-                        Rvalue::Ref { mutable, place: src },
+                        Rvalue::Ref {
+                            mutable,
+                            place: src,
+                        },
                         pat.span,
                     );
                 } else {
                     let op = self.read_place(src, src_ty, pat.span);
                     self.emit_assign_local(ml, Rvalue::Use(op), pat.span);
                 }
-                if is_copy
-                    && let PatternBindMode::Guard(copied) = mode
-                {
+                if is_copy && let PatternBindMode::Guard(copied) = mode {
                     copied.insert(*local);
                 }
             }
@@ -2671,12 +2717,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let val_op = self.coerce_operand(vo, vt, pty, value.span);
                 match op {
                     None => {
-                        // Drop old owned value before overwriting when assigning to
-                        // an already-initialized local (`MEMORY_MODEL §4`).
-                        if place.is_local()
+                        // Evaluate the RHS above, then destroy the initialized
+                        // old owner before the write (`MEMORY_MODEL §4`). Whole-
+                        // local behavior is unchanged; P1.2 adds only the
+                        // verified MutRef/static-Field projection shapes.
+                        let root_initialized = self
+                            .init_state
+                            .get(place.local.0 as usize)
+                            .is_some_and(|state| *state == LocalInit::Init);
+                        let drop_old_local = place.is_local()
                             && self.locals[place.local.0 as usize].ownership.needs_drop
-                            && self.init_state[place.local.0 as usize] == LocalInit::Init
-                        {
+                            && root_initialized;
+                        let drop_old_projection = !place.is_local()
+                            && self.mono.program.types.needs_drop(pty)
+                            && root_initialized
+                            && self.supported_reassignment_target(&place, pty);
+                        if drop_old_local || drop_old_projection {
                             self.push_stmt(StatementKind::Drop(place.clone()), span);
                         }
                         self.push_stmt(
@@ -3664,19 +3720,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let fields = match self.mono.program.types.get(ty).clone() {
                     MirTy::Tuple(fields) if fields.len() == subs.len() => fields,
                     _ => {
-                        self.mono.emit_error(
-                            pat.span,
-                            "unsupported tuple remainder in owned match",
-                        );
+                        self.mono
+                            .emit_error(pat.span, "unsupported tuple remainder in owned match");
                         return Err(());
                     }
                 };
                 let start = drops.len();
                 let mut moved = false;
                 for (index, (sub, field_ty)) in subs.iter().zip(fields).enumerate() {
-                    let field_place = place
-                        .clone()
-                        .project(Projection::Field(index, field_ty));
+                    let field_place = place.clone().project(Projection::Field(index, field_ty));
                     moved |= self.collect_pattern_remainder(sub, field_place, field_ty, drops)?;
                 }
                 self.finish_aggregate_remainder(pat.span, place, ty, start, moved, drops)
@@ -3685,10 +3737,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let adt = match self.mono.program.types.get(ty).clone() {
                     MirTy::Adt(id) => self.mono.program.types.adt(id).clone(),
                     _ => {
-                        self.mono.emit_error(
-                            pat.span,
-                            "unsupported struct remainder in owned match",
-                        );
+                        self.mono
+                            .emit_error(pat.span, "unsupported struct remainder in owned match");
                         return Err(());
                     }
                 };
@@ -3702,10 +3752,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let start = drops.len();
                 let mut moved = false;
                 for (index, field) in adt.fields.iter().enumerate() {
-                    let field_place = place
-                        .clone()
-                        .project(Projection::Field(index, field.ty));
-                    if let Some((_, sub)) = fields.iter().find(|(field_index, _)| *field_index == index)
+                    let field_place = place.clone().project(Projection::Field(index, field.ty));
+                    if let Some((_, sub)) =
+                        fields.iter().find(|(field_index, _)| *field_index == index)
                     {
                         moved |=
                             self.collect_pattern_remainder(sub, field_place, field.ty, drops)?;
@@ -3721,15 +3770,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let adt = match self.mono.program.types.get(ty).clone() {
                     MirTy::Adt(id) => self.mono.program.types.adt(id).clone(),
                     _ => {
-                        self.mono.emit_error(
-                            pat.span,
-                            "unsupported enum remainder in owned match",
-                        );
+                        self.mono
+                            .emit_error(pat.span, "unsupported enum remainder in owned match");
                         return Err(());
                     }
                 };
                 let Some(variant_def) = adt.variants.get(*variant) else {
-                    self.mono.emit_error(pat.span, "enum variant out of bounds in owned match");
+                    self.mono
+                        .emit_error(pat.span, "enum variant out of bounds in owned match");
                     return Err(());
                 };
                 if variant_def.fields.len() != payload.len() {

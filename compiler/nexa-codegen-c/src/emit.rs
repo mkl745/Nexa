@@ -2435,6 +2435,43 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    fn emit_partial_drop_flags_initialized_for_write(&mut self, f: &MirFn, place: &Place) {
+        if place.is_local() {
+            self.emit_partial_drop_flags_initialized(f, place.local);
+            return;
+        }
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&place.local))
+            .cloned()
+        else {
+            return;
+        };
+        if !place
+            .projections
+            .iter()
+            .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        let assigned_path: Vec<usize> = place
+            .projections
+            .iter()
+            .filter_map(|projection| match projection {
+                Projection::Field(index, _) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if leaf_path.starts_with(&assigned_path) {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = true;");
+            }
+        }
+    }
+
     fn emit_partial_drop_flags_cleared_for_move(&mut self, f: &MirFn, place: &Place) {
         let Some(leaves) = self
             .partial_drop_roots
@@ -2552,9 +2589,7 @@ impl<'a> CEmitter<'a> {
                 let lhs = self.emit_place(f, place);
                 let rhs = self.emit_rvalue(f, rv, stmt.span);
                 let _ = writeln!(self.out, "    {lhs} = {rhs};");
-                if place.is_local() {
-                    self.emit_partial_drop_flags_initialized(f, place.local);
-                }
+                self.emit_partial_drop_flags_initialized_for_write(f, place);
             }
         }
     }

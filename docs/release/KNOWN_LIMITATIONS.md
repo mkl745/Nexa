@@ -151,9 +151,26 @@ Current boundaries:
   `Len`-bounded, zero-initialized, increment-by-one `Vec` loop only for
   non-Copy elements that need no drop glue. It enables no dynamic-index
   remainder cleanup or general index-overlap reasoning. Reads or writes that
-  overlap a moved static path remain invalid; projected reinitialization and
-  old-value destruction are not included (P1.2 remains open). Panic/abort
-  cleanup is not claimed.
+  overlap a moved static path remain invalid; reassignment does not
+  reinitialize a moved/uninitialized projected path. The bounded old-value
+  replacement contract is separate P1.2 work (see below). Panic/abort cleanup
+  is not claimed.
+- **P1.2 owned reassignment has a bounded normal-execution contract (Phase
+  10.5f; ADR-0038; see `reports/PHASE_10_5F_REPORT.md`).** For drop-bearing
+  targets, MIR evaluates the RHS once, then emits an old-value drop immediately
+  before the write for the whole pointee of one safe `MutRef<T>` dereference
+  (optionally followed by static `Field` projections), or a static `Field` path
+  rooted in an initialized mutable owned struct/tuple local. Every strict
+  struct/tuple container along a field path must have no user-defined `Drop`.
+  The O0/O2 ASan/UBSan/LSan regression asserts RHS-once/order and exact old and
+  replacement drops, including a field replacement after a disjoint sibling
+  move. Existing whole-local assignment behavior is unchanged; this is not a
+  universal assignment or reassignment proof. Unsupported drop-bearing
+  projected writes fail closed, and moved/uninitialized projected targets are
+  not reinitialized. Dynamic indices, enum payloads, raw/shared/owning-pointer
+  and interior-mutability projections remain outside the contract. Non-Copy
+  `State::update` and all other State enum/interior-mutability gates remain
+  unchanged. Panic/abort cleanup is exempt per `MEMORY_MODEL.md` §4.
 - **State enum operations remain gated.** A recursive State-operation gate
   rejects nominally non-Copy Option/Result/user enums and owned nested
   occurrences with E0920 before set/replace/with/get_clone emission. Copy enums
