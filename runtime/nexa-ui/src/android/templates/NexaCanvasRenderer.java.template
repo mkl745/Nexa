@@ -405,7 +405,7 @@ final class NexaCanvasRenderer {
                     "pixel assertions failed: shaped text, focus ring, or themed fill has no pixels");
         }
 
-        long pixelHash;
+        String pixelHash;
         try {
             pixelHash = sha256Pixels(pixels, width);
         } catch (Exception error) {
