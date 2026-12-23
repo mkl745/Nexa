@@ -1,0 +1,106 @@
+package __PACKAGE__;
+
+import android.annotation.TargetApi;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.fonts.Font;
+import android.os.Build;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** API 31+ supplied-glyph drawing. Isolated so API 26-30 never load drawGlyphs. */
+@TargetApi(31)
+final class Api31GlyphRenderer {
+    private static final String[] FACE_ASSETS = {
+        "fonts/nexa-sans-latin-400.ttf",
+        "fonts/nexa-sans-latin-600.ttf",
+        "fonts/nexa-sans-arabic-400.ttf",
+        "fonts/nexa-sans-arabic-600.ttf",
+        "fonts/nexa-sans-hebrew-400.ttf",
+        "fonts/nexa-sans-hebrew-600.ttf",
+        "fonts/nexa-sans-devanagari-400.ttf",
+        "fonts/nexa-sans-devanagari-600.ttf",
+        "fonts/nexa-sans-thai-400.ttf",
+        "fonts/nexa-sans-thai-600.ttf"
+    };
+    private static final Map<String, Font> FONT_CACHE = new HashMap<>();
+
+    private Api31GlyphRenderer() {}
+
+    static void draw(
+            Context context,
+            Canvas canvas,
+            String assetName,
+            String expectedSha256,
+            int faceIndex,
+            int[] glyphIds,
+            float[] positionsPx,
+            Paint paint) throws IOException {
+        if (Build.VERSION.SDK_INT < 31) {
+            throw new IllegalStateException("API 31 glyph helper invoked below API 31");
+        }
+        if (faceIndex < 0 || faceIndex >= FACE_ASSETS.length
+                || !FACE_ASSETS[faceIndex].equals(assetName)) {
+            throw new IOException("font asset does not match bundled FontStack face index");
+        }
+        if (!expectedSha256.matches("[0-9a-f]{64}")) {
+            throw new IOException("invalid bundled font SHA-256 spelling");
+        }
+        if (positionsPx.length != glyphIds.length * 2) {
+            throw new IOException("glyph position array has the wrong cardinality");
+        }
+        Font font = loadFont(context, assetName, expectedSha256, faceIndex);
+        if (glyphIds.length > 0) {
+            canvas.drawGlyphs(glyphIds, 0, positionsPx, 0, glyphIds.length, font, paint);
+        }
+    }
+
+    private static synchronized Font loadFont(
+            Context context, String assetName, String expectedSha256, int faceIndex)
+            throws IOException {
+        String cacheKey = assetName + ":" + expectedSha256;
+        Font cached = FONT_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        byte[] bytes;
+        try (InputStream input = context.getAssets().open(assetName);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            bytes = output.toByteArray();
+        }
+        String actualSha256 = sha256(bytes);
+        if (!expectedSha256.equals(actualSha256)) {
+            throw new IOException("bundled font asset digest mismatch for " + assetName);
+        }
+        int weight = (faceIndex & 1) == 0 ? 400 : 600;
+        Font font = new Font.Builder(ByteBuffer.wrap(bytes)).setWeight(weight).build();
+        FONT_CACHE.put(cacheKey, font);
+        return font;
+    }
+
+    private static String sha256(byte[] bytes) throws IOException {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : hash) {
+                hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            }
+            return hex.toString();
+        } catch (Exception error) {
+            throw new IOException("SHA-256 is unavailable for bundled font verification", error);
+        }
+    }
+}

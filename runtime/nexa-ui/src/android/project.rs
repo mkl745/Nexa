@@ -214,50 +214,81 @@ pub fn generate_gradle_properties() -> String {
     "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\norg.gradle.caching=true\n".to_string()
 }
 
-/// Generates `NexaActivity.java` — the launcher activity declared by
-/// [`generate_android_manifest`]. Loads `lib<native_lib_name>.so`, calls the
-/// JNI entry `verifyNative()` (glue in `nexa-ui-android/jni/jni_bridge.c`),
-/// and reports the result in a `TextView` plus `Log.i("NexaVerify", …)` for
-/// CI logcat checks. Debug-signed APKs only; no keys anywhere.
+/// Asset names copied into `app/src/main/assets` by `gen_android_app`.
+///
+/// The basename order mirrors 9E's bundled `FontStack` order exactly; Android
+/// also verifies each copied asset's SHA-256 against the face used by 9E.
+pub const ANDROID_BUNDLED_FONT_ASSETS: [(&str, &str); 10] = [
+    ("NotoSans-Regular.ttf", "fonts/nexa-sans-latin-400.ttf"),
+    ("NotoSans-SemiBold.ttf", "fonts/nexa-sans-latin-600.ttf"),
+    (
+        "NotoNaskhArabic-Regular.ttf",
+        "fonts/nexa-sans-arabic-400.ttf",
+    ),
+    (
+        "NotoNaskhArabic-SemiBold.ttf",
+        "fonts/nexa-sans-arabic-600.ttf",
+    ),
+    (
+        "NotoSansHebrew-Regular.ttf",
+        "fonts/nexa-sans-hebrew-400.ttf",
+    ),
+    (
+        "NotoSansHebrew-SemiBold.ttf",
+        "fonts/nexa-sans-hebrew-600.ttf",
+    ),
+    (
+        "NotoSansDevanagari-Regular.ttf",
+        "fonts/nexa-sans-devanagari-400.ttf",
+    ),
+    (
+        "NotoSansDevanagari-SemiBold.ttf",
+        "fonts/nexa-sans-devanagari-600.ttf",
+    ),
+    ("NotoSansThai-Regular.ttf", "fonts/nexa-sans-thai-400.ttf"),
+    ("NotoSansThai-SemiBold.ttf", "fonts/nexa-sans-thai-600.ttf"),
+];
+
+const NEXA_ACTIVITY_TEMPLATE: &str = include_str!("templates/NexaActivity.java.template");
+const NEXA_CANVAS_VIEW_TEMPLATE: &str = include_str!("templates/NexaCanvasView.java.template");
+const NEXA_CANVAS_RENDERER_TEMPLATE: &str =
+    include_str!("templates/NexaCanvasRenderer.java.template");
+const API31_GLYPH_RENDERER_TEMPLATE: &str =
+    include_str!("templates/Api31GlyphRenderer.java.template");
+
+fn render_java_template(template: &str, cfg: &AndroidProjectConfig) -> String {
+    template
+        .replace("__PACKAGE__", &cfg.application_id)
+        .replace("__LIB__", &cfg.native_lib_name)
+}
+
+/// Generates every Java source required by the renderer-backed verification app.
+#[must_use]
+pub fn generate_android_java_sources(cfg: &AndroidProjectConfig) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "NexaActivity.java",
+            render_java_template(NEXA_ACTIVITY_TEMPLATE, cfg),
+        ),
+        (
+            "NexaCanvasView.java",
+            render_java_template(NEXA_CANVAS_VIEW_TEMPLATE, cfg),
+        ),
+        (
+            "NexaCanvasRenderer.java",
+            render_java_template(NEXA_CANVAS_RENDERER_TEMPLATE, cfg),
+        ),
+        (
+            "Api31GlyphRenderer.java",
+            render_java_template(API31_GLYPH_RENDERER_TEMPLATE, cfg),
+        ),
+    ]
+}
+
+/// Generates the Android launcher Activity. It displays the real Canvas frame
+/// and retains the verification/input log markers; it does not use a marker
+/// `TextView` as the app's content.
 #[must_use]
 pub fn generate_activity_java(cfg: &AndroidProjectConfig) -> String {
-    let pkg = &cfg.application_id;
-    let lib = &cfg.native_lib_name;
-    format!(
-        r#"package {pkg};
-
-import android.app.Activity;
-import android.os.Bundle;
-import android.util.Log;
-import android.widget.TextView;
-
-/** Launcher activity for the Nexa UI verify app (Phase 09 9G-verify). */
-public class NexaActivity extends Activity {{
-    static {{
-        System.loadLibrary("{lib}");
-    }}
-
-    /** Runs the real nexa-ui pipeline on-device; see nexa-ui-android. */
-    private static native String verifyNative();
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {{
-        super.onCreate(savedInstanceState);
-        TextView view = new TextView(this);
-        view.setTextSize(16f);
-        view.setPadding(48, 48, 48, 48);
-        String result;
-        try {{
-            result = verifyNative();
-            Log.i("NexaVerify", result);
-        }} catch (Throwable t) {{
-            result = "NEXA_VERIFY_FAIL " + t;
-            Log.e("NexaVerify", result);
-        }}
-        view.setText(result);
-        setContentView(view);
-    }}
-}}
-"#
-    )
+    render_java_template(NEXA_ACTIVITY_TEMPLATE, cfg)
 }

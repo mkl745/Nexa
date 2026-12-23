@@ -1,21 +1,19 @@
 [package]
 name = "nexa-ui-android"
-description = "Native verify bridge for the Nexa UI Android app (Phase 09 9G-verify): runs the real nexa-ui pipeline on-device and reports a verification marker. Safe Rust only (workspace unsafe_code=forbid); JNI glue is C (jni/jni_bridge.c) compiled against the NDK's jni.h."
+description = "Android Canvas renderer bridge for Nexa UI (Phase 10.5i): validates the existing 9D display list, resolves host Theme/text assets, emits software Bitmap and on-screen Canvas operations, and wires approved input through 9D. Rust stays safe; JNI glue is C."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [lints.rust]
-# LINT EXCEPTION (Phase 09 9G-verify, documented — see reports/PHASE_09_9G_VERIFY_REPORT.md):
-# this crate is the FFI boundary of the Android verify app. The workspace sets
-# `unsafe_code = "forbid"`; exporting the C ABI symbol `nexa_ui_verify_run`
-# requires the `#[unsafe(no_mangle)]` attribute, which that lint rejects
-# ("declaration of a no_mangle function"). The exception is scoped to THIS
-# crate only. The crate contains zero `unsafe { }` blocks and zero raw-pointer
-# dereferences: the one-shot C string is produced with safe
-# `CString::into_raw` + `Box::leak`; all raw JNI access lives in
-# `jni/jni_bridge.c`. Every other workspace lint is mirrored verbatim.
+# LINT EXCEPTION (Android FFI boundary; Phase 09 9G extended in Phase 10.5i):
+# the workspace sets `unsafe_code = "forbid"`; exported C ABI symbols require
+# `#[unsafe(no_mangle)]`, which that lint rejects. The exception is scoped to
+# THIS crate only. The crate contains zero `unsafe {}` blocks and zero raw
+# pointer dereferences. Returned strings use a UI-thread-local scratch buffer
+# copied immediately by JNI; raw JNI access lives only in `jni/jni_bridge.c`.
+# Every other workspace lint is mirrored verbatim.
 unsafe_code = "allow"
 missing_debug_implementations = "warn"
 missing_docs = "allow"

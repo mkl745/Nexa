@@ -1,8 +1,9 @@
 use crate::android::lifecycle::{ActivityEvent, AndroidLifecycleAction, map_activity_event};
 use crate::android::project::{
-    ANDROID_GRADLE_PLUGIN_VERSION, AndroidAbi, AndroidPermission, AndroidProjectConfig,
-    generate_activity_java, generate_android_manifest, generate_app_build_gradle,
-    generate_gradle_properties, generate_root_build_gradle, generate_settings_gradle,
+    ANDROID_BUNDLED_FONT_ASSETS, ANDROID_GRADLE_PLUGIN_VERSION, AndroidAbi, AndroidPermission,
+    AndroidProjectConfig, generate_activity_java, generate_android_java_sources,
+    generate_android_manifest, generate_app_build_gradle, generate_gradle_properties,
+    generate_root_build_gradle, generate_settings_gradle,
 };
 
 #[test]
@@ -97,9 +98,42 @@ fn project_generation_emits_build_files_and_activity() {
 
     let activity = generate_activity_java(&cfg);
     assert!(activity.contains("package dev.nexa.app;"));
-    assert!(activity.contains("public class NexaActivity extends Activity"));
+    assert!(activity.contains("public final class NexaActivity extends Activity"));
     assert!(activity.contains("System.loadLibrary(\"nexa_ui_android\");"));
-    assert!(activity.contains("private static native String verifyNative();"));
-    assert!(activity.contains("Log.i(\"NexaVerify\", result);"));
+    assert!(activity.contains("static native String verifyNative();"));
+    assert!(activity.contains("static native String renderNative(int densityDpi);"));
+    assert!(activity.contains("NexaCanvasView"));
+    assert!(activity.contains("Log.i(\"NexaVerify\", summary);"));
+    assert!(!activity.contains("import android.widget.TextView;"));
+    assert!(!activity.contains("new TextView"));
+    assert!(!activity.contains("view.setText("));
     assert!(!activity.contains("NEXA_KEYSTORE"));
+
+    let sources = generate_android_java_sources(&cfg);
+    assert_eq!(sources.len(), 4);
+    let source = |name: &str| {
+        sources
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map(|(_, source)| source.as_str())
+            .expect("generated Android Java source")
+    };
+    let renderer = source("NexaCanvasRenderer.java");
+    assert!(renderer.contains("canvas.drawRect"));
+    assert!(renderer.contains("Build.VERSION.SDK_INT >= 31"));
+    assert!(renderer.contains("NEXA_PIXEL_INCOMPLETE"));
+    assert!(renderer.contains("software Bitmap pixels"));
+    assert!(!renderer.contains("drawText("));
+    let glyph = source("Api31GlyphRenderer.java");
+    assert!(glyph.contains("canvas.drawGlyphs"));
+    assert!(glyph.contains("MessageDigest.getInstance(\"SHA-256\")"));
+    assert_eq!(ANDROID_BUNDLED_FONT_ASSETS.len(), 10);
+    for (_, asset) in ANDROID_BUNDLED_FONT_ASSETS {
+        assert!(glyph.contains(asset), "API 31 face catalog lacks {asset}");
+    }
+    assert!(
+        ANDROID_BUNDLED_FONT_ASSETS
+            .iter()
+            .all(|(_, asset)| asset.starts_with("fonts/nexa-"))
+    );
 }

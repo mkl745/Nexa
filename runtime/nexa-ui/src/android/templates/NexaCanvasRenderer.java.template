@@ -1,0 +1,564 @@
+package __PACKAGE__;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.RectF;
+import android.os.Build;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Strict Android Canvas dispatcher for the validated nexa.android.canvas-frame/1 packet. */
+final class NexaCanvasRenderer {
+    private NexaCanvasRenderer() {}
+
+    static final class CaptureReport {
+        final int width;
+        final int height;
+        final long visiblePixels;
+        final long glyphInkPixels;
+        final long focusPixels;
+        final String pixelSha256;
+        final String themeId;
+        final String paletteHash;
+        final String displayListHash;
+        final int glyphRuns;
+        final int glyphs;
+        final int nativeSlots;
+        final boolean textSupported;
+        final boolean primaryFillVerified;
+        final List<String> diagnostics;
+
+        CaptureReport(
+                int width,
+                int height,
+                long visiblePixels,
+                long glyphInkPixels,
+                long focusPixels,
+                String pixelSha256,
+                String themeId,
+                String paletteHash,
+                String displayListHash,
+                int glyphRuns,
+                int glyphs,
+                int nativeSlots,
+                boolean textSupported,
+                boolean primaryFillVerified,
+                List<String> diagnostics) {
+            this.width = width;
+            this.height = height;
+            this.visiblePixels = visiblePixels;
+            this.glyphInkPixels = glyphInkPixels;
+            this.focusPixels = focusPixels;
+            this.pixelSha256 = pixelSha256;
+            this.themeId = themeId;
+            this.paletteHash = paletteHash;
+            this.displayListHash = displayListHash;
+            this.glyphRuns = glyphRuns;
+            this.glyphs = glyphs;
+            this.nativeSlots = nativeSlots;
+            this.textSupported = textSupported;
+            this.primaryFillVerified = primaryFillVerified;
+            this.diagnostics = new ArrayList<>(diagnostics);
+        }
+
+        boolean isComplete() {
+            return textSupported && visiblePixels > 0 && glyphInkPixels > 0
+                    && focusPixels > 0 && primaryFillVerified;
+        }
+
+        String asLogLine() {
+            return String.format(
+                    Locale.ROOT,
+                    "%s api=%d width=%d height=%d visible_pixels=%d glyph_ink_pixels=%d "
+                            + "focus_pixels=%d glyph_runs=%d glyphs=%d native_slots=%d "
+                            + "theme=%s palette_hash=%s display_list_hash=%s pixel_sha256=%s",
+                    isComplete() ? "NEXA_PIXEL_OK" : "NEXA_PIXEL_INCOMPLETE",
+                    Build.VERSION.SDK_INT,
+                    width,
+                    height,
+                    visiblePixels,
+                    glyphInkPixels,
+                    focusPixels,
+                    glyphRuns,
+                    glyphs,
+                    nativeSlots,
+                    themeId,
+                    paletteHash,
+                    displayListHash,
+                    pixelSha256);
+        }
+
+        JSONObject toJson() throws JSONException {
+            JSONObject output = new JSONObject();
+            output.put("schema", "nexa.android.pixel-evidence/1");
+            output.put("api_level", Build.VERSION.SDK_INT);
+            output.put("width_px", width);
+            output.put("height_px", height);
+            output.put("visible_pixels", visiblePixels);
+            output.put("glyph_ink_pixels", glyphInkPixels);
+            output.put("focus_pixels", focusPixels);
+            output.put("glyph_runs", glyphRuns);
+            output.put("glyphs", glyphs);
+            output.put("native_slots_excluded", nativeSlots);
+            output.put("text_supported", textSupported);
+            output.put("primary_fill_verified", primaryFillVerified);
+            output.put("full_pixel_verification", isComplete());
+            output.put("theme_id", themeId);
+            output.put("palette_hash", paletteHash);
+            output.put("display_list_hash", displayListHash);
+            output.put("pixel_sha256", pixelSha256);
+            JSONArray messages = new JSONArray();
+            for (String diagnostic : diagnostics) {
+                messages.put(diagnostic);
+            }
+            output.put("diagnostics", messages);
+            return output;
+        }
+    }
+
+    private static final class Clip {
+        final String node;
+        final int saveCount;
+
+        Clip(String node, int saveCount) {
+            this.node = node;
+            this.saveCount = saveCount;
+        }
+    }
+
+    private static final class DrawResult {
+        int fills;
+        int clipOps;
+        int glyphRuns;
+        int glyphs;
+        int focusRings;
+        int nativeSlots;
+        boolean textSupported = true;
+        final List<String> diagnostics = new ArrayList<>();
+    }
+
+    static void draw(Context context, Canvas canvas, String packetJson)
+            throws JSONException, IOException {
+        JSONObject packet = new JSONObject(packetJson);
+        if (packet.has("error")) {
+            throw new JSONException(packet.getString("error"));
+        }
+        validatePacket(packet);
+        DrawResult result = drawOperations(context, canvas, packet);
+        validateCommandCounts(packet, result);
+    }
+
+    private static DrawResult drawOperations(Context context, Canvas canvas, JSONObject packet)
+            throws JSONException, IOException {
+        JSONObject theme = packet.getJSONObject("theme");
+        JSONObject density = packet.getJSONObject("density");
+        int clearArgb = (int) theme.getLong("clear_argb");
+        int densityNum = density.getInt("num");
+        int densityDen = density.getInt("den");
+        double luToPx = (double) densityNum / (64.0 * (double) densityDen);
+        if (densityNum <= 0 || densityDen <= 0 || !Double.isFinite(luToPx)) {
+            throw new JSONException("invalid frame density ratio");
+        }
+
+        DrawResult result = new DrawResult();
+        JSONArray operations = packet.getJSONArray("ops");
+        ArrayDeque<Clip> clips = new ArrayDeque<>();
+        canvas.drawColor(clearArgb, PorterDuff.Mode.SRC);
+        for (int index = 0; index < operations.length(); index++) {
+            JSONObject operation = operations.getJSONObject(index);
+            String op = operation.getString("op");
+            switch (op) {
+                case "fill_rect": {
+                    Paint paint = makePaint((int) operation.getLong("argb"), false);
+                    canvas.drawRect(rectPx(operation.getJSONArray("rect_px")), paint);
+                    result.fills++;
+                    break;
+                }
+                case "push_clip": {
+                    int saveCount = canvas.save();
+                    String node = operation.getString("node");
+                    clips.push(new Clip(node, saveCount));
+                    canvas.clipRect(rectPx(operation.getJSONArray("rect_px")));
+                    result.clipOps++;
+                    break;
+                }
+                case "pop_clip": {
+                    String node = operation.getString("node");
+                    if (clips.isEmpty() || !clips.peek().node.equals(node)) {
+                        throw new JSONException("unbalanced or mismatched Canvas PopClip for " + node);
+                    }
+                    canvas.restoreToCount(clips.pop().saveCount);
+                    result.clipOps++;
+                    break;
+                }
+                case "draw_glyphs": {
+                    JSONArray idsJson = operation.getJSONArray("glyph_ids");
+                    JSONArray positionsJson = operation.getJSONArray("positions_lu");
+                    if (positionsJson.length() != idsJson.length() * 2) {
+                        throw new JSONException("glyph id/position cardinality mismatch");
+                    }
+                    int[] glyphIds = new int[idsJson.length()];
+                    float[] positionsPx = new float[positionsJson.length()];
+                    for (int i = 0; i < glyphIds.length; i++) {
+                        glyphIds[i] = idsJson.getInt(i);
+                        if (glyphIds[i] < 0 || glyphIds[i] > 0xffff) {
+                            throw new JSONException("glyph id outside u16 range");
+                        }
+                    }
+                    for (int i = 0; i < positionsPx.length; i++) {
+                        positionsPx[i] = (float) (positionsJson.getInt(i) * luToPx);
+                        if (!Float.isFinite(positionsPx[i])) {
+                            throw new JSONException("non-finite glyph position");
+                        }
+                    }
+                    int argb = (int) operation.getLong("argb");
+                    float fontSizePx = (float) (operation.getInt("font_size_lu") * luToPx);
+                    if (!(fontSizePx > 0.0f) || !Float.isFinite(fontSizePx)) {
+                        throw new JSONException("invalid shaped font size");
+                    }
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        Paint paint = makePaint(argb, true);
+                        paint.setTextSize(fontSizePx);
+                        paint.setSubpixelText(true);
+                        Api31GlyphRenderer.draw(
+                                context,
+                                canvas,
+                                operation.getString("font_asset"),
+                                operation.getString("font_sha256"),
+                                operation.getInt("face"),
+                                glyphIds,
+                                positionsPx,
+                                paint);
+                    } else {
+                        result.textSupported = false;
+                        result.diagnostics.add(
+                                "shaped text unsupported on API 26-30; supplied glyph runs were not drawn");
+                    }
+                    result.glyphRuns++;
+                    result.glyphs += glyphIds.length;
+                    break;
+                }
+                case "focus_ring": {
+                    JSONObject themeInfo = packet.getJSONObject("theme");
+                    float strokeWidthPx = (float) (operation.getInt("stroke_width_lu") * luToPx);
+                    if (!(strokeWidthPx > 0.0f) || !Float.isFinite(strokeWidthPx)) {
+                        throw new JSONException("invalid Theme.shape(border_width) focus stroke");
+                    }
+                    Paint paint = makePaint((int) operation.getLong("argb"), true);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(strokeWidthPx);
+                    canvas.drawRect(rectPx(operation.getJSONArray("rect_px")), paint);
+                    result.focusRings++;
+                    if (operation.getInt("stroke_width_lu")
+                            != themeInfo.getInt("focus_stroke_width_lu")) {
+                        throw new JSONException("focus width differs from host Theme.shape(border_width)");
+                    }
+                    break;
+                }
+                case "native_slot":
+                    // Native leaves belong to the platform host and are deliberately
+                    // omitted from the software Bitmap pixels.
+                    result.nativeSlots++;
+                    result.diagnostics.add(
+                            "native slot excluded from software Canvas capture: "
+                                    + operation.getString("kind") + " at "
+                                    + operation.getString("node"));
+                    break;
+                default:
+                    throw new JSONException("unsupported visible Android Canvas op: " + op);
+            }
+        }
+        if (!clips.isEmpty()) {
+            throw new JSONException("unclosed Canvas clip stack at frame end");
+        }
+        JSONArray packetDiagnostics = packet.optJSONArray("diagnostics");
+        if (packetDiagnostics != null) {
+            for (int i = 0; i < packetDiagnostics.length(); i++) {
+                result.diagnostics.add(packetDiagnostics.getString(i));
+            }
+        }
+        return result;
+    }
+
+    private static void validatePacket(JSONObject packet) throws JSONException {
+        if (!"nexa.android.canvas-frame/1".equals(packet.getString("schema"))) {
+            throw new JSONException("unsupported Android Canvas packet schema");
+        }
+        if (!"source-over".equals(packet.getJSONObject("theme").getString("composite"))) {
+            throw new JSONException("unsupported Android Canvas compositing mode");
+        }
+        JSONObject viewport = packet.getJSONObject("viewport");
+        if (viewport.getInt("width_px") <= 0 || viewport.getInt("height_px") <= 0) {
+            throw new JSONException("zero-sized Android Canvas target");
+        }
+        if (viewport.getInt("width_lu") <= 0 || viewport.getInt("height_lu") <= 0) {
+            throw new JSONException("invalid Layout IR viewport");
+        }
+        if (packet.getString("display_list_hash").length() != "fnv1a64:0000000000000000".length()) {
+            throw new JSONException("invalid DisplayList fingerprint");
+        }
+        if (packet.getString("metrics_id").isEmpty()) {
+            throw new JSONException("missing 9E metrics identity");
+        }
+    }
+
+    private static void validateCommandCounts(JSONObject packet, DrawResult result)
+            throws JSONException {
+        JSONObject expected = packet.getJSONObject("counts");
+        if (expected.getInt("fills") != result.fills
+                || expected.getInt("clip_ops") != result.clipOps
+                || expected.getInt("glyph_runs") != result.glyphRuns
+                || expected.getInt("glyphs") != result.glyphs
+                || expected.getInt("focus_rings") != result.focusRings
+                || expected.getInt("native_slots") != result.nativeSlots) {
+            throw new JSONException("Android Canvas operation counts differ from validated Rust packet");
+        }
+    }
+
+    private static Paint makePaint(int argb, boolean antialias) {
+        Paint paint = new Paint(antialias ? Paint.ANTI_ALIAS_FLAG : 0);
+        paint.setColor(argb);
+        paint.setDither(false);
+        paint.setFilterBitmap(false);
+        paint.setXfermode(null); // Android's default and the packet's source-over rule.
+        return paint;
+    }
+
+    private static RectF rectPx(JSONArray rect) throws JSONException {
+        if (rect.length() != 4) {
+            throw new JSONException("pixel rectangle must contain four absolute edges");
+        }
+        float left = (float) rect.getDouble(0);
+        float top = (float) rect.getDouble(1);
+        float right = (float) rect.getDouble(2);
+        float bottom = (float) rect.getDouble(3);
+        if (!Float.isFinite(left) || !Float.isFinite(top)
+                || !Float.isFinite(right) || !Float.isFinite(bottom)
+                || right < left || bottom < top) {
+            throw new JSONException("invalid absolute pixel rectangle");
+        }
+        return new RectF(left, top, right, bottom);
+    }
+
+    static CaptureReport capture(Context context, String packetJson, File filesDir)
+            throws Exception {
+        JSONObject packet;
+        try {
+            packet = new JSONObject(packetJson);
+            if (packet.has("error")) {
+                throw new JSONException(packet.getString("error"));
+            }
+            validatePacket(packet);
+        } catch (JSONException error) {
+            throw new IOException("invalid Nexa Canvas frame packet", error);
+        }
+        JSONObject viewport = packet.getJSONObject("viewport");
+        int width = viewport.getInt("width_px");
+        int height = viewport.getInt("height_px");
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        DrawResult result;
+        try {
+            result = drawOperations(context, new Canvas(bitmap), packet);
+            validateCommandCounts(packet, result);
+        } catch (JSONException error) {
+            bitmap.recycle();
+            throw new IOException("Android Canvas rejected the frame", error);
+        }
+
+        int clearArgb = (int) packet.getJSONObject("theme").getLong("clear_argb");
+        if (bitmap.getPixel(0, 0) != clearArgb) {
+            bitmap.recycle();
+            throw new IOException("Canvas pixel (0,0) does not match the host Theme surface token");
+        }
+        int[] pixels = new int[Math.multiplyExact(width, height)];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        long visiblePixels = countVisiblePixels(pixels, clearArgb);
+        JSONArray operations = packet.getJSONArray("ops");
+        long glyphInkPixels = countGlyphInkPixels(pixels, width, height, operations);
+        long focusPixels = countFocusPixels(pixels, width, height, operations);
+        boolean primaryFillVerified = verifyPrimaryFill(pixels, width, height, operations);
+        if (visiblePixels == 0) {
+            bitmap.recycle();
+            throw new IOException("software Bitmap contains no observable non-background pixels");
+        }
+        if (Build.VERSION.SDK_INT >= 31
+                && (result.glyphRuns == 0 || glyphInkPixels == 0 || focusPixels == 0
+                    || !primaryFillVerified)) {
+            bitmap.recycle();
+            throw new IOException(
+                    "pixel assertions failed: shaped text, focus ring, or themed fill has no pixels");
+        }
+
+        long pixelHash;
+        try {
+            pixelHash = sha256Pixels(pixels, width);
+        } catch (Exception error) {
+            bitmap.recycle();
+            throw new IOException("could not fingerprint software Bitmap", error);
+        }
+        if (!filesDir.exists() && !filesDir.mkdirs()) {
+            bitmap.recycle();
+            throw new IOException("could not create app-private pixel evidence directory");
+        }
+        File pngFile = new File(filesDir, "nexa-canvas.png");
+        try (FileOutputStream output = new FileOutputStream(pngFile)) {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw new IOException("Android Bitmap PNG compression failed");
+            }
+        } finally {
+            bitmap.recycle();
+        }
+        File frameFile = new File(filesDir, "nexa-canvas-frame.json");
+        try (OutputStreamWriter output = new OutputStreamWriter(
+                new FileOutputStream(frameFile), StandardCharsets.UTF_8)) {
+            output.write(packet.toString());
+        }
+
+        CaptureReport report = new CaptureReport(
+                width,
+                height,
+                visiblePixels,
+                glyphInkPixels,
+                focusPixels,
+                pixelHash,
+                packet.getJSONObject("theme").getString("id"),
+                packet.getJSONObject("theme").getString("palette_hash"),
+                packet.getString("display_list_hash"),
+                result.glyphRuns,
+                result.glyphs,
+                result.nativeSlots,
+                result.textSupported,
+                primaryFillVerified,
+                result.diagnostics);
+        File evidenceFile = new File(filesDir, "nexa-canvas-evidence.json");
+        try (OutputStreamWriter output = new OutputStreamWriter(
+                new FileOutputStream(evidenceFile), StandardCharsets.UTF_8)) {
+            output.write(report.toJson().toString(2));
+            output.write('\n');
+        } catch (JSONException error) {
+            throw new IOException("could not serialize pixel evidence metadata", error);
+        }
+        return report;
+    }
+
+    private static long countVisiblePixels(int[] pixels, int clearArgb) {
+        long count = 0;
+        for (int pixel : pixels) {
+            if (pixel != clearArgb) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static long countGlyphInkPixels(
+            int[] pixels, int width, int height, JSONArray operations) throws JSONException {
+        long count = 0;
+        for (int i = 0; i < operations.length(); i++) {
+            JSONObject operation = operations.getJSONObject(i);
+            if (!"draw_glyphs".equals(operation.getString("op"))) {
+                continue;
+            }
+            int[] frame = edges(operation.getJSONArray("frame_px"));
+            int color = (int) operation.getLong("argb");
+            for (int y = clamp(frame[1], 0, height); y < clamp(frame[3], 0, height); y++) {
+                for (int x = clamp(frame[0], 0, width); x < clamp(frame[2], 0, width); x++) {
+                    if (pixels[y * width + x] == color) {
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static long countFocusPixels(
+            int[] pixels, int width, int height, JSONArray operations) throws JSONException {
+        long count = 0;
+        for (int i = 0; i < operations.length(); i++) {
+            JSONObject operation = operations.getJSONObject(i);
+            if (!"focus_ring".equals(operation.getString("op"))) {
+                continue;
+            }
+            int[] frame = edges(operation.getJSONArray("rect_px"));
+            int color = (int) operation.getLong("argb");
+            for (int y = clamp(frame[1], 0, height); y < clamp(frame[3], 0, height); y++) {
+                for (int x = clamp(frame[0], 0, width); x < clamp(frame[2], 0, width); x++) {
+                    if (pixels[y * width + x] == color) {
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static boolean verifyPrimaryFill(
+            int[] pixels, int width, int height, JSONArray operations) throws JSONException {
+        for (int i = 0; i < operations.length(); i++) {
+            JSONObject operation = operations.getJSONObject(i);
+            if (!"fill_rect".equals(operation.getString("op"))
+                    || !"primary".equals(operation.getString("token"))) {
+                continue;
+            }
+            int[] frame = edges(operation.getJSONArray("rect_px"));
+            int x = frame[0] + 2;
+            int y = frame[1] + 2;
+            if (x < frame[2] && y < frame[3]
+                    && x >= 0 && y >= 0 && x < width && y < height) {
+                return pixels[y * width + x] == (int) operation.getLong("argb");
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private static int[] edges(JSONArray rect) throws JSONException {
+        if (rect.length() != 4) {
+            throw new JSONException("pixel frame must contain four edges");
+        }
+        return new int[] {rect.getInt(0), rect.getInt(1), rect.getInt(2), rect.getInt(3)};
+    }
+
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static String sha256Pixels(int[] pixels, int width) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] row = new byte[width * 4];
+        for (int y = 0; y < pixels.length / width; y++) {
+            int offset = 0;
+            int rowStart = y * width;
+            for (int x = 0; x < width; x++) {
+                int pixel = pixels[rowStart + x];
+                row[offset++] = (byte) (pixel >>> 24);
+                row[offset++] = (byte) (pixel >>> 16);
+                row[offset++] = (byte) (pixel >>> 8);
+                row[offset++] = (byte) pixel;
+            }
+            digest.update(row, 0, row.length);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte value : digest.digest()) {
+            hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        }
+        return hex.toString();
+    }
+}

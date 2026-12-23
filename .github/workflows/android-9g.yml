@@ -1,18 +1,16 @@
 name: Android 9G Integration
 
-# Phase 09 9G / 9G-verify. Two verification surfaces:
+# Existing Android integration workflow, extended for Phase 10.5i Canvas pixels.
 #   1. android-build — ABI cross-check (nexa-ui for Android targets + SDK-free
-#      android unit tests). Unchanged from 9G (Hygiene F-02 diagnostics).
-#   2. apk-build — builds a REAL debug-signed APK from the 9G project
-#      generators (runtime/nexa-ui/src/android/project.rs) + the nexa-ui-android
-#      native bridge (real nexa-ui pipeline in libnexa_ui_android.so), and
-#      uploads the APK as an artifact.
-#   3. emulator-verify (added by 9G-verify) — boots an API 35 x86_64 emulator
-#      (KVM on GitHub-hosted runners), installs the APK, launches
-#      dev.nexa.app/.NexaActivity, and verifies the app runs (process alive +
-#      NEXA_UI_OK logcat marker emitted by the on-device nexa-ui pipeline) with
-#      evidence artifacts (logcat + screenshot).
-# Signing: debug only. No keystore, no secrets — ever.
+#      Android generator/contract tests), retaining the existing F-02 diagnostics.
+#   2. apk-build — assembles a debug APK from generated Canvas View/dispatcher
+#      sources, the 9E bundled font assets, and the nexa-ui-android Rust/JNI bridge.
+#   3. emulator-verify — boots API 31 and 35 x86_64, checks NEXA_UI_OK and exact
+#      software Bitmap pixel assertions (NEXA_PIXEL_OK), exercises Enter/Tab 9D
+#      input, and uploads PNG/frame/evidence JSON plus logcat/screen.
+#   4. android-api-compat — boots API 26 and 30 to prove shaped text reports
+#      unsupported below API 31 while non-text Canvas capture remains available.
+# Signing remains debug-only. No keystore or signing secret is used.
 
 on:
   push:
@@ -20,11 +18,15 @@ on:
     paths:
       - "runtime/nexa-ui/**"
       - "runtime/nexa-ui-android/**"
+      - ".github/scripts/android-emulator-verify.sh"
+      - ".github/scripts/android-emulator-compat-verify.sh"
       - ".github/workflows/android-9g.yml"
   pull_request:
     paths:
       - "runtime/nexa-ui/**"
       - "runtime/nexa-ui-android/**"
+      - ".github/scripts/android-emulator-verify.sh"
+      - ".github/scripts/android-emulator-compat-verify.sh"
       - ".github/workflows/android-9g.yml"
   workflow_dispatch:
 
@@ -78,7 +80,8 @@ jobs:
           {
             cargo check -p nexa-ui --target aarch64-linux-android &&
             cargo check -p nexa-ui --target x86_64-linux-android &&
-            cargo test -p nexa-ui --lib android::tests
+            cargo test -p nexa-ui --lib android::tests &&
+            cargo test -p nexa-ui-android --lib
           } 2>&1 | tee /tmp/android-cross.log
           rc=${PIPESTATUS[0]}
           set -e
@@ -170,20 +173,18 @@ jobs:
           if-no-files-found: error
 
   # ------------------------------------------------------------------
-  # 9G-verify step 2: emulator run path. Boots an API 35 x86_64 emulator
-  # (KVM on GitHub-hosted runners), installs the debug APK from apk-build,
-  # launches dev.nexa.app/.NexaActivity, and verifies the app actually runs:
-  #   (1) process alive after launch (pidof),
-  #   (2) NEXA_UI_OK logcat marker emitted by the on-device nexa-ui pipeline,
-  #   (3) screencap + full logcat uploaded as evidence artifacts.
-  # If the app crashes or the marker is missing, this job fails with a
-  # failure-tail annotation — never claimed green without evidence.
+  # API 31 is the declared floor for supplied-glyph Canvas drawing; API 35 is
+  # the current target. Both runs must produce full software-Bitmap evidence.
   # ------------------------------------------------------------------
   emulator-verify:
-    name: Boot API 35 emulator + run verify app (x86_64)
+    name: "API ${{ matrix.api-level }} Canvas pixels + 9D input (x86_64)"
     needs: apk-build
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [31, 35]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -203,7 +204,7 @@ jobs:
       - name: Boot emulator, install APK, launch and verify
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api-level }}
           arch: x86_64
           target: google_apis
           cores: 2
@@ -215,6 +216,57 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-verify-evidence
+          name: nexa-verify-evidence-api-${{ matrix.api-level }}
           path: verify-evidence/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # The API 26 minimum and the API 30 pre-glyph boundary must start the same
+  # APK, capture non-text Canvas pixels, and explicitly report shaped text as
+  # unsupported rather than crashing, reshaping strings, or claiming full pixels.
+  # ------------------------------------------------------------------
+  android-api-compat:
+    name: "API ${{ matrix.api-level }} reports shaped text unsupported (x86_64)"
+    needs: apk-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [26, 30]
+    env:
+      NEXA_EXPECTED_API_LEVEL: ${{ matrix.api-level }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/apk
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator and verify explicit unsupported-text report
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          target: google_apis
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          script: bash .github/scripts/android-emulator-compat-verify.sh
+
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-compat-evidence-api-${{ matrix.api-level }}
+          path: verify-compat-evidence/
           if-no-files-found: warn
