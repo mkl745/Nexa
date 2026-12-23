@@ -2226,14 +2226,26 @@ pub component UpdateCopy() {
 }
 
 #[test]
-fn state_update_non_copy_rejected() {
-    assert_state_non_copy_rejected(
-        "update_string",
-        "BadUpdate",
-        "String",
-        "String::from(\"a\")",
-        "let result = value.update(|v| ())",
-        "update",
-        "String",
+fn state_update_non_copy_string_end_to_end() {
+    run_state_case(
+        "update_string_noncopy",
+        "UpdateStringNonCopy",
+        r#"use ui::State;
+fn replacement() -> String { String::from("updated") }
+pub component UpdateStringNonCopy() {
+    state value: String = String::from("initial")
+    on mount {
+        let result = value.update(|current| { *current = replacement(); })
+    }
+    let updated: Bool = value.with(|current| current.as_str() == "updated")
+    view {
+        Column(gap: 4.0) {
+            if updated { Text(text: "update-noncopy-ok") }
+        }
+    }
+}
+"#
+        .into(),
+        "update-noncopy-ok",
     );
 }

@@ -98,8 +98,9 @@ Current boundaries:
   `nx_ui_tree_shutdown` at unmount. Sanitizer component tests run under ASan
   + LSan (`detect_leaks=1`) and are clean.
 - **Reentrancy and frontend bounds are unchanged.** The read rejects same-slot
-  access during active update/drop. `get` and non-Copy `update` retain their
-  Copy guards; sema still does not add a `Clone` bound to `get_clone`, and no
+  access during active update/drop. `get` remains permanently Copy-only;
+  non-Copy `update` is enabled only within the bounded Phase 10.5h contract
+  below. Sema still does not add a `Clone` bound to `get_clone`, and no
   parser/sema/HIR-lowering change was made. The Rust runtime mirror is
   unchanged.
 
@@ -113,8 +114,9 @@ tested non-enum shapes `String`, `Vec<I32>`, and owned structs containing
 fields such as `String` and `I32`. For drop-bearing `set`, the runtime destroys
 the previous initialized slot value before copying the incoming moved owner.
 `replace` transfers the old payload to its result; `with` lends a synchronous
-shared borrow. `get` remains permanently Copy-only and `update` remains
-Copy-only pending 9B.1g. `get_clone` has the separate boundary documented above.
+shared borrow. `get` remains permanently Copy-only. Non-Copy `update` is
+supported only within the separate bounded Phase 10.5h / 9B.1g contract below.
+`get_clone` has the separate boundary documented above.
 
 Current boundaries:
 
@@ -142,8 +144,9 @@ Current boundaries:
   and early/normal exits. Panic/abort cleanup is exempt per
   `MEMORY_MODEL.md` §4. Partial moves inside a captured aggregate remain
   E0920-gated; persistent Handler/hook environments remain runtime-owned until
-  their existing release path. This does not relax the non-Copy `update` gate
-  or the other State API boundaries below.
+  their existing release path. This one-shot cleanup result does not broaden
+  the separately bounded non-Copy `update` support or other State API
+  boundaries below.
 - **P1.1 static aggregate field moves and remainder cleanup are supported in a
   bounded shape set (Phase 10.5e; ADR-0037; see
   `reports/PHASE_10_5E_REPORT.md`).** Owned struct/tuple roots without a
@@ -154,8 +157,8 @@ Current boundaries:
   checks exact drops for remaining fields, sibling use, nested fields and
   subtrees, branch cleanup, and cancellation. Supported static-field operands
   can also transfer into the existing non-enum `State::set`/`replace` paths;
-  this does not relax the State enum/interior-mutability gates or non-Copy
-  `State::update` restriction.
+  this does not relax the State enum/interior-mutability gates. Non-Copy
+  `State::update` uses only the separate bounded 10.5h contract below.
 - **The remainder is deliberately fail-closed outside that shape set.**
   General partial moves through dynamic indices or dereferences, from borrowed
   places, through user-`Drop` containers, or from closure-environment captures
@@ -183,15 +186,16 @@ Current boundaries:
   universal assignment or reassignment proof. Unsupported drop-bearing
   projected writes fail closed, and moved/uninitialized projected targets are
   not reinitialized. Dynamic indices, enum payloads, raw/shared/owning-pointer
-  and interior-mutability projections remain outside the contract. Non-Copy
-  `State::update` and all other State enum/interior-mutability gates remain
+  and interior-mutability projections remain outside the contract. Phase 10.5h
+  consumes only the documented safe `MutRef<T>`/static-field paths through
+  non-Copy `State::update`; all State enum/interior-mutability gates remain
   unchanged. Panic/abort cleanup is exempt per `MEMORY_MODEL.md` §4.
 - **State enum operations remain gated.** A recursive State-operation gate
   rejects nominally non-Copy Option/Result/user enums and owned nested
-  occurrences with E0920 before set/replace/with/get_clone emission. Copy enums
-  remain eligible. Ordinary enum matches have the separately bounded P0.1
-  contract above; this does not certify every enum ownership shape or lift any
-  State-operation gate.
+  occurrences with E0920 before set/replace/with/update/get_clone emission.
+  Copy enums remain eligible. Ordinary enum matches have the separately
+  bounded P0.1 contract above; this does not certify every enum ownership
+  shape or lift any State-operation gate.
 - **Rust mirror State bounds remain separate.** `runtime/nexa-ui/src/lib.rs`
   still does not gain the generated-C non-Copy State operations from this
   backend work. It now includes a `HookTable` host mirror for erased hook
@@ -227,6 +231,40 @@ Current boundaries:
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
+
+## Non-Copy `State::update` (Phase 10.5h / 9B.1g)
+
+The generated-C backend permits non-Copy `State::update` payloads when the
+existing recursive State enum and interior-mutability gates pass. The operation
+continues to run its closure synchronously against the existing slot pointer;
+there is no clone, slot transfer, payload memcpy, runtime ABI change, or Rust
+host-mirror change.
+
+For reassignment inside the update closure, the only relied-on behavior is the
+bounded Phase 10.5f / ADR-0038 normal-execution Drop-before-write contract:
+evaluate the RHS once, destroy an initialized old target immediately before
+the write, and install the replacement for a whole safe `MutRef<T>` pointee or
+a supported static `Field` path. The O0/O2 generated-C ASan/UBSan/LSan matrix
+covers whole `String` replacement and a static-field replacement in an owned
+struct, checks exact old and final drops and replacement usability, and runs
+through `nx_ui_run` shutdown with leak detection enabled. See
+[ADR-0040](../decisions/ADR-0040-noncopy-state-update.md) and
+`reports/PHASE_10_5H_REPORT.md` for the frozen boundary and test reconciliation.
+
+Current limits:
+
+- Non-Copy Option/Result/user-enum updates, including nested enum payloads,
+  remain rejected with the recursive State-operation E0920 diagnostic.
+- Interior-mutable State payloads remain rejected by the existing structural
+  E0920 policy.
+- Dynamic indices, enum/interior-mutability projections, raw/shared/owning
+  pointer projections, moved or uninitialized targets, and other unsupported
+  ADR-0038 assignment shapes remain fail-closed. This is not universal
+  non-Copy assignment or State ownership support.
+- `State::get` remains permanently Copy-only. `set`, `replace`, `with`, and
+  `get_clone` keep their independent bounds and payload gates; no other State
+  API was broadened. Panic/abort cleanup remains exempt per
+  `MEMORY_MODEL.md` §4.
 
 ## Instance task scopes and `ui::spawn` (Phase 09 9B.5)
 

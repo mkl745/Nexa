@@ -900,21 +900,12 @@ impl<'a> CEmitter<'a> {
             );
             return None;
         }
-        // This is deliberately the payload T, not dest_ty (R). `with` lends
-        // the slot through a synchronous const pointer and does not memcpy the
-        // payload, so it does not need the Copy guard. The additive enum gate
-        // still applies. `update` remains Copy-only pending its separate
-        // mutable-lifecycle work.
-        if !update && !self.check_state_enum_payload(method, slot_ty, span) {
-            return None;
-        }
-        if update && !self.types().is_copy(slot_ty) {
-            let payload = self.types().format(slot_ty);
-            self.err(
-                E_CODEGEN,
-                span,
-                format!("State<T>::{method} requires a Copy payload; T = {payload} is not Copy"),
-            );
+        // This is deliberately the payload T, not dest_ty (R). `with` and
+        // `update` lend the slot through synchronous pointers and do not
+        // memcpy the payload. Keep the recursive State enum gate on both
+        // operations; non-Copy update reassignment is separately bounded by
+        // the committed 10.5f Core/MIR Drop-before-write proof.
+        if !self.check_state_enum_payload(method, slot_ty, span) {
             return None;
         }
         let mut seen = BTreeSet::new();

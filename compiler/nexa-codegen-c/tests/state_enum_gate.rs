@@ -361,23 +361,30 @@ fn struct_string_replace_and_with_emit_after_copy_guard_restriction() {
 }
 
 #[test]
-fn option_string_get_update_keep_existing_copy_guards() {
-    for (method, operation) in [
-        ("get", "let copied: Option<String> = value.get()"),
-        ("update", "let result: () = value.update(|_| ())"),
-    ] {
-        let source = state_source("", "Option<String>", "Some(String::from(\"a\"))", operation);
-        let diagnostics =
-            emit(&source).expect_err("non-Copy get/set/update must retain their Copy guards");
-        let expected =
-            format!("State<T>::{method} requires a Copy payload; T = Option<String> is not Copy");
-        assert!(
-            diagnostics.as_slice().iter().any(|diagnostic| {
-                diagnostic.code == E_CODEGEN && diagnostic.message.contains(&expected)
-            }),
-            "expected the existing {method} Copy guard, got {diagnostics:?}"
-        );
-    }
+fn option_string_get_copy_and_update_enum_guards_remain() {
+    let get_source = state_source(
+        "",
+        "Option<String>",
+        "Some(String::from(\"a\"))",
+        "let copied: Option<String> = value.get()",
+    );
+    let get_diagnostics =
+        emit(&get_source).expect_err("non-Copy State::get must retain its Copy guard");
+    let get_expected = "State<T>::get requires a Copy payload; T = Option<String> is not Copy";
+    assert!(
+        get_diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.code == E_CODEGEN && diagnostic.message.contains(get_expected)
+        }),
+        "expected the existing State::get Copy guard, got {get_diagnostics:?}"
+    );
+
+    assert_state_enum_rejected(
+        "Option<String>",
+        "",
+        "Some(String::from(\"a\"))",
+        "let result: () = value.update(|_| ())",
+        "update",
+    );
 }
 
 #[test]

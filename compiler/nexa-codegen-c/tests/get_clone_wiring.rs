@@ -542,22 +542,17 @@ pub component MutexClone() {
 }
 
 #[test]
-fn string_get_and_update_keep_their_copy_guards() {
-    for (tag, operation, method) in [
-        ("get_guard", "let x: String = value.get()", "get"),
-        ("update_guard", "let x: () = value.update(|_| ())", "update"),
-    ] {
-        let source = state_source(
-            "CopyGuard",
-            &format!("    state value: String = String::from(\"a\")\n             {operation}"),
-            "Text(text: \"x\")",
-        );
-        expect_e0920(
-            tag,
-            &source,
-            &format!("State<T>::{method} requires a Copy payload"),
-        );
-    }
+fn string_get_remains_copy_only() {
+    let source = state_source(
+        "CopyGuard",
+        "    state value: String = String::from(\"a\")\n             let x: String = value.get()",
+        "Text(text: \"x\")",
+    );
+    expect_e0920(
+        "get_guard",
+        &source,
+        "State<T>::get requires a Copy payload",
+    );
 }
 
 #[test]
