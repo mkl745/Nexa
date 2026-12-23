@@ -71,6 +71,7 @@ If the implementation requires a frozen-stage edit or an extension to the
 | `compiler/nexa-codegen-c/src/emit.rs` | In `ui_state_adapter`, remove only the non-Copy `State::update` Copy guard and run the existing recursive enum gate for `update` as well as `with`. Keep the interior-mutability check at update emission, the `get` Copy gate, `with`, `set`, `replace`, and `get_clone` behavior, result-view validation, closure validation/cleanup, runtime ABI, and unrelated diagnostics unchanged. |
 | `compiler/nexa-codegen-c/tests/native_tests.rs` | Convert the existing non-Copy update rejection regression into a positive generated-C `State<String>::update` regression. Do not delete the test or remove unrelated Copy/get rejection tests. |
 | `compiler/nexa-codegen-c/tests/state_enum_gate.rs` | Keep the `State<Option<String>>::get` Copy rejection and assert that non-Copy enum `State::update` remains rejected by the recursive enum E0920 gate, not by the removed Copy-only update guard. Preserve all existing enum and partial-field-transfer cases. |
+| `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` | In the existing combined String `get`/`update` regression, retain the Copy-only `State::get` rejection and remove only the obsolete Copy-only `State::update` rejection expectation. Preserve every `get_clone` case and all other assertions unchanged. |
 | `compiler/nexa-codegen-c/tests/state_update_noncopy.rs` | Add generated-C ASan/UBSan/LSan regressions at O0 and O2 for non-Copy `State::update`: whole `String` pointee replacement and a bounded static-field replacement in an owned struct; assert RHS-once/order, exact old/final drops, replacement usability, and leak-free shutdown. Retain the existing `state_interior_gate` regression matrix unchanged and rerun it. |
 | `docs/runtime/RUNTIME_API.md` | Update only the `State::update` operation row and its adjacent boundary text to describe the bounded generated-C support and retained enum/interior-mutability / unsupported-Core-shape gates. Do not change ABI documentation. |
 | `docs/ui/STATE_MODEL.md` | Add a dated Phase 10.5h implementation-status note; do not change normative State signatures, ownership rules, or panic/abort policy. |
@@ -101,9 +102,9 @@ Phase 10.5h is complete only if all gates below pass and are recorded:
    is dropped at shutdown, and there are no sanitizer reports.
 4. Rerun and retain the enum-update, interior-mutability-update, and
    non-Copy `State::get` E0920 regressions. Rerun the existing State enum,
-   interior-gate, and non-Copy State runtime suites without deleting or
-   weakening tests. Check that Copy `State::update` and every unrelated State
-   API path still work.
+   interior-gate, non-Copy State runtime, and `get_clone_wiring` suites without
+   deleting or weakening tests. Check that Copy `State::update` and every
+   unrelated State API path still work.
 5. Run the focused new test, `nexa-mir`, codegen-C tests, and complete locked /
    offline workspace scopes with Rust 1.97.0 and Rust 1.100.1. Reconcile each
    suite delta against 10.5g exactly; any unexplained difference is a stop.
