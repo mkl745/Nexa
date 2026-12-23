@@ -162,8 +162,24 @@ jobs:
         working-directory: ${{ runner.temp }}/nexa-app
         run: |
           set -euo pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace
+          set +e
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-assemble.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 80 "$RUNNER_TEMP/gradle-assemble.log" | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=Gradle APK assembly failed::$msg"
+            exit "$rc"
+          fi
           ls -la app/build/outputs/apk/debug/
+
+      - name: Upload Gradle assembly log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-gradle-assemble-log
+          path: ${{ runner.temp }}/gradle-assemble.log
+          if-no-files-found: warn
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
