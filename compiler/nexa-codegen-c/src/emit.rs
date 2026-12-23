@@ -1206,6 +1206,74 @@ impl<'a> CEmitter<'a> {
         result
     }
 
+    /// Root allowlist for ordinary builtin `.clone()`. Keep it narrower than
+    /// the helper generator's structural predicate: only String, Vec, fixed
+    /// arrays, tuples, and non-opaque structs are roots. Copy-only children
+    /// use the ordinary value-copy path. Non-Copy enums and unsupported child
+    /// shapes remain E0801-gated, even where no glue would otherwise be needed.
+    fn ordinary_clone_root_supported(&self, ty: MirTyId) -> bool {
+        let mut visiting = BTreeSet::new();
+        match self.types().get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, &mut visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, &mut visiting)),
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid);
+                adt.kind == AdtKind::Struct
+                    && adt.role != AdtRole::Opaque
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.ordinary_clone_child_supported(field.ty, &mut visiting))
+            }
+            _ => false,
+        }
+    }
+
+    /// Child predicate for ordinary clone roots. Do not treat an empty closure
+    /// as a Clone child: closures remain outside this ordinary-owned allowlist.
+    fn ordinary_clone_child_supported(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        if matches!(self.types().get(ty), MirTy::Closure(_)) {
+            return false;
+        }
+        if self.types().is_copy(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return true;
+        }
+        let supported = match self.types().get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, visiting)),
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => true,
+            MirTy::Adt(aid) if !self.is_ui_handle_adt(aid) => {
+                let adt = self.types().adt(aid);
+                adt.kind == AdtKind::Struct
+                    && adt.role != AdtRole::Opaque
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.ordinary_clone_child_supported(field.ty, visiting))
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        supported
+    }
+
     /// Monomorphized types that receive a clone fn: those that need glue and
     /// are supported. Deterministic `MirTyId` order, one entry per type.
     fn collect_clone_types(&self) -> Vec<MirTyId> {
@@ -3067,6 +3135,56 @@ impl<'a> CEmitter<'a> {
         target: Option<BlockId>,
         span: Span,
     ) {
+        if let Callee::Runtime(RuntimeOp::OrdinaryClone { ty }) = func {
+            let result_ty = place_ty(self.types(), f, dest).unwrap_or(MirTyId(u32::MAX));
+            let source_ty = args
+                .first()
+                .and_then(|source| operand_ty(self.types(), f, source).ok());
+            let source_is_shared_ref = matches!(args.first(), Some(Operand::Copy(_)))
+                && source_ty.is_some_and(
+                    |source_ty| matches!(self.types().get(source_ty), MirTy::Ref(inner) if inner == ty),
+                );
+            let fresh_local = dest.is_local()
+                && f.locals
+                    .get(dest.local.0 as usize)
+                    .is_some_and(|local| local.ownership.is_temp);
+            if !fresh_local {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone result must target a fresh MIR temporary",
+                );
+                return;
+            }
+            if result_ty != *ty {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone MIR result and destination types differ",
+                );
+                return;
+            }
+            if args.len() != 1 || !source_is_shared_ref {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone expects exactly one shared-reference source of its result type",
+                );
+                return;
+            }
+            if !self.ordinary_clone_root_supported(*ty)
+                || (self.clone_needs_glue(*ty, &mut BTreeSet::new())
+                    && !self.clone_supported(*ty, &mut BTreeSet::new()))
+            {
+                let clone_ty = self.types().format(*ty);
+                self.err(
+                    E_UNSUPPORTED_PROFILE,
+                    span,
+                    format!("ordinary `.clone()` does not support type `{clone_ty}`"),
+                );
+                return;
+            }
+        }
         if matches!(
             func,
             Callee::Runtime(RuntimeOp::UiStateSet | RuntimeOp::UiStateReplace)
@@ -3379,6 +3497,18 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "    (void)atomic_fetch_add(&({r})->hdr->count, 1); {dst} = (({sct}){{ ({r})->hdr }});"
                 );
+            }
+            RuntimeOp::OrdinaryClone { ty } => {
+                let source = &args[0].0;
+                if self.clone_needs_glue(*ty, &mut BTreeSet::new()) {
+                    let clone = self.clone_fn_name(*ty);
+                    let _ = writeln!(
+                        self.out,
+                        "    {clone}((void *)({source}), (void *)&({dst}));"
+                    );
+                } else {
+                    let _ = writeln!(self.out, "    {dst} = *({source});");
+                }
             }
             RuntimeOp::MutexNew(elem) => {
                 let et = self.c_ty(*elem);

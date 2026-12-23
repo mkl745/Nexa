@@ -845,6 +845,10 @@ pub enum RuntimeOp {
     SharedNew(MirTyId),
     /// `Shared::clone(&Shared<T>) -> Shared<T>`.
     SharedClone(MirTyId),
+    /// Ordinary owned `value.clone()` for a supported type `T`; args = `[&T]`
+    /// and the fresh destination is the same monomorphized `T`. This is not
+    /// trait dispatch and does not change the special Shared/Handler paths.
+    OrdinaryClone { ty: MirTyId },
     /// `Mutex::new(T) -> Mutex<T>`.
     MutexNew(MirTyId),
     /// `Mutex::lock(&Mutex<T>) -> LockGuard<T>`.

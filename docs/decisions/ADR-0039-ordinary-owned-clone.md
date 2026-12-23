@@ -84,11 +84,17 @@ allowlist entries or approval from ADR-0034 through ADR-0038.
 
 ## Non-frozen implementation, test, and documentation allowlist
 
+**Implementation amendment (2026-12-19):** Adding the typed MIR operation requires
+an exhaustive match arm in the preview interpreter. Authorize only routing this
+operation through its existing unsupported-runtime path; preview execution
+semantics remain out of scope.
+
 These exact follow-through paths are authorized:
 
 | Path | Exact authorized change |
 |---|---|
 | `compiler/nexa-codegen-c/src/emit.rs` | Validate the clone operation's source/result type and operand count. For supported types, initialize the result with existing `nx_clone_<MirTyId>` glue, or a value copy when no glue is required. Preserve the existing structural support boundary; unsupported root/child shapes remain E0801-gated and must not emit a missing helper call. Do not alter State-operation gates or the existing clone-helper generation/drop behavior. |
+| `tools/nexa-preview/src/interp.rs` | Add only an exhaustive dispatch arm for `RuntimeOp::OrdinaryClone` to the existing unsupported-runtime-operation group. The preview interpreter remains fail-closed for this MIR operation; this amendment does not add preview clone semantics or broaden the feature to another backend. This narrow consumer update is required for workspace compilation after adding the MIR operation. |
 | `compiler/nexa-codegen-c/tests/ordinary_clone.rs` | Add the existing String `.clone()` E0801 repro; verify typed MIR and generated clone call sites; add generated-C ASan/UBSan/LSan coverage at O0 and O2 with exact stdout/drop-count assertions for String and recursive Vec/struct/tuple/array shapes. Add focused unsupported-shape checks as needed. Retain every existing test and assertion; do not weaken/delete tests. |
 | `docs/release/KNOWN_LIMITATIONS.md` | Only after all verification gates pass, remove or precisely narrow the ordinary `.clone()` E0801 limitation to the supported shapes above and state the retained boundaries. Preserve OPEN-CLONE-1 and every State API, State enum/interior-mutability, partial-move, reassignment, and unrelated E0920/E0801 limitation. |
 | `reports/PHASE_10_5G_REPORT.md` | Create the final report with exact scope/allowlist, fail-before/pass-after evidence, toolchain and baseline reconciliation, sanitizer commands/results, gates changed and retained, unrelated worktree note, and handoff to the remaining State API P2 item. |

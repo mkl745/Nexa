@@ -4770,6 +4770,52 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let out = self.emit_rt_call(RuntimeOp::UiHandlerClone, vec![handler], ret_ty, span);
                 (out, ret_ty)
             }
+            // The builtin method metadata names ordinary Clone with an empty
+            // owner. Route Shared by concrete receiver type to its existing
+            // reference-counted clone operation before the ordinary allowlist.
+            ("", "clone") if self.is_shared_ty(receiver.ty, receiver.span) => {
+                let (place, pty) = self.lower_place_or_temp(receiver);
+                let shared_ty = self.unwrap_ref_ty(pty);
+                let elem = match self.mono.program.types.get(shared_ty).clone() {
+                    MirTy::Shared(elem) => elem,
+                    _ => self.mono.error_ty,
+                };
+                let shared_ref_ty = self.mono.intern_ref(shared_ty, false);
+                let source = self.borrow_place(place, pty, false, shared_ref_ty, receiver.span);
+                let out =
+                    self.emit_rt_call(RuntimeOp::SharedClone(elem), vec![source], shared_ty, span);
+                (out, shared_ty)
+            }
+            // Ordinary builtin clone borrows its source and initializes a
+            // fresh result. Keep this allowlist narrower than sema's Clone
+            // recognition; unsupported roots/children retain the existing
+            // E0801 UnsupportedProfile path below.
+            ("", "clone") => {
+                let mono_recv = self.mono_ty(receiver.ty, receiver.span);
+                let clone_ty = self.unwrap_ref_ty(mono_recv);
+                if self.ordinary_clone_root_supported(clone_ty) {
+                    let source_ref_ty = self.mono.intern_ref(clone_ty, false);
+                    let source = self.lower_arg_for_param(receiver, source_ref_ty);
+                    let out = self.emit_rt_call(
+                        RuntimeOp::OrdinaryClone { ty: clone_ty },
+                        vec![source],
+                        clone_ty,
+                        span,
+                    );
+                    (out, clone_ty)
+                } else {
+                    let out = self.emit_rt_call(
+                        RuntimeOp::UnsupportedProfile {
+                            feature: "nxr-async".into(),
+                            symbol: format!("{owner}::{name}"),
+                        },
+                        Vec::new(),
+                        ret_ty,
+                        span,
+                    );
+                    (out, ret_ty)
+                }
+            }
             // `Context::child(slot, key)` / `Context::keyed(key)` → frames (§9.3.3).
             ("Context", "child") => {
                 let mut ops = vec![self.lower_ui_operand(receiver)];
@@ -5403,6 +5449,89 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 (out, ret_ty)
             }
         }
+    }
+
+    /// Whether an ordinary `.clone()` root is one of the bounded owned
+    /// shapes authorized for P2. Children may be resource-free values or
+    /// supported clone-glue shapes, but non-Copy enums and unsupported
+    /// ownership wrappers stay fail-closed. Shared and Handler roots are
+    /// handled by their existing dedicated paths before this predicate.
+    fn ordinary_clone_root_supported(&self, ty: MirTyId) -> bool {
+        let mut visiting = BTreeSet::new();
+        match self.mono.program.types.get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, &mut visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, &mut visiting)),
+            MirTy::Adt(aid) => {
+                let adt = self.mono.program.types.adt(aid);
+                adt.kind == AdtKind::Struct
+                    && adt.role != AdtRole::Opaque
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.ordinary_clone_child_supported(field.ty, &mut visiting))
+            }
+            _ => false,
+        }
+    }
+
+    /// Recursive child predicate for an allowlisted root. Copy values need no
+    /// glue; owned aggregates recurse structurally. A visited monomorphization
+    /// closes recursive Vec/struct shapes co-inductively, matching codegen's
+    /// existing clone-glue support rule without broadening it.
+    fn ordinary_clone_child_supported(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        let types = &self.mono.program.types;
+        if matches!(types.get(ty), MirTy::Closure(_)) {
+            return false;
+        }
+        if types.is_copy(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return true;
+        }
+        let supported = match types.get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, visiting)),
+            MirTy::Adt(aid) => {
+                let adt = types.adt(aid);
+                if adt.role == AdtRole::Opaque
+                    && adt.display_name.split('<').next() == Some("Handler")
+                {
+                    true
+                } else {
+                    adt.kind == AdtKind::Struct
+                        && adt.role != AdtRole::Opaque
+                        && adt
+                            .fields
+                            .iter()
+                            .all(|field| self.ordinary_clone_child_supported(field.ty, visiting))
+                }
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        supported
+    }
+
+    /// True when `expr_ty` (through references) is the builtin Shared wrapper.
+    fn is_shared_ty(&mut self, expr_ty: HirTyId, span: Span) -> bool {
+        let mono = self.mono_ty(expr_ty, span);
+        let base = self.unwrap_ref_ty(mono);
+        matches!(self.mono.program.types.get(base), MirTy::Shared(_))
     }
 
     /// True when `expr_ty` (through references) is the opaque `ui::Handler<E>`

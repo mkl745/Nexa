@@ -1239,6 +1239,7 @@ impl InterpCore {
             RuntimeOp::SplitAtMut(_)
             | RuntimeOp::SharedNew(_)
             | RuntimeOp::SharedClone(_)
+            | RuntimeOp::OrdinaryClone { .. }
             | RuntimeOp::MutexNew(_)
             | RuntimeOp::MutexLock(_)
             | RuntimeOp::LockGuardGetMut(_) => Err(InterpError::Unsupported(format!("{op:?}"))),
