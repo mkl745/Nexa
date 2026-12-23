@@ -67,9 +67,24 @@ Current boundaries:
   Struct payloads are cloned field-wise. A user-written `impl Clone` is not
   called and its customized result is ignored because the MIR codegen input
   does not carry a derive/impl-Clone discriminator. The regression test
-  deliberately demonstrates the field-wise result. Ordinary `.clone()` on
-  String/Vec/structs remains E0801 and is a separate, out-of-scope MIR lowering
-  issue.
+  deliberately demonstrates the field-wise result. Ordinary `.clone()` uses
+  the separate bounded generated-C path below; it does not change
+  `State::get_clone` behavior.
+- **Ordinary owned `.clone()` is supported in generated C for the ADR-0039
+  allowlist (Phase 10.5g).** Supported roots are `String`, `Vec<T>` when the
+  existing structural clone predicates accept `T`, fixed arrays and tuples
+  with supported children, and non-opaque user structs with supported fields.
+  The source remains borrowed and initialized; the result is an independent
+  owner. Existing clone glue handles resource-bearing shapes and resource-free
+  values use a value copy. Direct `Shared::clone` and `Handler::clone` retain
+  their existing special paths, and user `impl Clone` method resolution is
+  unchanged. Non-Copy enums (including owned `Option`/`Result` payloads),
+  `Box`, `Mutex`, `LockGuard`, closures, and shapes with unsupported children
+  remain unavailable and fail closed; sema method-resolution behavior is
+  unchanged, and types it recognizes but ordinary clone does not support retain
+  E0801. This is a generated-C feature; the preview interpreter continues to
+  treat `OrdinaryClone` as unsupported. No State API is broadened,
+  and the separate `OPEN-CLONE-1` limitation for `State::get_clone` is unchanged.
 - **The clone payload boundary is not universal.** For `State::get_clone`,
   non-Copy Option/Result/user enums and Mutex remain E0920-gated. Box/LockGuard/
   closures and other types without sound generated clone glue are rejected
