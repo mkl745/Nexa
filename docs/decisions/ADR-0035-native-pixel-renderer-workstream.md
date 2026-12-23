@@ -60,7 +60,7 @@ The initial rasterizer supports resolved fills, clips, shaped glyph runs, and fo
 
 ## Verification / review gate
 
-The ADR's proposed workstream is not considered implemented until the chosen API-floor strategy is verified with real Android SDK artifacts and devices/emulators, required display-list commands are rendered or explicitly excluded, deterministic bitmap tests pass, and the verify app displays/captures the actual renderer output. Record exact compileSdk/minSdk, Android versions, command coverage, font source, density, tolerance, and unsupported commands. No Android SDK build or compatibility check was performed for this ADR.
+This accepted workstream is not considered implemented until the chosen API-floor strategy is verified with real Android SDK artifacts and devices/emulators, required display-list commands are rendered or explicitly excluded, deterministic bitmap tests pass, and the verify app displays/captures the actual renderer output. Record exact compileSdk/minSdk, Android versions, command coverage, font source, density, tolerance, and unsupported commands. No Android SDK build or compatibility check was performed for this ADR.
 
 ## Follow-up
 

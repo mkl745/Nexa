@@ -157,4 +157,4 @@ The renderer may be developed in parallel with Core-debt work because it consume
 
 ## 10. Acceptance state
 
-**Proposed; no renderer implementation or Android compatibility verification was performed.** MVP 4 pixel verification remains blocked until the selected API-floor strategy is built and exercised on the claimed Android versions, all required visible commands are rendered or explicitly excluded, and deterministic capture tests pass.
+**Accepted for Phase 10.5i only under ADR-0035; no renderer implementation or Android compatibility verification was performed in Phase 10.5a.** MVP 4 pixel verification remains unimplemented until the selected API-floor strategy is built and exercised on the claimed Android versions, all required visible commands are rendered or explicitly excluded, and deterministic capture tests pass.
