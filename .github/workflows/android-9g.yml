@@ -163,11 +163,16 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-assemble.log"
+          gradle :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/gradle-assemble.log"
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
-            msg=$(tail -n 80 "$RUNNER_TEMP/gradle-assemble.log" | sed ':a;N;$!ba;s/\n/%0A/g')
+            {
+              grep -n -E 'error:|FAILURE:|Execution failed| FAILED$|^e: ' "$RUNNER_TEMP/gradle-assemble.log" | head -n 40 || true
+              echo '--- Gradle log tail ---'
+              tail -n 40 "$RUNNER_TEMP/gradle-assemble.log"
+            } > "$RUNNER_TEMP/gradle-error-context.log"
+            msg=$(sed ':a;N;$!ba;s/\n/%0A/g' "$RUNNER_TEMP/gradle-error-context.log")
             echo "::error title=Gradle APK assembly failed::$msg"
             exit "$rc"
           fi
