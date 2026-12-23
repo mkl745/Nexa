@@ -10,6 +10,7 @@
 # existing 9D input contract. The app-private PNG/frame/evidence JSON and
 # emulator screenshot/logcat are uploaded by android-9g.yml.
 set -euo pipefail
+trap 'rc=$?; echo "::error title=emulator verify script::line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
 
 EVID="${GITHUB_WORKSPACE}/verify-evidence"
 mkdir -p "$EVID"
@@ -86,7 +87,8 @@ if ! grep -qF "NEXA_INPUT_OK action=focus_next" "$EVID/logcat.txt"; then
   exit 1
 fi
 
-python3 - "$EVID/nexa-canvas.png" "$EVID/nexa-canvas-frame.json" "$EVID/nexa-canvas-evidence.json" <<'PY'
+set +e
+python3 - "$EVID/nexa-canvas.png" "$EVID/nexa-canvas-frame.json" "$EVID/nexa-canvas-evidence.json" <<'PY' 2>&1 | tee "$EVID/artifact-validation.log"
 import json
 import pathlib
 import struct
@@ -119,6 +121,13 @@ print("NEXA_PIXEL_ARTIFACT_OK", png_width, png_height,
       "focus", evidence["focus_pixels"],
       "sha256", evidence["pixel_sha256"])
 PY
+validation_rc=${PIPESTATUS[0]}
+set -e
+if [ "$validation_rc" -ne 0 ]; then
+  msg=$(tail -n 40 "$EVID/artifact-validation.log" | sed ':a;N;$!ba;s/\n/%0A/g')
+  echo "::error title=emulator evidence validation failed::$msg"
+  exit "$validation_rc"
+fi
 
 printf '%s\n' "== RESULT =="
 grep -F "NEXA_UI_OK" "$EVID/logcat.txt" | tail -n 1

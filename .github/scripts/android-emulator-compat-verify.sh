@@ -2,6 +2,7 @@
 # Verify the explicit API 26-30 shaped-text unsupported path on the Android
 # Canvas verify app. Invoked by android-emulator-runner as one script command.
 set -euo pipefail
+trap 'rc=$?; echo "::error title=API compatibility script::line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
 
 : "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
@@ -54,10 +55,11 @@ if grep -qF "NEXA_PIXEL_OK" "$EVID/logcat.txt"; then
   exit 1
 fi
 
+set +e
 python3 - "$NEXA_EXPECTED_API_LEVEL" \
   "$EVID/nexa-canvas.png" \
   "$EVID/nexa-canvas-frame.json" \
-  "$EVID/nexa-canvas-evidence.json" <<'PY'
+  "$EVID/nexa-canvas-evidence.json" <<'PY' 2>&1 | tee "$EVID/artifact-validation.log"
 import json
 import pathlib
 import struct
@@ -100,6 +102,13 @@ print(
     evidence["pixel_sha256"],
 )
 PY
+validation_rc=${PIPESTATUS[0]}
+set -e
+if [[ "$validation_rc" -ne 0 ]]; then
+  msg="$(tail -n 40 "$EVID/artifact-validation.log" | sed ':a;N;$!ba;s/\n/%0A/g')"
+  echo "::error title=API compatibility evidence validation failed::$msg"
+  exit "$validation_rc"
+fi
 
 printf '%s\n' "== RESULT =="
 grep -F "NEXA_UI_OK" "$EVID/logcat.txt" | tail -n 1
