@@ -4,7 +4,7 @@
 
 - **Sub-milestone:** Phase 11 — 11B: Read-Only Agent API (`nexa agent serve` + Context-Efficient Operations, Workstreams W1 + W2)
 - **Branch:** `arena/74fa198f-nexa` (branched from `main` commit `2e24431ef39651d2f42c7e2aa51943c7cecf9c02`, PR #46 `OPEN`/`CLEAN`)
-- **Status:** In Progress — Steps 1–3 completed (protocol framing, strict RFC 8259 JSON, structured errors, security containment/redaction, budgets, `agent/capabilities`, `nexa agent serve`, workspace loader/in-memory overlay, all 6 frontend query methods, dependency graph/impact slice, incremental symbol diff, and compatibility/frozen-core gate audit).
+- **Status:** In Progress — Steps 1–4 completed (all 17 read-only Agent API methods + all 7 context-efficient operations implemented and verified).
 
 ## 2. Baseline Verification (Before Phase 11B Edits)
 
@@ -49,4 +49,17 @@ Verified on clean checkout at `0404e5b` (exact match to `reports/PHASE_11_11A_DE
 - Added integration suite `compiler/nexa-agent/tests/deps_changed_compat.rs` (4 integration tests covering all Step 3 methods).
 - **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `deps_changed_compat` 4/4, `agent_cli` 2/2, `cli_tests` 25/25 (46/46 total); clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty.
 
-*(Sections for Steps 4–5 and full Master Prompt Part V report will be completed as Phase 11B progresses.)*
+- **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `deps_changed_compat` 4/4, `agent_cli` 2/2, `cli_tests` 25/25 (46/46 total); clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty. Committed and pushed as `b09ba14`.
+
+### Step 4 — Diagnostics, Disk-Clean Build/Test & Deterministic Preview Operations
+- Implemented `compiler/nexa-agent/src/diagnostics.rs`:
+  - `diag/check` → `nexa.agent.diagnostics/v1` (in-memory `changed_files` overlay, preserves `nexa-diag` `schema_version: 1` fields verbatim, Stage C `affected_modules`, Stage D `build_state: COMPLETE|DEGRADED|FAILED`, canonical ADR-0034 `repair_tier` `T0..T3` and `auto_applicable`).
+  - `diag/summary` → `nexa.agent.diagnostic_summary/v1` (aggregated counts by `(code, severity, stage)` with bounded `max_samples_per_code` defaulting to `2`).
+- Implemented `compiler/nexa-agent/src/build_test_preview.rs`:
+  - `build/incremental` → `nexa.agent.check_build/v1` (strictly disk-clean — NEVER calls `sync_lockfile(..., false)` and NEVER writes `target/` or `nexa.lock` inside workspace; `operation: "check"` runs in-memory/`System::check`, `operation: "build"` compiles into isolated temp mirror, `repair: "syntax"` fails closed with `AGT_WRITES_DISABLED` `-32003`, `release_eligible: true` ONLY when `build_state == "COMPLETE"` and `error_count == 0`).
+  - `test/run` → `nexa.agent.test/v1` (compiles `#[test]` harness in isolated temp dir, bounded `timeout_ms` 1..600000 ms with kill-on-timeout, never executes tests on `DEGRADED` builds, structured per-case reporting).
+  - `preview/request` → `nexa.agent.preview/v1` (deterministic read-only `PreviewSession::compile` + `svg::render_svg` + `web::sanitize_svg`; preserves `nexa.preview.provenance/v1`, mandatory `SIMULATED PREVIEW` / `STATIC ANALYSIS` badge, `nexa.preview.subset/v1`, read-only redacted `nexa.ui.state-inspector/v1`, and keeps `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04` explicitly OPEN; zero disk writes, zero TCP bind).
+- Wired all 5 handlers into `lib.rs` and `server.rs`; added integration suite `compiler/nexa-agent/tests/diag_build_test_preview.rs` (4 integration tests).
+- **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `deps_changed_compat` 4/4, `diag_build_test_preview` 4/4, `agent_cli` 2/2, `cli_tests` 25/25 (50/50 total); clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty.
+
+*(Step 5 verification, end-to-end tests, doc updates, and full Master Prompt Part V report will be completed next.)*

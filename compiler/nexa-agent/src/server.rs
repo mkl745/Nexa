@@ -201,7 +201,31 @@ impl AgentServer {
                 let mut cache = self.baseline_cache.borrow_mut();
                 crate::deps::handle_compat_check(&self.boundary, params, budget, &mut cache)
             }
-            // Remaining read-only handlers wired in Step 4.
+            "diag/check" => {
+                let out = crate::diagnostics::handle_diag_check(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
+            }
+            "diag/summary" => {
+                let out = crate::diagnostics::handle_diag_summary(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
+            }
+            "build/incremental" => crate::build_test_preview::handle_build_incremental(
+                &self.boundary,
+                &self.config,
+                params,
+                budget,
+            ),
+            "test/run" => crate::build_test_preview::handle_test_run(
+                &self.boundary,
+                &self.config,
+                params,
+                budget,
+            ),
+            "preview/request" => {
+                crate::build_test_preview::handle_preview_request(&self.boundary, params, budget)
+            }
             _ => Err(AgentError::new(
                 crate::error::ErrorCode::MethodNotFound,
                 format!("method `{method}` is not supported by this Agent API server"),
