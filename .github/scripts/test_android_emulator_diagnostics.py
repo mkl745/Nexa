@@ -190,6 +190,21 @@ def check_api31_font_builder_uses_direct_buffer() -> None:
     print("PASS: API 31 Font.Builder receives a direct buffer")
 
 
+def check_runtime_pixel_assertion_reports_counts() -> None:
+    template = (
+        SCRIPT_DIR.parents[1]
+        / "runtime/nexa-ui/src/android/templates/NexaCanvasRenderer.java.template"
+    ).read_text(encoding="utf-8")
+    for metric in (
+        "glyph_runs=",
+        "glyph_ink_pixels=",
+        "focus_pixels=",
+        "primary_fill_verified=",
+    ):
+        assert metric in template
+    print("PASS: failed runtime pixel assertions include per-category counts")
+
+
 def check_primary_fill_uses_visible_pixels_not_fixed_probe() -> None:
     frame = synthetic_frame()
     rows = synthetic_rows(text_supported=False)
@@ -393,6 +408,7 @@ def run_script_smoke_tests() -> None:
 def main() -> None:
     check_png_filters_and_color_types()
     check_api31_font_builder_uses_direct_buffer()
+    check_runtime_pixel_assertion_reports_counts()
     check_primary_fill_uses_visible_pixels_not_fixed_probe()
     check_validator_modes_and_mismatch_diagnostic()
     run_script_smoke_tests()

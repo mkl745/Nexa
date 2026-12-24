@@ -402,7 +402,10 @@ final class NexaCanvasRenderer {
                     || !primaryFillVerified)) {
             bitmap.recycle();
             throw new IOException(
-                    "pixel assertions failed: shaped text, focus ring, or themed fill has no pixels");
+                    "pixel assertions failed: glyph_runs=" + result.glyphRuns
+                            + " glyph_ink_pixels=" + glyphInkPixels
+                            + " focus_pixels=" + focusPixels
+                            + " primary_fill_verified=" + primaryFillVerified);
         }
 
         String pixelHash;
