@@ -88,4 +88,32 @@
 - **Verification:**
   - Rust `1.97.0`: `cargo test --offline --locked -p nexa-build -p nexa-recovery --lib --tests` -> **53 passed / 0 failed** (`nexa-build`: 38, `nexa-recovery`: 15); `cargo clippy --offline --locked -p nexa-build -p nexa-recovery --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-build -p nexa-recovery -- --check` -> **clean**.
   - Rust `1.100.1`: `cargo test --offline --locked -p nexa-build -p nexa-recovery` -> **53 passed / 0 failed (incl. doctests)**.
-- **Commit:** *(recorded in Step 3 commit)*.
+- **Commit:** `7e75a4a` (`feat(nexa-build,nexa-recovery): Step 3 - Stage C failure isolation & Stage D build_state v1 CAS isolation`).
+
+---
+
+### Step 4 — CLI (`nexa` Binary) & `preview/request` (`nexa-agent`) Integration + End-to-End Tests & Docs
+
+- **Code delivered:**
+  - `compiler/nexa/Cargo.toml` & `Cargo.lock`: wired `nexa-recovery.workspace = true` into `nexa` and `nexa-agent`.
+  - `compiler/nexa/src/repair_cli.rs`:
+    - `RepairMode` (`off` [default] | `syntax` | `suggest`) with strict `parse` (unknown values rejected with exit `2`, never coerced).
+    - `run_repair_cli` implementing all five normative Stage E CLI commands from `RECOVERY_ENGINE.md §7.2`: `nexa repair status [--json] [--root <dir>]`, `nexa repair diff <tx_id> [--root <dir>]`, `nexa repair apply <proposal_id> [--approve] [--approval-token <tok>] [--root <dir>]`, `nexa repair rollback <tx_id> [--root <dir>]`, and `nexa repair audit [--since <tx_id>] [--json] [--root <dir>]`.
+    - CLI integration helpers for opt-in `--repair=syntax`, read-only `--repair=suggest`, `--keep-going` (file, directory, and package mode), `--allow-partial` preview component isolation (`isolate_partial_preview_component`), `record_failed_partial_state` (writes `.nexa/partial/manifest.json` with `FAILED` / `release_eligible: false`, never touching production CAS), and `clean_workspace_partial`.
+  - `compiler/nexa/src/main.rs` & `compiler/nexa/src/file_mode.rs`:
+    - Added `--repair=off|syntax|suggest`, `--keep-going`, and `--allow-partial` to `GlobalOpts`, `parse_args`, `merge_eq_flag`, `cmd_run`, and `print_help`.
+    - Enforced `nexa build` & `nexa check` NACR semantics in both package and single-file modes (`--repair=off` default zero writes, `--repair=syntax` opt-in reversible Stage A + audit + strict non-zero exit on remaining errors, `--repair=suggest` read-only Stage A/B advisory proposals, `--allow-partial` refused on `nexa build` with `E0850` and exit `1`).
+    - Wired `nexa check --keep-going` (Stage C isolation across files/dirs/packages, preserved diagnostics, `skipped_due_to`, `.nexa/partial/manifest.json` `DEGRADED`, exit `1` unless `COMPLETE`).
+    - Wired `nexa preview --allow-partial` (`evaluate_preview` / `cmd_preview`) using Stage C UI component isolation + Stage D `PREVIEW_ONLY` + `provenance.incomplete = true` (`ADR-0031`), exiting `0` ONLY when the requested root component succeeded with labeled `PREVIEW_ONLY` provenance and `1` otherwise.
+    - Updated `cmd_clean` to remove `.nexa/partial/` without touching source files or `.nexa/agent-tx/`.
+  - `compiler/nexa-recovery/src/tx.rs` & `lib.rs`: exported `TxIndex`, `IndexedTxEntry`, `TxStore::load_index`, and `RepairTier`; hardened `apply_proposal` so `T3` proposals ALWAYS fail immediately with `AGT_TIER3_BLOCKED` and append `blocked_t3` to `audit.jsonl` even when `edits` is empty.
+  - `compiler/nexa-agent/src/build_test_preview.rs`: aligned `preview/request` `allow_partial: true` with Stage C UI component isolation (`isolate_ui_components` + `extract_previewable_component_source`) and Stage D `PREVIEW_ONLY` / `provenance.incomplete = true` (`ADR-0031`), preserving 100% of Phase 11B read-only guarantees and existing broken-root fallback behavior.
+  - `docs/tooling/CLI.md`: documented `--repair=off|syntax|suggest`, `--keep-going`, `--allow-partial`, `nexa clean` partial cleanup, and `nexa repair status|diff|apply|rollback|audit`.
+- **Tests added:**
+  - `compiler/nexa/tests/nacr_cli_e2e.rs` (11 end-to-end CLI tests driving `CARGO_BIN_EXE_nexa`: invalid `--repair` exit `2`, default `--repair=off` immutability & CAS isolation, `nexa build --allow-partial` `E0850` refusal, `--repair=syntax` reversible repair + `repair status|diff|audit|rollback` byte-exact rollback, manual user-edit rollback refusal `AGT_PREIMAGE_MISMATCH`, unfixable `--repair=syntax` never exiting `0`, read-only `--repair=suggest` + `T2` explicit `--approve` & rollback, `T3` apply hard-blocked `AGT_TIER3_BLOCKED` even with `--approve`, `nexa check --keep-going` Stage C isolation & exit `1`, `nexa preview --allow-partial` sibling component isolation with `incomplete: true` & broken-root exit `1`, `nexa clean` removing `.nexa/partial/` without touching source or `.nexa/agent-tx/`).
+  - `compiler/nexa-agent/tests/nacr_preview_isolation.rs` (1 end-to-end JSON-RPC 2.0 test verifying `preview/request` `allow_partial: true` isolates a broken sibling UI component, renders labeled `SIMULATED PREVIEW` SVG with `provenance.incomplete = true` and `partial_report.release_eligible = false`, preserves strict `FAILED` default and broken-root non-fabrication, and writes zero files under workspace `target/`).
+- **Verification:**
+  - Rust `1.97.0`: `cargo fmt` + `cargo clippy --offline -p nexa-build -p nexa-recovery -p nexa-agent -p nexa --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-build -p nexa-recovery -p nexa-agent -p nexa -- --check` -> **clean**; `cargo test --offline --locked -p nexa-build -p nexa-recovery -p nexa-agent -p nexa --lib --tests` -> **124 passed / 0 failed across 20 suites** (`nexa`: 42, `nexa-agent`: 29, `nexa-build`: 38, `nexa-recovery`: 15).
+  - Rust `1.100.1`: `cargo test --offline --locked -p nexa-build -p nexa-recovery -p nexa-agent -p nexa` -> **124 passed / 0 failed (incl. doctests)**.
+- **Commit:** *(recorded in Step 4 commit)*.
+

@@ -23,6 +23,7 @@ nexa-mir.workspace = true
 nexa-codegen.workspace = true
 nexa-codegen-c.workspace = true
 nexa-build.workspace = true
+nexa-recovery.workspace = true
 nexa-ffi.workspace = true
 nexa-nidl.workspace = true
 nexa-cbind.workspace = true

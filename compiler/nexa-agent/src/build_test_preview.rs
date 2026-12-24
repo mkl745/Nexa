@@ -877,86 +877,157 @@ pub fn handle_preview_request(
         ..PreviewConfig::default()
     };
 
-    let mut session = match PreviewSession::compile(&source_text, config) {
+    let mut used_component_isolation = false;
+    let mut isolated_partial_report: Option<nexa_recovery::ComponentIsolationReport> = None;
+    let mut session = match PreviewSession::compile(&source_text, config.clone()) {
         Ok(s) => s,
         Err(diags) => {
-            let diag_jsons: Vec<Json> = diags
-                .iter()
-                .map(|d| {
-                    Json::object([
-                        ("code", Json::str(d.kind.code())),
-                        ("message", Json::str(d.message.as_str())),
-                        ("severity", Json::str("error")),
-                        ("stage", Json::str("preview_compile")),
-                    ])
-                })
-                .collect();
-            let mut provenance = Provenance::new(if mode_str == "interpreted" {
-                PreviewMode::Interpreted
+            // Stage C/D NACR component isolation when `allow_partial == true`:
+            // if the requested component itself is previewable while an unrelated sibling
+            // component fails, render the clean closure as labeled `PREVIEW_ONLY` with
+            // `provenance.incomplete = true` (`ADR-0031`, `RECOVERY_ENGINE.md §5.1`).
+            let mut recovered_session: Option<PreviewSession> = None;
+            let mut iso_report_opt: Option<nexa_recovery::ComponentIsolationReport> = None;
+            if allow_partial {
+                let iso = nexa_recovery::isolate_ui_components(
+                    &source_rel,
+                    &source_text,
+                    nexa_ast::Surface::Mixed,
+                    Some(&component),
+                );
+                if iso.root_preview_usable
+                    && let Some(clean_src) = nexa_recovery::extract_previewable_component_source(
+                        &source_text,
+                        nexa_ast::Surface::Mixed,
+                        &iso,
+                        &component,
+                    )
+                    && let Ok(s) = PreviewSession::compile(&clean_src, config)
+                {
+                    recovered_session = Some(s);
+                    iso_report_opt = Some(iso);
+                }
+            }
+            if let Some(s) = recovered_session {
+                used_component_isolation = true;
+                isolated_partial_report = iso_report_opt;
+                s
             } else {
-                PreviewMode::Mocked
-            });
-            provenance.viewport_width = viewport.width_dp as u32;
-            provenance.viewport_height = viewport.height_dp as u32;
-            provenance.incomplete = true;
-            provenance.engine_versions.push((
-                "svg_schema".to_string(),
-                svg::SVG_PREVIEW_SCHEMA.to_string(),
-            ));
-            provenance.determinism_key = format!(
-                "sha256:{}",
-                nexa_codegen::sha256::hex(
-                    format!("compile-fail:{source_rel}:{component}:{mode_str}").as_bytes()
-                )
-            );
-            let prov_json = http_value_to_json(&provenance.to_value());
-            let build_state = if allow_partial {
-                "PREVIEW_ONLY"
-            } else {
-                "FAILED"
-            };
-            let partial_note = Json::object([
-                (
-                    "failed_components",
-                    Json::Array(vec![Json::str(component.as_str())]),
-                ),
-                ("unaffected_components", Json::Array(vec![])),
-            ]);
-            let item_limit = budget.effective_item_limit(100, 256);
-            let (kept_diags, trunc) = truncate_json_array(
-                diag_jsons,
-                ArrayBudgetSpec {
-                    item_limit,
-                    cursor_offset: 0,
-                    cursor_scope: &scope_key,
-                    max_bytes: budget.effective_max_bytes(),
-                    envelope_overhead_bytes: 512,
-                    base_data_overhead_bytes: 512,
-                    refinement_hint: "fix component compile errors or pass allow_partial=true",
-                },
-            );
-            let data = Json::object([
-                ("build_state", Json::str(build_state)),
-                ("component", Json::str(component.as_str())),
-                ("diagnostics", Json::Array(kept_diags)),
-                ("inspector", build_redacted_inspector_json(&component, &[])),
-                ("mode", Json::str(mode_str.as_str())),
-                ("open_questions", open_questions_json()),
-                ("partial_report", partial_note),
-                ("placeholders", Json::Array(vec![])),
-                ("provenance", prov_json),
-                ("returned_count", Json::uint(trunc.returned_count as u64)),
-                ("subset_manifest", Json::str("nexa.preview.subset/v1")),
-                ("svg_document", Json::str(String::new())),
-                ("truncated", Json::bool(trunc.truncated)),
-                ("tui_frame_excerpt", Json::str(String::new())),
-            ]);
-            return Ok(MethodOutput {
-                schema: PREVIEW_SCHEMA_V1,
-                data,
-                snapshot: snap.snapshot_meta(&scope_key),
-                truncation: Some(trunc),
-            });
+                let diag_jsons: Vec<Json> = diags
+                    .iter()
+                    .map(|d| {
+                        Json::object([
+                            ("code", Json::str(d.kind.code())),
+                            ("message", Json::str(d.message.as_str())),
+                            ("severity", Json::str("error")),
+                            ("stage", Json::str("preview_compile")),
+                        ])
+                    })
+                    .collect();
+                let mut provenance = Provenance::new(if mode_str == "interpreted" {
+                    PreviewMode::Interpreted
+                } else {
+                    PreviewMode::Mocked
+                });
+                provenance.viewport_width = viewport.width_dp as u32;
+                provenance.viewport_height = viewport.height_dp as u32;
+                provenance.incomplete = true;
+                provenance.engine_versions.push((
+                    "svg_schema".to_string(),
+                    svg::SVG_PREVIEW_SCHEMA.to_string(),
+                ));
+                provenance.determinism_key = format!(
+                    "sha256:{}",
+                    nexa_codegen::sha256::hex(
+                        format!("compile-fail:{source_rel}:{component}:{mode_str}").as_bytes()
+                    )
+                );
+                let prov_json = http_value_to_json(&provenance.to_value());
+                let build_state = if allow_partial {
+                    "PREVIEW_ONLY"
+                } else {
+                    "FAILED"
+                };
+                let iso_fallback = nexa_recovery::isolate_ui_components(
+                    &source_rel,
+                    &source_text,
+                    nexa_ast::Surface::Mixed,
+                    Some(&component),
+                );
+                let failed_comps: Vec<Json> = iso_fallback
+                    .outcomes
+                    .iter()
+                    .filter(|o| !o.previewable)
+                    .map(|o| Json::str(o.component.as_str()))
+                    .collect();
+                let unaffected_comps: Vec<Json> = iso_fallback
+                    .outcomes
+                    .iter()
+                    .filter(|o| o.previewable)
+                    .map(|o| Json::str(o.component.as_str()))
+                    .collect();
+                let skipped_comps: Vec<Json> = iso_fallback
+                    .outcomes
+                    .iter()
+                    .filter(|o| !o.skipped_due_to.is_empty())
+                    .map(|o| {
+                        Json::object([
+                            ("component", Json::str(o.component.as_str())),
+                            (
+                                "skipped_due_to",
+                                Json::Array(
+                                    o.skipped_due_to
+                                        .iter()
+                                        .map(|d| Json::str(d.as_str()))
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let partial_note = Json::object([
+                    ("build_state", Json::str(build_state)),
+                    ("release_eligible", Json::bool(false)),
+                    ("failed_components", Json::Array(failed_comps)),
+                    ("unaffected_components", Json::Array(unaffected_comps)),
+                    ("skipped_due_to", Json::Array(skipped_comps)),
+                ]);
+                let item_limit = budget.effective_item_limit(100, 256);
+                let (kept_diags, trunc) = truncate_json_array(
+                    diag_jsons,
+                    ArrayBudgetSpec {
+                        item_limit,
+                        cursor_offset: 0,
+                        cursor_scope: &scope_key,
+                        max_bytes: budget.effective_max_bytes(),
+                        envelope_overhead_bytes: 512,
+                        base_data_overhead_bytes: 512,
+                        refinement_hint: "fix component compile errors or pass allow_partial=true",
+                    },
+                );
+                let data = Json::object([
+                    ("build_state", Json::str(build_state)),
+                    ("component", Json::str(component.as_str())),
+                    ("diagnostics", Json::Array(kept_diags)),
+                    ("inspector", build_redacted_inspector_json(&component, &[])),
+                    ("mode", Json::str(mode_str.as_str())),
+                    ("open_questions", open_questions_json()),
+                    ("partial_report", partial_note),
+                    ("placeholders", Json::Array(vec![])),
+                    ("provenance", prov_json),
+                    ("returned_count", Json::uint(trunc.returned_count as u64)),
+                    ("subset_manifest", Json::str("nexa.preview.subset/v1")),
+                    ("svg_document", Json::str(String::new())),
+                    ("truncated", Json::bool(trunc.truncated)),
+                    ("tui_frame_excerpt", Json::str(String::new())),
+                ]);
+                return Ok(MethodOutput {
+                    schema: PREVIEW_SCHEMA_V1,
+                    data,
+                    snapshot: snap.snapshot_meta(&scope_key),
+                    truncation: Some(trunc),
+                });
+            }
         }
     };
 
@@ -987,6 +1058,13 @@ pub fn handle_preview_request(
         "svg-text-approximation: viewer-font substitution at 9E shaped positions; no glyph outlines"
             .to_string(),
     );
+    if used_component_isolation {
+        provenance.incomplete = true;
+        provenance.simulated_aspects.push(
+            "partial-preview: unrelated broken components isolated via Stage C; non-production PREVIEW_ONLY"
+                .to_string(),
+        );
+    }
 
     let svg_cfg = SvgPipelineConfig {
         viewport,
@@ -1041,7 +1119,9 @@ pub fn handle_preview_request(
         },
     );
 
-    let build_state = if artifact
+    let build_state = if used_component_isolation {
+        "PREVIEW_ONLY"
+    } else if artifact
         .diagnostics
         .iter()
         .any(|d| d.kind == nexa_preview::errors::DiagnosticKind::Compile)
@@ -1058,7 +1138,7 @@ pub fn handle_preview_request(
     // Read-only redacted `nexa.ui.state-inspector/v1` (`STATE_MODEL.md §15`).
     let inspector_json = redact_inspector_json(http_value_to_json(&artifact.inspector), &component);
 
-    let data = Json::object([
+    let mut fields: Vec<(&'static str, Json)> = vec![
         ("build_state", Json::str(build_state)),
         ("component", Json::str(component.as_str())),
         ("diagnostics", Json::Array(kept_diags)),
@@ -1075,7 +1155,51 @@ pub fn handle_preview_request(
             Json::bool(trunc.truncated || tui_trunc || svg_trunc),
         ),
         ("tui_frame_excerpt", Json::str(tui_excerpt)),
-    ]);
+    ];
+    if let Some(iso) = isolated_partial_report {
+        let failed_comps: Vec<Json> = iso
+            .outcomes
+            .iter()
+            .filter(|o| !o.previewable)
+            .map(|o| Json::str(o.component.as_str()))
+            .collect();
+        let unaffected_comps: Vec<Json> = iso
+            .outcomes
+            .iter()
+            .filter(|o| o.previewable)
+            .map(|o| Json::str(o.component.as_str()))
+            .collect();
+        let skipped_comps: Vec<Json> = iso
+            .outcomes
+            .iter()
+            .filter(|o| !o.skipped_due_to.is_empty())
+            .map(|o| {
+                Json::object([
+                    ("component", Json::str(o.component.as_str())),
+                    (
+                        "skipped_due_to",
+                        Json::Array(
+                            o.skipped_due_to
+                                .iter()
+                                .map(|d| Json::str(d.as_str()))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect();
+        fields.push((
+            "partial_report",
+            Json::object([
+                ("build_state", Json::str("PREVIEW_ONLY")),
+                ("release_eligible", Json::bool(false)),
+                ("failed_components", Json::Array(failed_comps)),
+                ("unaffected_components", Json::Array(unaffected_comps)),
+                ("skipped_due_to", Json::Array(skipped_comps)),
+            ]),
+        ));
+    }
+    let data = Json::object(fields);
 
     let any_trunc = trunc.truncated || tui_trunc || svg_trunc;
     let final_trunc = TruncationMeta {

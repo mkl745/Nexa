@@ -130,12 +130,52 @@ pub fn cmd_parse(input: &Path, opts: &GlobalOpts) -> ExitCode {
 
 pub fn cmd_check(input: &Path, opts: &GlobalOpts) -> ExitCode {
     let surface = opts.surface.unwrap_or(Surface::Compact);
+    if opts.keep_going {
+        return crate::repair_cli::run_file_keep_going_check(input, surface, opts.diag_format);
+    }
+    if opts.repair_mode == crate::repair_cli::RepairMode::Syntax
+        && let Err(code) = crate::repair_cli::apply_syntax_repair_single_file(
+            input,
+            surface,
+            "check",
+            opts.diag_format,
+        )
+    {
+        return code;
+    }
+    if opts.repair_mode == crate::repair_cli::RepairMode::Suggest {
+        return crate::repair_cli::run_file_repair_suggest(
+            input,
+            surface,
+            "check",
+            opts.diag_format,
+        );
+    }
+    let ws_root = crate::repair_cli::workspace_root_for_file(input);
     let Ok((mut sources, file, source)) = read_source(input) else {
         return ExitCode::from(2);
     };
     let parsed = parse(file, &source, surface);
     if parsed.diagnostics.has_errors() {
         emit_diagnostics(&parsed.diagnostics, &sources, opts.diag_format);
+        let rel = input
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| input.display().to_string());
+        let err_cnt = parsed
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let _ = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "check",
+            vec![rel],
+            err_cnt,
+            false,
+        );
         return ExitCode::from(1);
     }
     let unit = SourceUnit {
@@ -146,6 +186,23 @@ pub fn cmd_check(input: &Path, opts: &GlobalOpts) -> ExitCode {
     let (model, diagnostics) = nexa_sema::analyze(vec![unit], &mut sources, surface);
     emit_diagnostics(&diagnostics, &sources, opts.diag_format);
     if diagnostics.has_errors() {
+        let rel = input
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| input.display().to_string());
+        let err_cnt = diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let _ = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "check",
+            vec![rel],
+            err_cnt,
+            false,
+        );
         return ExitCode::from(1);
     }
     println!(
@@ -482,12 +539,78 @@ fn static_analysis_artifact() -> nexa_preview::engine::PreviewArtifact {
 pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
     let opts = FileOpts::from(gopts);
     let surface = opts.surface.unwrap_or(Surface::Mixed);
+    let ws_root = crate::repair_cli::workspace_root_for_file(input);
+    let rel = input
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| input.display().to_string());
+    if gopts.allow_partial {
+        let report = nexa_build::BuildStateReport::new(
+            "build",
+            nexa_build::BuildState::PreviewOnly,
+            true,
+            nexa_build::DiagnosticSummary {
+                error_count: 1,
+                warning_count: 0,
+                failed_units: vec![rel.clone()],
+                skipped_units: Vec::new(),
+            },
+            Vec::new(),
+            vec![rel.clone()],
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        let _ = nexa_build::write_partial_manifest(&ws_root, &report);
+        eprintln!(
+            "error[E0850]: `nexa build --allow-partial` is forbidden; production builds require `COMPLETE`. build_state: PREVIEW_ONLY (release_eligible: false)"
+        );
+        return ExitCode::from(1);
+    }
+    if gopts.repair_mode == crate::repair_cli::RepairMode::Syntax
+        && let Err(code) = crate::repair_cli::apply_syntax_repair_single_file(
+            input,
+            surface,
+            "build",
+            gopts.diag_format,
+        )
+    {
+        return code;
+    }
+    if gopts.repair_mode == crate::repair_cli::RepairMode::Suggest {
+        return crate::repair_cli::run_file_repair_suggest(
+            input,
+            surface,
+            "build",
+            gopts.diag_format,
+        );
+    }
     let Ok((mut sources, file, source)) = read_source(input) else {
         return ExitCode::from(2);
     };
     let parsed = parse(file, &source, surface);
     if parsed.diagnostics.has_errors() {
         emit_diagnostics(&parsed.diagnostics, &sources, gopts.diag_format);
+        let err_cnt = parsed
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let report = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "build",
+            vec![rel],
+            err_cnt,
+            gopts.keep_going,
+        );
+        if gopts.diag_format == crate::DiagFormat::Text {
+            eprintln!(
+                "build_state: {} (release_eligible: {})",
+                report.build_state.as_str(),
+                report.release_eligible
+            );
+        }
         return ExitCode::from(1);
     }
     let unit = SourceUnit {
@@ -498,6 +621,27 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
     let analysis = analyze_full(vec![unit], &mut sources, surface);
     if analysis.diagnostics.has_errors() {
         emit_diagnostics(&analysis.diagnostics, &sources, gopts.diag_format);
+        let err_cnt = analysis
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let report = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "build",
+            vec![rel],
+            err_cnt,
+            gopts.keep_going,
+        );
+        if gopts.diag_format == crate::DiagFormat::Text {
+            eprintln!(
+                "build_state: {} (release_eligible: {})",
+                report.build_state.as_str(),
+                report.release_eligible
+            );
+        }
         return ExitCode::from(1);
     }
 

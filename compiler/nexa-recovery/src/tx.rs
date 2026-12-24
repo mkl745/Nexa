@@ -829,11 +829,36 @@ impl TxStore {
                 format!("proposal `{proposal_id}` not found in `.nexa/agent-tx/index.json`"),
             )
         })?;
-        let core_fence = if proposal.tier == RepairTier::T3 {
-            CoreFenceCheck::Clear
-        } else {
-            check_edits_against_core_fence(self, &proposal.edits, &proposal.diagnostics_before)
-        };
+        if proposal.tier == RepairTier::T3 {
+            let blocked_record = AuditRecordV1 {
+                schema: AUDIT_SCHEMA_V1.to_string(),
+                tx_id: format!("{proposal_id}-blocked-t3"),
+                timestamp_epoch: current_epoch_secs(),
+                compiler_version: env!("CARGO_PKG_VERSION").to_string(),
+                trigger: trigger.into(),
+                stage: proposal.stage,
+                tier: RepairTier::T3.as_str().to_string(),
+                confidence: proposal.confidence,
+                reason: proposal.reason.clone(),
+                affected_symbols: proposal.affected_symbols.clone(),
+                changes: Vec::new(),
+                diagnostics_before: proposal.diagnostics_before.clone(),
+                diagnostics_after: Vec::new(),
+                diagnostics_introduced: Vec::new(),
+                tests_executed: Vec::new(),
+                test_outcomes: TestOutcomeSummary::default(),
+                user_approval_status: UserApprovalStatus::BlockedT3,
+                inverse_operation: None,
+                rollback_state: RollbackState::NotRolledBack,
+            };
+            let _ = self.append_audit_line(&blocked_record.to_jsonl_line());
+            return Err(RecoveryError::new(
+                codes::AGT_TIER3_BLOCKED,
+                format!("Tier 3 proposal `{proposal_id}` is hard-blocked from apply (ADR-0009)"),
+            ));
+        }
+        let core_fence =
+            check_edits_against_core_fence(self, &proposal.edits, &proposal.diagnostics_before);
         // Verify pre-image hashes match current disk state before applying.
         for (rel, expected_sha) in &proposal.preimage_hashes {
             let (abs, _) = self.resolve_workspace_path(rel)?;
@@ -1423,7 +1448,11 @@ impl TxStore {
             })
     }
 
-    fn load_index(&self) -> Result<TxIndex, RecoveryError> {
+    /// Loads `.nexa/agent-tx/index.json` (returning an empty index if absent).
+    ///
+    /// # Errors
+    /// Returns `AGT_IO_ERROR` if the index file exists but cannot be read or parsed.
+    pub fn load_index(&self) -> Result<TxIndex, RecoveryError> {
         let path = self.index_path();
         if !path.is_file() {
             return Ok(TxIndex::default());
@@ -1534,22 +1563,24 @@ pub fn is_secret_rel_path(rel_path: &str) -> bool {
     lower == ".git/config" || lower.ends_with("/.git/config")
 }
 
+/// Index stored in `.nexa/agent-tx/index.json` tracking transactions and proposals.
 #[derive(Clone, Debug, Default)]
-struct TxIndex {
-    seq: u64,
-    transactions: BTreeMap<String, IndexedTxEntry>,
-    proposals: BTreeMap<String, StoredProposal>,
+pub struct TxIndex {
+    pub seq: u64,
+    pub transactions: BTreeMap<String, IndexedTxEntry>,
+    pub proposals: BTreeMap<String, StoredProposal>,
 }
 
+/// Summary entry for a single applied repair transaction in `.nexa/agent-tx/index.json`.
 #[derive(Clone, Debug)]
-struct IndexedTxEntry {
-    tx_id: String,
-    timestamp_epoch: u64,
-    stage: RecoveryStage,
-    tier: String,
-    reason: String,
-    paths: Vec<String>,
-    rollback_state: RollbackState,
+pub struct IndexedTxEntry {
+    pub tx_id: String,
+    pub timestamp_epoch: u64,
+    pub stage: RecoveryStage,
+    pub tier: String,
+    pub reason: String,
+    pub paths: Vec<String>,
+    pub rollback_state: RollbackState,
 }
 
 impl TxIndex {

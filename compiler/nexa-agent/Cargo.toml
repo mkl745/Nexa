@@ -16,6 +16,7 @@ nexa-parser.workspace = true
 nexa-sema.workspace = true
 nexa-codegen.workspace = true
 nexa-build.workspace = true
+nexa-recovery.workspace = true
 nexa-ui.workspace = true
 nexa-http.workspace = true
 nexa-preview.workspace = true

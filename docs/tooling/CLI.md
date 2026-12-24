@@ -6,14 +6,16 @@
 
 - `nexa new <dir> [--template cli|lib] [--surface compact|pro]` creates a project. `server` is intentionally not available until its runtime/profile exists.
 - `nexa init [dir]` initializes a project in an existing directory.
-- `nexa check [path] [--diagnostic-format text|json]` checks a package or a `.nx` file without emitting native code.
-- `nexa build [path] [OPTIONS]` builds declared targets. Progress/status messages go to stderr; successful builds leave stdout empty.
+- `nexa check [path] [--diagnostic-format text|json] [--repair=off|syntax|suggest] [--keep-going]` checks a package or `.nx` file without emitting native code. `--keep-going` isolates independent units (Stage C) while preserving all failed-unit diagnostics and reporting `skipped_due_to` blast radii; it exits `1` unless every unit completes cleanly.
+- `nexa build [path] [OPTIONS] [--repair=off|syntax|suggest]` builds declared targets. Progress/status messages go to stderr; successful builds leave stdout empty. Production builds require `COMPLETE` (`release_eligible: true`): `nexa build` never emits partial binaries, never writes production CAS on non-`COMPLETE` states (writing isolated metadata only under `.nexa/partial/`), refuses `--allow-partial` with `E0850` and exit `1`, and exits `1` on any compilation failure.
 - `nexa run [path] [OPTIONS] [-- <args...>]` builds and runs the selected binary.
 - `nexa test [path] [--lib|--bin <name>] [--filter <substring>]` builds and runs a test harness. The CLI reports the aggregate summary.
 - `nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>` formats in place by default, checks formatting, or prints formatted output.
-- `nexa clean [path] [--all]` removes the project's `target/`; `--all` additionally clears the Nexa CAS.
+- `nexa clean [path] [--all]` removes the project's `target/` and `.nexa/partial/`; `--all` additionally clears the Nexa CAS. Source files and `.nexa/agent-tx/` audit/snapshot history are never deleted by `nexa clean`.
 - `nexa doctor [--cc <path>] [--target <triple>]` checks the native toolchain and cache setup.
 - `nexa targets` lists supported targets; `nexa tokens` and `nexa parse` provide frontend inspection.
+- `nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS]` evaluates a deterministic UI preview. With `--allow-partial`, Stage C component isolation renders an unaffected component closure as labeled `PREVIEW_ONLY` (`provenance.incomplete = true`, `ADR-0031`) only when the requested root component itself is usable (exit `0`); if the root component fails or depends on a broken component, it exits `1`.
+- `nexa repair status|diff|apply|rollback|audit [OPTIONS]` inspects and manages NACR Stage E transactions stored in `.nexa/agent-tx/` (`status [--json]`, `diff <tx_id>`, `apply <proposal_id> [--approve] [--approval-token <tok>]`, `rollback <tx_id>` with pre-image SHA-256 verification refusing manual user edits with `AGT_PREIMAGE_MISMATCH`, and `audit [--since <tx_id>] [--json]` emitting `nexa.nacr.audit/v1`).
 - `nexa agent serve [--root <dir>] [--allow-writes] [--offline]` starts the read-only Agent API JSON-RPC 2.0 server over `stdio` NDJSON (`docs/tooling/AGENT_API.md`). Startup diagnostics go strictly to `stderr`, canonical JSON-RPC responses go to `stdout`, no TCP socket is bound, mutating operations fail closed with `AGT_WRITES_DISABLED` (`-32003`) by default (and `AGT_UNSUPPORTED_CAPABILITY` `-32011` when `--allow-writes` is passed in Phase 11B), and EOF exits `0`.
 
 A positional `.nx` path preserves single-file behavior (for example, `nexa build main.nx`). A directory, manifest path, or no path selects package mode. `--` separates compiler options from runtime arguments.
@@ -23,6 +25,15 @@ A positional `.nx` path preserves single-file behavior (for example, `nexa build
 Common options include `-o/--output`, `--emit bin|obj|staticlib|dylib|hir|mir|c`, `--emit-meta`, `--release`, `--profile`, `--opt-level`, `--overflow`, `--sanitize`, `--strip`, `--target`, `--cc`, `--link-arg`, `--surface`, `--features`, `--all-features`, `--locked`, and `--no-cache`. `--emit hir|mir|c` writes text and bypasses the artifact cache. `--locked` rejects missing or stale lockfiles. Diagnostics can be emitted as text or JSON.
 
 Exit codes: 0 success, 1 source/build/test failure, 2 usage or I/O failure, 101 assertion/panic termination, and 126 failure to execute a generated program.
+
+## Recovery options (NACR, Phase 11C)
+
+- `--repair=off|syntax|suggest` (default `off`; invalid values exit `2` without coercion):
+  - `--repair=off`: strict default, zero source edits.
+  - `--repair=syntax`: opt-in Stage A deterministic `T1` syntax repairs (pre-image snapshot + `nexa.nacr.audit/v1` logged in `.nexa/agent-tx/`). Never silently turns unfixable errors into exit `0`.
+  - `--repair=suggest`: read-only Stage A/B advisory proposals (`T1`/`T2`, with `T3` / `ADR-0034` hard-blocked); never modifies source files. `T2` proposals apply only via `nexa repair apply <proposal_id> --approve`.
+- `--keep-going` (on `nexa check`): isolates independent units while preserving all failed diagnostics and reporting `skipped_due_to`.
+- `--allow-partial` (on `nexa preview`): allows Stage C/D labeled `PREVIEW_ONLY` (`provenance.incomplete = true`, `ADR-0031`) when unrelated components fail; refused on `nexa build` (`E0850`, exit `1`).
 
 ## Examples
 
@@ -34,5 +45,10 @@ nexa build --release --locked
 nexa run -- --version
 nexa test --filter smoke
 nexa clean
+nexa check --keep-going
+nexa check --repair=suggest main.nx
+nexa check --repair=syntax main.nx
+nexa repair status --json
+nexa repair audit --json
 nexa agent serve --root . --offline
 ```

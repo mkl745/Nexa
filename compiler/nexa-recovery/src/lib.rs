@@ -39,6 +39,7 @@ pub use isolation::{
     SourceFileSpec, UnitDiagnostic, extract_previewable_component_source, isolate_package_dag,
     isolate_source_files, isolate_ui_components,
 };
+pub use nexa_diag::RepairTier;
 pub use semantic::{
     SemanticAnalysis, SemanticSuggestion, analyze_semantic_suggestions, apply_semantic_suggestion,
     bounded_levenshtein, classify_diagnostics_advisory, classify_semantic_edit_policy,
