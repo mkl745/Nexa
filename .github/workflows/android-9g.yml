@@ -20,6 +20,8 @@ on:
       - "runtime/nexa-ui-android/**"
       - ".github/scripts/android-emulator-verify.sh"
       - ".github/scripts/android-emulator-compat-verify.sh"
+      - ".github/scripts/android-pixel-evidence.py"
+      - ".github/scripts/test_android_emulator_diagnostics.py"
       - ".github/workflows/android-9g.yml"
   pull_request:
     paths:
@@ -27,6 +29,8 @@ on:
       - "runtime/nexa-ui-android/**"
       - ".github/scripts/android-emulator-verify.sh"
       - ".github/scripts/android-emulator-compat-verify.sh"
+      - ".github/scripts/android-pixel-evidence.py"
+      - ".github/scripts/test_android_emulator_diagnostics.py"
       - ".github/workflows/android-9g.yml"
   workflow_dispatch:
 
@@ -37,6 +41,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Test Android evidence diagnostics with synthetic PNGs and fake ADB
+        run: python3 .github/scripts/test_android_emulator_diagnostics.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -206,6 +213,8 @@ jobs:
       fail-fast: false
       matrix:
         api-level: [31, 35]
+    env:
+      NEXA_EXPECTED_API_LEVEL: ${{ matrix.api-level }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
