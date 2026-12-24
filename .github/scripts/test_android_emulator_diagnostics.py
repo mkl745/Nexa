@@ -202,7 +202,11 @@ def check_runtime_pixel_assertion_reports_counts() -> None:
         "primary_fill_verified=",
     ):
         assert metric in template
-    print("PASS: failed runtime pixel assertions include per-category counts")
+    assert (
+        'Paint paint = makePaint((int) operation.getLong("argb"), false);\n'
+        "                    paint.setStyle(Paint.Style.STROKE);"
+    ) in template
+    print("PASS: runtime pixel diagnostics report counts and preserve exact focus pixels")
 
 
 def check_primary_fill_uses_visible_pixels_not_fixed_probe() -> None:

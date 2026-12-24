@@ -260,7 +260,9 @@ final class NexaCanvasRenderer {
                     if (!(strokeWidthPx > 0.0f) || !Float.isFinite(strokeWidthPx)) {
                         throw new JSONException("invalid Theme.shape(border_width) focus stroke");
                     }
-                    Paint paint = makePaint((int) operation.getLong("argb"), true);
+                    // Keep the 1dp Theme focus stroke's resolved color present in exact
+                    // pixels; text retains its separate antialiased glyph path.
+                    Paint paint = makePaint((int) operation.getLong("argb"), false);
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(strokeWidthPx);
                     canvas.drawRect(rectPx(operation.getJSONArray("rect_px")), paint);
