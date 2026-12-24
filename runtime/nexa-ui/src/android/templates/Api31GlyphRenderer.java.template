@@ -86,7 +86,10 @@ final class Api31GlyphRenderer {
             throw new IOException("bundled font asset digest mismatch for " + assetName);
         }
         int weight = (faceIndex & 1) == 0 ? 400 : 600;
-        Font font = new Font.Builder(ByteBuffer.wrap(bytes)).setWeight(weight).build();
+        ByteBuffer fontData = ByteBuffer.allocateDirect(bytes.length);
+        fontData.put(bytes);
+        fontData.flip();
+        Font font = new Font.Builder(fontData).setWeight(weight).build();
         FONT_CACHE.put(cacheKey, font);
         return font;
     }

@@ -179,6 +179,17 @@ def check_png_filters_and_color_types() -> None:
     print("PASS: PNG filters 0–4, RGB/RGBA decoding, CRCs, and dimensions")
 
 
+def check_api31_font_builder_uses_direct_buffer() -> None:
+    template = (
+        SCRIPT_DIR.parents[1]
+        / "runtime/nexa-ui/src/android/templates/Api31GlyphRenderer.java.template"
+    ).read_text(encoding="utf-8")
+    assert "ByteBuffer.allocateDirect(bytes.length)" in template
+    assert "new Font.Builder(fontData)" in template
+    assert "ByteBuffer.wrap(bytes)" not in template
+    print("PASS: API 31 Font.Builder receives a direct buffer")
+
+
 def check_primary_fill_uses_visible_pixels_not_fixed_probe() -> None:
     frame = synthetic_frame()
     rows = synthetic_rows(text_supported=False)
@@ -381,6 +392,7 @@ def run_script_smoke_tests() -> None:
 
 def main() -> None:
     check_png_filters_and_color_types()
+    check_api31_font_builder_uses_direct_buffer()
     check_primary_fill_uses_visible_pixels_not_fixed_probe()
     check_validator_modes_and_mismatch_diagnostic()
     run_script_smoke_tests()
