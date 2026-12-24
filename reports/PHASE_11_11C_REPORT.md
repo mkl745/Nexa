@@ -49,4 +49,22 @@
 - **Verification:**
   - Rust `1.97.0`: `cargo test --offline --locked -p nexa-recovery --lib --tests` -> **7 passed / 0 failed**; `cargo clippy --offline --locked -p nexa-recovery --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-recovery -- --check` -> **clean**.
   - Rust `1.100.1`: `cargo test --offline --locked -p nexa-recovery` -> **7 passed / 0 failed (incl. doctests)**.
-- **Commit:** *(recorded in Step 1 commit)*.
+- **Commit:** `5114815` (`feat(nexa-recovery): Step 1 - NACR crate foundation, Stage E atomic tx store, audit v1, verified rollback`).
+
+---
+
+### Step 2 — Stage A Deterministic `T1` Syntax Recovery & Stage B Advisory `T2` / Hard-Blocked `T3` Engine
+
+- **Code delivered:**
+  - `compiler/nexa-recovery/src/syntax.rs` (**Stage A**): lossless, comment- and literal-preserving UTF-8 syntax analyzer & opt-in `T1` repair engine (`analyze_syntax_recovery`, `apply_t1_in_memory`, `apply_t1_syntax_repair_file`, `apply_t1_syntax_repairs`):
+    - Deterministic `T1` rules (`confidence >= 0.95`): `unclosed_delimiter` (unambiguous `{`, `(`, `]` and unterminated block comment `*/`), `pro_missing_semicolon` (Pro-surface missing `;` inserted before trailing whitespace/`//` comment), `non_nfc_identifier` (preserving `nexa-lexer` built-in `E0001` T1 fix), `match_arm_fat_arrow` (unambiguous `=` -> `=>` in match arm), and `missing_list_comma` (missing `,` between fields/variants/arms).
+    - In-memory verification invariant: every candidate T1 rewrite is re-parsed with frozen `nexa-parser` and must strictly reduce error count with zero introduced diagnostics and zero deleted comments.
+    - Hard guards: never mutates string/char/byte literal contents; detects `unsafe`, `extern "C"` / FFI, and auth/authz/crypto/payments/persistence/concurrency regions (`is_security_sensitive_region`) and refuses to auto-apply (`security_blocked_proposals` / `AGT_CORE_WRITE_GATED`); non-mechanical errors emit `T0` in-memory hints and remain errors (never silently exit `0`).
+  - `compiler/nexa-recovery/src/semantic.rs` (**Stage B**): read-only advisory type/semantic suggestion engine (`analyze_semantic_suggestions`, `classify_diagnostics_advisory`, `suggest_from_diagnostics`, `record_semantic_proposals`, `apply_semantic_suggestion`, `is_t3_diagnostic_code`):
+    - Advisory `T2` suggestions (`auto_applicable: false`, `user_approval_status: proposal_only`) for `E0101` (missing import / bounded Levenshtein spelling match against `SemanticModel::symbols`), `E0201` (unambiguous integer literal suffix upgrade & `?` propagation hint, strictly parsing only the `expected` clause before `found` and forbidding no-op edits), `E0203`, `E0210`, `E0212`, `E0220`, `W0201`, and general semantic guidance. Never writes to disk without explicit `--approve` / `approval_token` (`AGT_APPROVAL_REQUIRED` otherwise).
+    - Hard-blocked `T3` (`blocked_t3`, `apply_blocked: true`, `AGT_TIER3_BLOCKED`) for `E0401`–`E0421`, `E0501`–`E0503`, `E0601`–`E0603`, `E0801`, `E0913`, `E0920`, and any edit touching authentication/authorization/cryptography/payments/persistence/concurrency/`unsafe`/FFI code (`ADR-0009` & `ADR-0034`).
+- **Tests added:** `compiler/nexa-recovery/tests/stage_a_b_recovery.rs` (4 comprehensive integration/negative tests: unclosed brace comment-preserving T1 repair + byte-exact rollback, Pro missing `;` & match-arm `=>` comment preservation, string-literal non-mutation & `unsafe`/auth security blocking, T2 non-auto-application + explicit `--approve` gate + full `E0401`–`E0421`/`E0501`–`E0503`/`E0601`–`E0603`/`E0920` & payment-signature T3 hard-blocks).
+- **Verification:**
+  - Rust `1.97.0`: `cargo test --offline --locked -p nexa-recovery --lib --tests` -> **14 passed / 0 failed**; `cargo clippy --offline --locked -p nexa-recovery --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-recovery -- --check` -> **clean**.
+  - Rust `1.100.1`: `cargo test --offline --locked -p nexa-recovery` -> **14 passed / 0 failed (incl. doctests)**.
+- **Commit:** *(recorded in Step 2 commit)*.
