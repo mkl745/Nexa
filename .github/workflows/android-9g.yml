@@ -1,14 +1,36 @@
 name: Android 9G Integration
 
+# Existing Android integration workflow, extended for Phase 10.5i Canvas pixels.
+#   1. android-build — ABI cross-check (nexa-ui for Android targets + SDK-free
+#      Android generator/contract tests), retaining the existing F-02 diagnostics.
+#   2. apk-build — assembles a debug APK from generated Canvas View/dispatcher
+#      sources, the 9E bundled font assets, and the nexa-ui-android Rust/JNI bridge.
+#   3. emulator-verify — boots API 31 and 35 x86_64, checks NEXA_UI_OK and exact
+#      software Bitmap pixel assertions (NEXA_PIXEL_OK), exercises Enter/Tab 9D
+#      input, and uploads PNG/frame/evidence JSON plus logcat/screen.
+#   4. android-api-compat — boots API 26 and 30 to prove shaped text reports
+#      unsupported below API 31 while non-text Canvas capture remains available.
+# Signing remains debug-only. No keystore or signing secret is used.
+
 on:
   push:
     branches: [ main, "arena/**" ]
     paths:
       - "runtime/nexa-ui/**"
+      - "runtime/nexa-ui-android/**"
+      - ".github/scripts/android-emulator-verify.sh"
+      - ".github/scripts/android-emulator-compat-verify.sh"
+      - ".github/scripts/android-pixel-evidence.py"
+      - ".github/scripts/test_android_emulator_diagnostics.py"
       - ".github/workflows/android-9g.yml"
   pull_request:
     paths:
       - "runtime/nexa-ui/**"
+      - "runtime/nexa-ui-android/**"
+      - ".github/scripts/android-emulator-verify.sh"
+      - ".github/scripts/android-emulator-compat-verify.sh"
+      - ".github/scripts/android-pixel-evidence.py"
+      - ".github/scripts/test_android_emulator_diagnostics.py"
       - ".github/workflows/android-9g.yml"
   workflow_dispatch:
 
@@ -16,6 +38,76 @@ jobs:
   android-build:
     name: Build Nexa UI for Android (API 35+, NDK r28+)
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Test Android evidence diagnostics with synthetic PNGs and fake ADB
+        run: python3 .github/scripts/test_android_emulator_diagnostics.py
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;28.0.12433566"
+
+      - name: Install Rust 1.97.0 with Android targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      # Hygiene F-02 (audit finding): every observed run of this workflow failed
+      # at the cross-check step with exit 101. The repository's rust-toolchain.toml
+      # pins channel 1.100.1 with host-only targets (`targets =
+      # ["x86_64-unknown-linux-gnu"]`), and a toolchain-file directory override
+      # outranks the dtolnay default above — so `cargo` can select 1.100.1 with
+      # no Android std installed (E0463 "can't find crate for `core`" exits 101).
+      # The fix: `rustup target add` for whichever channel the directory
+      # override actually selects (no-op if the dtolnay channel is active), plus
+      # toolchain diagnostics and a failure-tail annotation so the real cargo
+      # error is visible from the checks API (log storage is not readable by all
+      # clients — same technique as ci.yml's interop job).
+      - name: Cross-check nexa-ui for Android ABIs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.0.12433566
+        run: |
+          set -uo pipefail
+          echo "== toolchain diagnostics (F-02) =="
+          rustup show active-toolchain
+          rustc -vV
+          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target list --installed
+          set +e
+          {
+            cargo check -p nexa-ui --target aarch64-linux-android &&
+            cargo check -p nexa-ui --target x86_64-linux-android &&
+            cargo test -p nexa-ui --lib android::tests &&
+            cargo test -p nexa-ui-android --lib
+          } 2>&1 | tee /tmp/android-cross.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 60 /tmp/android-cross.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=android cross-check failed (F-02 diagnostics)::$msg"
+            exit "$rc"
+          fi
+
+  # ------------------------------------------------------------------
+  # 9G-verify step 1: APK build path. Generates the Android project from
+  # the 9G generators, compiles the real nexa-ui pipeline for both ABIs
+  # (nexa-ui-android staticlib + NDK-clang JNI bridge -> libnexa_ui_android.so),
+  # assembles a debug-signed APK with Gradle, and uploads it.
+  # ------------------------------------------------------------------
+  apk-build:
+    name: Build debug APK from 9G generators (API 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,10 +129,174 @@ jobs:
           toolchain: "1.97.0"
           targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Cross-check nexa-ui for Android ABIs
+      - name: Generate Android project (9G generators)
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo run -p nexa-ui --example gen_android_app -- "$RUNNER_TEMP/nexa-app"
+          find "$RUNNER_TEMP/nexa-app" -type f | sort
+
+      - name: Build libnexa_ui_android.so (nexa-ui-android + JNI bridge)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.0.12433566
         run: |
-          cargo check -p nexa-ui --target aarch64-linux-android
-          cargo check -p nexa-ui --target x86_64-linux-android
-          cargo test -p nexa-ui --lib android::tests
+          set -euo pipefail
+          NDK_PREBUILT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          for abi_target in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
+            abi="${abi_target%%:*}"
+            target="${abi_target##*:}"
+            echo "== building nexa-ui-android for $abi ($target) =="
+            cargo build -p nexa-ui-android --release --target "$target"
+            jniLibs="$RUNNER_TEMP/nexa-app/app/src/main/jniLibs/$abi"
+            mkdir -p "$jniLibs"
+            "$NDK_PREBUILT/bin/${target}26-clang" \
+              -shared -fPIC \
+              -I"$NDK_PREBUILT/sysroot/usr/include" \
+              -Wl,-z,max-page-size=16384 \
+              -o "$jniLibs/libnexa_ui_android.so" \
+              runtime/nexa-ui-android/jni/jni_bridge.c \
+              "target/$target/release/libnexa_ui_android.a" \
+              -llog -ldl -lm
+            ls -la "$jniLibs"
+          done
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Assemble debug APK
+        working-directory: ${{ runner.temp }}/nexa-app
+        run: |
+          set -euo pipefail
+          set +e
+          gradle :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/gradle-assemble.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            {
+              grep -n -E 'error:|FAILURE:|Execution failed| FAILED$|^e: ' "$RUNNER_TEMP/gradle-assemble.log" | head -n 40 || true
+              echo '--- Gradle log tail ---'
+              tail -n 40 "$RUNNER_TEMP/gradle-assemble.log"
+            } > "$RUNNER_TEMP/gradle-error-context.log"
+            msg=$(sed ':a;N;$!ba;s/\n/%0A/g' "$RUNNER_TEMP/gradle-error-context.log")
+            echo "::error title=Gradle APK assembly failed::$msg"
+            exit "$rc"
+          fi
+          ls -la app/build/outputs/apk/debug/
+
+      - name: Upload Gradle assembly log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-gradle-assemble-log
+          path: ${{ runner.temp }}/gradle-assemble.log
+          if-no-files-found: warn
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/nexa-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # API 31 is the declared floor for supplied-glyph Canvas drawing; API 35 is
+  # the current target. Both runs must produce full software-Bitmap evidence.
+  # ------------------------------------------------------------------
+  emulator-verify:
+    name: "API ${{ matrix.api-level }} Canvas pixels + 9D input (x86_64)"
+    needs: apk-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [31, 35]
+    env:
+      NEXA_EXPECTED_API_LEVEL: ${{ matrix.api-level }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/apk
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator, install APK, launch and verify
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          target: google_apis
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          script: bash .github/scripts/android-emulator-verify.sh
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-verify-evidence-api-${{ matrix.api-level }}
+          path: verify-evidence/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # The API 26 minimum and the API 30 pre-glyph boundary must start the same
+  # APK, capture non-text Canvas pixels, and explicitly report shaped text as
+  # unsupported rather than crashing, reshaping strings, or claiming full pixels.
+  # ------------------------------------------------------------------
+  android-api-compat:
+    name: "API ${{ matrix.api-level }} reports shaped text unsupported (x86_64)"
+    needs: apk-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [26, 30]
+    env:
+      NEXA_EXPECTED_API_LEVEL: ${{ matrix.api-level }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-verify-apk
+          path: ${{ runner.temp }}/apk
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator and verify explicit unsupported-text report
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          target: google_apis
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          script: bash .github/scripts/android-emulator-compat-verify.sh
+
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-compat-evidence-api-${{ matrix.api-level }}
+          path: verify-compat-evidence/
+          if-no-files-found: warn

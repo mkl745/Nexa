@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use crate::layout::{Direction, Lu};
 use crate::nav::animation::{
-    Animation, AnimationClock, Easing, PERMILLE_MAX, TransitionKind,
-    TransitionState, lerp_i32, step_progress_permille, transition_transforms,
+    Animation, AnimationClock, Easing, PERMILLE_MAX, TransitionKind, TransitionState, lerp_i32,
+    step_progress_permille, transition_transforms,
 };
 use crate::nav::stack::{NavOutcome, NavStack, RouteId, RouteParams};
 use crate::{HookKind, PropValue, UiRuntime};
@@ -92,7 +92,9 @@ fn state_preservation_across_push_pop_and_unmount_on_pop() {
         other => panic!("unexpected: {other:?}"),
     };
     let log_cb = Rc::clone(&log);
-    rt.hook_unmount(&detail_ctx, move || log_cb.borrow_mut().push("detail_unmount"));
+    rt.hook_unmount(&detail_ctx, move || {
+        log_cb.borrow_mut().push("detail_unmount")
+    });
     let _detail_node = rt.element(
         &detail_ctx,
         "Text",
@@ -120,8 +122,14 @@ fn animation_timing_is_deterministic_integer_only() {
     };
     assert_eq!(step_progress_permille(anim, AnimationClock::new(100)), 0);
     assert_eq!(step_progress_permille(anim, AnimationClock::new(200)), 500);
-    assert_eq!(step_progress_permille(anim, AnimationClock::new(300)), PERMILLE_MAX);
-    assert_eq!(step_progress_permille(anim, AnimationClock::new(999)), PERMILLE_MAX);
+    assert_eq!(
+        step_progress_permille(anim, AnimationClock::new(300)),
+        PERMILLE_MAX
+    );
+    assert_eq!(
+        step_progress_permille(anim, AnimationClock::new(999)),
+        PERMILLE_MAX
+    );
 
     let instant = Animation {
         id: 2,
@@ -129,7 +137,10 @@ fn animation_timing_is_deterministic_integer_only() {
         duration_ms: 0,
         easing: Easing::EaseOutCubic,
     };
-    assert_eq!(step_progress_permille(instant, AnimationClock::new(100)), PERMILLE_MAX);
+    assert_eq!(
+        step_progress_permille(instant, AnimationClock::new(100)),
+        PERMILLE_MAX
+    );
     assert_eq!(lerp_i32(0, 1000, 250), 250);
 }
 

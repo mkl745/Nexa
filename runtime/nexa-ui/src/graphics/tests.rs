@@ -2,8 +2,8 @@
 //! `GRAPHICS_TYPOGRAPHY.md` §16 plus the GFX-INV-* invariants.
 
 use super::{
-    color_tokens, contrast_ratio, focus_ring_rect, image_placeholder, inset_rect, shape_tokens,
-    PaintStage, Rgba8, Theme, ThemeMode, TokenId, PAINT_ORDER,
+    PAINT_ORDER, PaintStage, Rgba8, Theme, ThemeMode, TokenId, color_tokens, contrast_ratio,
+    focus_ring_rect, image_placeholder, inset_rect, shape_tokens,
 };
 use crate::layout::{Lu, Rect, TextDirection, TextMetrics, TextRole};
 use crate::text::{FontScale, TextPipeline};
@@ -16,8 +16,13 @@ fn all_themes() -> Vec<Theme> {
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
-    Rect::new(Lu::from_raw(x), Lu::from_raw(y), Lu::from_raw(w), Lu::from_raw(h))
-        .expect("valid rect")
+    Rect::new(
+        Lu::from_raw(x),
+        Lu::from_raw(y),
+        Lu::from_raw(w),
+        Lu::from_raw(h),
+    )
+    .expect("valid rect")
 }
 
 #[test]
@@ -58,10 +63,9 @@ fn t_gfx_tok_unresolved_token_is_a_distinct_diagnostic() {
 #[test]
 fn t_gfx_contrast_default_pairs_meet_aa() {
     // §8 default targets: text ≥4.5, focus/border ≥3, disabled ≥3.
-    for (id, text_min, focus_min, disabled_min) in [
-        ("nexa-light", 4.5, 3.0, 3.0),
-        ("nexa-dark", 4.5, 3.0, 3.0),
-    ] {
+    for (id, text_min, focus_min, disabled_min) in
+        [("nexa-light", 4.5, 3.0, 3.0), ("nexa-dark", 4.5, 3.0, 3.0)]
+    {
         let theme = Theme::builtin(id).expect("theme");
         let color = |name: &str| theme.color(&TokenId::new(name)).expect("token");
         let pairs: [(&str, &str, f64); 5] = [
@@ -130,10 +134,8 @@ fn t_gfx_inset_decoration_never_leaves_the_frame() {
             assert!(
                 inner.x.raw() >= frame.x.raw()
                     && inner.y.raw() >= frame.y.raw()
-                    && inner.x.raw() + inner.width.raw()
-                        <= frame.x.raw() + frame.width.raw()
-                    && inner.y.raw() + inner.height.raw()
-                        <= frame.y.raw() + frame.height.raw(),
+                    && inner.x.raw() + inner.width.raw() <= frame.x.raw() + frame.width.raw()
+                    && inner.y.raw() + inner.height.raw() <= frame.y.raw() + frame.height.raw(),
                 "inset {width} of {frame:?} escaped to {inner:?}"
             );
         }
@@ -149,7 +151,10 @@ fn t_gfx_inset_decoration_never_leaves_the_frame() {
     // Focus ring uses the same inset rule (A11Y §6.4).
     let frame = rect(100, 100, 320, 64);
     let ring = focus_ring_rect(frame, 64);
-    assert!(ring.x.raw() > frame.x.raw(), "ring visibly inside the frame");
+    assert!(
+        ring.x.raw() > frame.x.raw(),
+        "ring visibly inside the frame"
+    );
 
     // §12.2 canonical paint order.
     assert_eq!(
@@ -224,15 +229,22 @@ fn t_gfx_colour_model_round_trip() {
     let white = Rgba8::from_hex("#FFFFFF");
     assert_eq!(white, Rgba8::new(255, 255, 255, 255));
     let primary = Rgba8::from_hex("#1B5E9B");
-    assert_eq!((primary.r, primary.g, primary.b, primary.a), (0x1B, 0x5E, 0x9B, 255));
+    assert_eq!(
+        (primary.r, primary.g, primary.b, primary.a),
+        (0x1B, 0x5E, 0x9B, 255)
+    );
     // Sanity for the contrast helper: black on white is the WCAG maximum.
     let ratio = contrast_ratio(Rgba8::from_hex("#000000"), Rgba8::from_hex("#FFFFFF"));
     assert!((ratio - 21.0).abs() < 1e-9, "got {ratio}");
     // Known §13.3 anchor: light `primary` on `surface` ≈ 6.7:1 (AA pass).
     let light = Theme::light();
     let primary_ratio = contrast_ratio(
-        light.color(&TokenId::new(color_tokens::PRIMARY)).expect("p"),
-        light.color(&TokenId::new(color_tokens::SURFACE)).expect("s"),
+        light
+            .color(&TokenId::new(color_tokens::PRIMARY))
+            .expect("p"),
+        light
+            .color(&TokenId::new(color_tokens::SURFACE))
+            .expect("s"),
     );
     assert!(primary_ratio >= 4.5, "got {primary_ratio}");
 }

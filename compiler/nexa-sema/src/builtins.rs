@@ -2136,8 +2136,11 @@ impl Builtins {
                 span,
             };
 
-            // (name, props, generics, bounds)
-            let elements: Vec<(&str, Vec<(String, ParamMode, TyId)>, Vec<ParamId>, Vec<Bound>)> =
+            // (name, props, generics, bounds) — Hygiene-2 lint fix: row aliases
+            // keep this registration table under clippy::type_complexity.
+            type PropRow = (String, ParamMode, TyId);
+            type ElementRow = (&'static str, Vec<PropRow>, Vec<ParamId>, Vec<Bound>);
+            let elements: Vec<ElementRow> =
                 vec![
                     (
                         "Column",

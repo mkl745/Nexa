@@ -1,0 +1,94 @@
+package __PACKAGE__;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.util.Log;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+
+import java.io.File;
+
+/** Displays the validated Rust-produced Nexa Canvas frame and routes host input to 9D. */
+final class NexaCanvasView extends View {
+    private String frameJson;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+
+    NexaCanvasView(Context context, String initialFrame) {
+        super(context);
+        frameJson = initialFrame;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        // Keep the View and software Bitmap on the same Android software Canvas path.
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        setBackgroundColor(Color.TRANSPARENT);
+    }
+
+    void setFrame(String newFrame) {
+        frameJson = newFrame;
+        invalidate();
+    }
+
+    NexaCanvasRenderer.CaptureReport captureToFiles(File filesDir) throws Exception {
+        return NexaCanvasRenderer.capture(getContext(), frameJson, filesDir);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        try {
+            NexaCanvasRenderer.draw(getContext(), canvas, frameJson);
+        } catch (Exception error) {
+            Log.e("NexaPixel", "NEXA_PIXEL_FAIL Canvas View draw: " + error, error);
+            canvas.drawColor(Color.MAGENTA);
+        }
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getX();
+                downY = event.getY();
+                return true;
+            case MotionEvent.ACTION_UP:
+                float dx = event.getX() - downX;
+                float dy = event.getY() - downY;
+                if (dx * dx + dy * dy <= (float) touchSlop * (float) touchSlop) {
+                    requestFocus();
+                    int densityDpi = getResources().getDisplayMetrics().densityDpi;
+                    String result = NexaActivity.clickNative(
+                            Math.round(event.getX()), Math.round(event.getY()), densityDpi);
+                    installUpdatedFrame(result);
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void installUpdatedFrame(String inputResult) {
+        Log.i("NexaInput", inputResult);
+        if (inputResult.startsWith("NEXA_INPUT_FAIL")) {
+            return;
+        }
+        try {
+            int densityDpi = getResources().getDisplayMetrics().densityDpi;
+            String updated = NexaActivity.renderNative(densityDpi);
+            if (updated.startsWith("{\"error\":")) {
+                throw new IllegalStateException(updated);
+            }
+            setFrame(updated);
+            NexaCanvasRenderer.CaptureReport report = captureToFiles(getContext().getFilesDir());
+            Log.i("NexaPixel", report.asLogLine());
+        } catch (Exception error) {
+            Log.e("NexaPixel", "NEXA_PIXEL_FAIL input redraw: " + error, error);
+        }
+    }
+}

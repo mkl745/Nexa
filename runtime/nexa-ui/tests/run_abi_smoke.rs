@@ -7,7 +7,7 @@
 //! LeakSanitizer (`detect_leaks=1`), following `schedule_abi_smoke.rs`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn find_cc() -> PathBuf {
@@ -26,7 +26,7 @@ fn find_cc() -> PathBuf {
     panic!("no C11 compiler found on PATH (checked CC, cc, gcc, clang)");
 }
 
-fn build(dir: &PathBuf) -> (PathBuf, bool) {
+fn build(dir: &Path) -> (PathBuf, bool) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let core = manifest.join("../nxr-core");
     let bin = dir.join("nxr_ui_run");
@@ -71,7 +71,7 @@ fn build(dir: &PathBuf) -> (PathBuf, bool) {
     (bin, false)
 }
 
-fn run(bin: &PathBuf, sanitized: bool, args: &[&str]) -> Output {
+fn run(bin: &Path, sanitized: bool, args: &[&str]) -> Output {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     if sanitized {
@@ -104,7 +104,10 @@ fn ui_run_abi_runs_clean_under_asan_and_lsan() {
     // §5.3 runaway-update guard: aborts with a diagnostic naming the loop.
     let res = run(&bin, sanitized, &["--runaway-update-loop"]);
     let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(!res.status.success(), "runaway probe unexpectedly succeeded");
+    assert!(
+        !res.status.success(),
+        "runaway probe unexpectedly succeeded"
+    );
     assert!(
         stderr.contains("runaway update loop"),
         "runaway probe: expected diagnostic in stderr, got:\n{stderr}"

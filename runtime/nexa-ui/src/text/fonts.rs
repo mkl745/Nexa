@@ -254,8 +254,7 @@ impl FontStack {
 /// Whether the face's cmap maps `ch` to a real glyph (glyph 0 is `.notdef`
 /// and counts as uncovered: TXT-R-08 forbids silently drawing `.notdef`).
 fn covers(face: &ttf_parser::Face<'_>, ch: char) -> bool {
-    face.glyph_index(ch)
-        .is_some_and(|glyph| glyph.0 != 0)
+    face.glyph_index(ch).is_some_and(|glyph| glyph.0 != 0)
 }
 
 /// Weight preference: exact match 0; otherwise prefer the nearest lower weight

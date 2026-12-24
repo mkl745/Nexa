@@ -8,12 +8,9 @@ use crate::layout::{
 };
 use crate::render::display_list::{Command, emit_display_list};
 use crate::render::input::{
-    DispatchOutcome, HitOutcome, NormalizedInput, dispatch_input, hit_test,
-    hit_test_px,
+    DispatchOutcome, HitOutcome, NormalizedInput, dispatch_input, hit_test, hit_test_px,
 };
-use crate::render::renderer::{
-    DensityRatio, frame_to_px, lu_to_px, px_to_lu,
-};
+use crate::render::renderer::{DensityRatio, frame_to_px, lu_to_px, px_to_lu};
 use crate::render::scene::{
     LeafPresentation, NativeSlotKind, SceneError, TextBinding, build_scene,
 };
@@ -111,7 +108,13 @@ fn build_scene_is_pure_and_deterministic() {
     let root = Context::root();
     let tree = build_mvp4_tree(&mut rt, &root, 0);
     let pipeline = make_pipeline();
-    let ir = layout_committed(&tree, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir = layout_committed(
+        &tree,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
     let bindings = BTreeMap::new();
 
     let s1 = build_scene(&tree, &ir, &bindings, Direction::Ltr).unwrap();
@@ -140,7 +143,13 @@ fn staleness_check_rejects_mismatched_layout_ir() {
     );
 
     let pipeline = make_pipeline();
-    let ir_a = layout_committed(&tree_a, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir_a = layout_committed(
+        &tree_a,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
 
     let err = build_scene(&tree_b, &ir_a, &BTreeMap::new(), Direction::Ltr).unwrap_err();
     assert!(matches!(err, SceneError::InputMismatch { .. }), "{err}");
@@ -162,7 +171,13 @@ fn unknown_kind_is_explicit_error() {
         vec![("children".into(), PropValue::Nodes(vec![spacer]))],
     );
     let pipeline = make_pipeline();
-    let ir = layout_committed(&ok, vp(100.0, 100.0, &pipeline), &pipeline, &LayoutMeasurements::default()).unwrap();
+    let ir = layout_committed(
+        &ok,
+        vp(100.0, 100.0, &pipeline),
+        &pipeline,
+        &LayoutMeasurements::default(),
+    )
+    .unwrap();
 
     let err = build_scene(&bad, &ir, &BTreeMap::new(), Direction::Ltr).unwrap_err();
     assert!(matches!(err, SceneError::UnknownKind { .. }), "{err}");
@@ -174,7 +189,13 @@ fn display_list_pure_deterministic_and_focus_changes_no_geometry() {
     let root = Context::root();
     let tree = build_mvp4_tree(&mut rt, &root, 0);
     let pipeline = make_pipeline();
-    let ir = layout_committed(&tree, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir = layout_committed(
+        &tree,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
     let scene = build_scene(&tree, &ir, &BTreeMap::new(), Direction::Ltr).unwrap();
 
     let btn_id = NodeId::from_context(&root.child(1, Key::none()));
@@ -213,7 +234,13 @@ fn draw_text_consumes_9e_glyph_runs_and_primitives() {
     let root = Context::root();
     let tree = build_mvp4_tree(&mut rt, &root, 0);
     let pipeline = make_pipeline();
-    let ir = layout_committed(&tree, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir = layout_committed(
+        &tree,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
 
     let txt_id = NodeId::from_context(&root.child(3, Key::none()));
     let shaped = pipeline
@@ -226,15 +253,21 @@ fn draw_text_consumes_9e_glyph_runs_and_primitives() {
         })
         .unwrap();
     let mut bindings = BTreeMap::new();
-    bindings.insert(txt_id.clone(), TextBinding { shaped: shaped.clone() });
+    bindings.insert(
+        txt_id.clone(),
+        TextBinding {
+            shaped: shaped.clone(),
+        },
+    );
 
     let scene = build_scene(&tree, &ir, &bindings, Direction::Ltr).unwrap();
     let dl = emit_display_list(&scene, None);
 
     // Text node emits DrawText with the exact 9E ShapedText.
-    let draw_text = dl.commands.iter().find(|c| {
-        matches!(c, Command::DrawText { node, .. } if node == &txt_id)
-    });
+    let draw_text = dl
+        .commands
+        .iter()
+        .find(|c| matches!(c, Command::DrawText { node, .. } if node == &txt_id));
     assert!(draw_text.is_some(), "expected DrawText for Text node");
     if let Some(Command::DrawText { shaped: s, .. }) = draw_text {
         assert_eq!(s.metrics_id, shaped.metrics_id);
@@ -243,9 +276,11 @@ fn draw_text_consumes_9e_glyph_runs_and_primitives() {
 
     // Image node emits DrawImagePlaceholder.
     let img_id = NodeId::from_context(&root.child(4, Key::none()));
-    assert!(dl.commands.iter().any(|c| {
-        matches!(c, Command::DrawImagePlaceholder { node, .. } if node == &img_id)
-    }));
+    assert!(
+        dl.commands.iter().any(|c| {
+            matches!(c, Command::DrawImagePlaceholder { node, .. } if node == &img_id)
+        })
+    );
 
     // TextField emits PresentNativeLeaf (presentation-only slot).
     let tf_id = NodeId::from_context(&root.child(5, Key::none()));
@@ -279,7 +314,13 @@ fn scroll_clipping_and_hit_test_exclusion() {
         &root.child(1, Key::none()),
         "Scroll",
         vec![
-            ("axis".into(), PropValue::U32(match Axis::Vertical { Axis::Vertical => 0, Axis::Horizontal => 1 })),
+            (
+                "axis".into(),
+                PropValue::U32(match Axis::Vertical {
+                    Axis::Vertical => 0,
+                    Axis::Horizontal => 1,
+                }),
+            ),
             ("offset".into(), PropValue::F32(200.0)),
             ("height".into(), PropValue::F32(50.0)),
             ("children".into(), PropValue::Nodes(vec![btn])),
@@ -288,7 +329,7 @@ fn scroll_clipping_and_hit_test_exclusion() {
 
     let pipeline = make_pipeline();
     let mut m = LayoutMeasurements::default();
-    let _ = m.set_scroll_offset(
+    m.set_scroll_offset(
         NodeId::from_context(&root.child(1, Key::none())),
         Lu::from_dp(200.0).unwrap(),
     );
@@ -311,7 +352,12 @@ fn scroll_clipping_and_hit_test_exclusion() {
 
     // Point outside the scroll clip must not hit the scrolled-away button.
     let btn_id = NodeId::from_context(&btn_ctx);
-    let outside = hit_test(&dl, &scene, Lu::from_dp(10.0).unwrap(), Lu::from_dp(100.0).unwrap());
+    let outside = hit_test(
+        &dl,
+        &scene,
+        Lu::from_dp(10.0).unwrap(),
+        Lu::from_dp(100.0).unwrap(),
+    );
     assert_ne!(outside, HitOutcome::Target(btn_id));
 }
 
@@ -329,7 +375,13 @@ fn hit_test_and_event_dispatch_via_runtime() {
     rt.tree_set_root(&root, tree.clone());
 
     let pipeline = make_pipeline();
-    let ir = layout_committed(&tree, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir = layout_committed(
+        &tree,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
     let scene = build_scene(&tree, &ir, &BTreeMap::new(), Direction::Ltr).unwrap();
     let dl = emit_display_list(&scene, None);
 
@@ -339,7 +391,10 @@ fn hit_test_and_event_dispatch_via_runtime() {
     let cy = Lu::from_raw(btn_frame.y.raw() + btn_frame.height.raw() / 2);
 
     // Hit enabled button -> dispatches via UiRuntime::event_dispatch.
-    assert_eq!(hit_test(&dl, &scene, cx, cy), HitOutcome::Target(btn_id.clone()));
+    assert_eq!(
+        hit_test(&dl, &scene, cx, cy),
+        HitOutcome::Target(btn_id.clone())
+    );
     let outcome = dispatch_input(&rt, &scene, &dl, NormalizedInput::Click { x: cx, y: cy });
     assert_eq!(outcome, DispatchOutcome::Dispatched(btn_id));
     assert_eq!(clicks.get(), 1);
@@ -349,7 +404,10 @@ fn hit_test_and_event_dispatch_via_runtime() {
     let dis_frame = scene.find(&dis_id).unwrap().frame;
     let dx = Lu::from_raw(dis_frame.x.raw() + dis_frame.width.raw() / 2);
     let dy = Lu::from_raw(dis_frame.y.raw() + dis_frame.height.raw() / 2);
-    assert_eq!(hit_test(&dl, &scene, dx, dy), HitOutcome::Disabled(dis_id.clone()));
+    assert_eq!(
+        hit_test(&dl, &scene, dx, dy),
+        HitOutcome::Disabled(dis_id.clone())
+    );
     let dis_outcome = dispatch_input(&rt, &scene, &dl, NormalizedInput::Click { x: dx, y: dy });
     assert_eq!(dis_outcome, DispatchOutcome::DroppedDisabled(dis_id));
     assert_eq!(clicks.get(), 1);
@@ -381,11 +439,20 @@ fn a11y_tree_column_root_anchor_and_not_mvp4_fields() {
     let root = Context::root();
     let tree = build_mvp4_tree(&mut rt, &root, 0);
     let pipeline = make_pipeline();
-    let ir = layout_committed(&tree, vp(320.0, 480.0, &pipeline), &pipeline, &mvp4_measurements(&root)).unwrap();
+    let ir = layout_committed(
+        &tree,
+        vp(320.0, 480.0, &pipeline),
+        &pipeline,
+        &mvp4_measurements(&root),
+    )
+    .unwrap();
 
     let sem = build_semantics(&tree, &ir, Direction::Ltr, None, pipeline.metrics_id());
     // Root-anchor exception: committed Column root keeps its NodeId with Container role.
-    assert_eq!(sem.root.id, NodeId::from_context(&root.child(0, Key::none())));
+    assert_eq!(
+        sem.root.id,
+        NodeId::from_context(&root.child(0, Key::none()))
+    );
     assert_eq!(sem.root.role, SemanticRole::Container);
     assert!(!sem.root.focusable);
     assert_eq!(sem.root.children.len(), 5);

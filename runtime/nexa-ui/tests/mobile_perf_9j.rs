@@ -102,6 +102,9 @@ fn measure_headless_mobile_startup_and_frame_cost() {
 
     eprintln!("9J_PERF pipeline_init_us={}", t_pipeline.as_micros());
     eprintln!("9J_PERF cold_frame_us={}", t_cold_frame.as_micros());
-    eprintln!("9J_PERF warm_frame_avg_us={avg_us} (iters={iters}, total_us={})", total_loop.as_micros());
+    eprintln!(
+        "9J_PERF warm_frame_avg_us={avg_us} (iters={iters}, total_us={})",
+        total_loop.as_micros()
+    );
     eprintln!("9J_PERF display_list_cmds={}", dl0.commands.len());
 }

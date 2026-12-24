@@ -1,7 +1,7 @@
 # ADR-0008: Hybrid UI Rendering Over Canonical Layout IR (Android-First)
 
-- **Status:** Accepted (Conditional — Gate OQ-3: **NOT CLEARED**, Blocked in Sandbox — see [ADR-0014](ADR-0014-android-ndk-experiment-9a-protocol.md))
-- **Date:** 2026-12-16 (updated for OQ-3 protocol)
+- **Status:** Accepted (Conditional — Gate OQ-3: **CLEARED 2026-12-19** — verified CI APK build + API 35 emulator run (runs 50591046306/50591050127/50591996320) and owner-reported manual physical-device install; Exp 9A measurements remain unexecuted — see [ADR-0014](ADR-0014-android-ndk-experiment-9a-protocol.md))
+- **Date:** 2026-12-16 (updated for OQ-3 protocol; OQ-3 cleared 2026-12-19)
 
 ## Context
 

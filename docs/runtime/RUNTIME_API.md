@@ -171,10 +171,11 @@ payloads require their existing lifecycle analysis; OQ-UI-18 is unchanged. See
 
 #### Mandatory structural non-Copy enum gate
 
-Before emitting `set`, `replace`, `with`, or `get_clone`, codegen recursively
-walks owned payload structure (including structs, tuples, arrays, Vec/Box/Shared/Mutex wrappers,
-ranges, futures, and closure environments). If it finds an enum for which MIR's
-nominal `is_copy` is false, emission stops with **E0920** at the State operation.
+Before emitting `set`, `replace`, `with`, `update`, or `get_clone`, codegen
+recursively walks owned payload structure (including structs, tuples, arrays,
+Vec/Box/Shared/Mutex wrappers, ranges, futures, and closure environments). If
+it finds an enum for which MIR's nominal `is_copy` is false, emission stops
+with **E0920** at the State operation.
 This rejects, among others:
 
 - `State<Option<String>>` and `State<Result<String, I32>>`;
@@ -188,10 +189,32 @@ Option/Result functions, locals, arguments, structs, or returns. The separate
 Core enum ownership defect and the older retained-user-enum declaration
 workaround remain in force; this gate is additive and is not a Core fix.
 
-`get` and `update` retain their Copy guards; `get` remains permanently
-Copy-only. `get_clone` now has the typed MIR/C path described above and keeps
-the structural payload gates. Non-Copy `update` remains outside this milestone
-pending the separate Core reassignment design in 9B.1g.
+`get` remains permanently Copy-only. Phase 10.5h / 9B.1g removes only the
+Copy-only generated-C gate for non-Copy `State::update`; `get_clone` keeps the
+typed MIR/C path and structural payload gates described above.
+
+#### Bounded non-Copy `State::update` (Phase 10.5h / 9B.1g)
+
+The generated-C backend accepts non-Copy payloads through the existing inline,
+synchronous mutable slot adapter when the recursive enum and
+interior-mutability checks pass. The slot stays in place; `update` does not
+clone, transfer, or byte-copy its payload. For reassignment inside the closure,
+the only drop-bearing target behavior relied on here is the committed Phase
+10.5f / ADR-0038 MIR rule: evaluate the RHS once, drop the initialized old
+target immediately before the write, and install the replacement for the whole
+pointee of one safe `MutRef<T>` dereference or a supported static `Field` path.
+
+The generated-C ASan/UBSan/LSan regressions run at O0 and O2. They cover whole
+`String` replacement and a static field in an owned struct, assert RHS-once
+ordering and exact old/final drops, read the replacements from a subsequent
+render, and pass leak detection through `nx_ui_run` shutdown. This is a bounded
+normal-execution contract, not a universal ownership proof. Dynamic indices,
+enum/interior-mutability projections, moved or uninitialized targets, and all
+other unsupported 10.5f assignment shapes remain fail-closed. Non-Copy enum
+updates remain E0920-rejected by the recursive State-operation enum gate;
+interior-mutable payloads remain E0920-rejected. `get` remains Copy-only, and
+`set`, `replace`, `with`, and `get_clone` keep their separate existing
+boundaries. The runtime ABI and Rust host mirror are unchanged.
 
 #### Adapters, reentrancy, and verification boundary
 
@@ -519,10 +542,17 @@ reference at scope exit/reassignment through `nx_ui_handler_drop`. The generated
 drop helper calls that function. `Handler::call(event)` is recognized by sema
 and MIR and emits `nx_ui_handler_call(handle, &event, sizeof(event))`; for a
 drop-needing event type, codegen selects
-`nx_ui_handler_call_with_drop(..., nx_drop_<type>_void)` so stale-handle abort
-can destroy the event first. The runtime validates the generation and keeps a
-temporary retain during the synchronous adapter invocation. The table and
-non-atomic refcounts remain UI-executor confined.
+`nx_ui_handler_call_with_drop(..., nx_drop_<type>_void)`. On a live handle, the
+synchronous adapter transfers the event by value to the generated closure's
+event parameter. Existing MIR scope/drop-flag cleanup destroys an unmoved,
+drop-needing event once on normal closure exit; if the closure moves it onward,
+the destination owns it and the source flag prevents a second drop. The runtime
+does not drop the event after a successful callback. If the handle is stale or
+rejected before the adapter runs, the runtime instead uses the supplied drop
+callback once before aborting. The runtime validates the generation and keeps a
+temporary retain during the synchronous adapter invocation; handler-environment
+retention and destruction remain independent. The table and non-atomic
+refcounts remain UI-executor confined.
 
 This C-level creation/call/drop path plus the 9B.4 dispatch entry points
 below now routes real UI events from the committed tree.
@@ -549,9 +579,12 @@ type-specific drop glue). `nx_ui_event_dispatch(ev)` consumes the event:
   `payload_drop != NULL` (§14.1: a stale rejection destroys a drop-needing
   payload before panicking). The payload **value's ownership transfers into
   the invocation** (§14.1: the closure is invoked with `E` by value); the
-  dispatcher frees only its payload container. The callee-side drop of the
-  moved value belongs to the frozen Core call-argument ownership path (the
-  5th Core debt — see KNOWN_LIMITATIONS.md).
+  dispatcher frees only its payload container. For a generated Handler
+  callback, MIR scope/drop-flag cleanup destroys an unmoved drop-needing event
+  once on normal closure exit; moving it onward transfers ownership and
+  suppresses a second source drop. There is no runtime drop after successful
+  callback return. The runtime's stale/rejected path still invokes the payload
+  drop callback before aborting.
 - **Discarded** (§7.1) — detached/unmounted/not-in-committed-tree target,
   unknown event kind, absent optional handler (`NX_UIV_NONE`), or a legacy
   pre-ADR-0020 thunk handle (`gen == 0`): the payload value is destroyed

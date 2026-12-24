@@ -386,3 +386,1036 @@ fn ui_component_in_server_profile_builds_and_runs() {
     assert!(out.contains("uisrv ok"), "unexpected output: {out}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_preview_renders_artifacts_and_dispatches_events() {
+    let d = tmp_dir("preview");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+            if count.get() != initial {
+                Button(label: "reset", on_click: move |_| count.set(initial))
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let fixture = d.join("fixture.json");
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi","start":0}"#).unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Counter"])
+        .arg("--props")
+        .arg(&props)
+        .arg("--fixture")
+        .arg(&fixture)
+        .args(["--event", "on_click@0,3"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    // stdout stays empty (CLI discipline R-006).
+    assert!(r.stdout.is_empty());
+    // All four artifacts land in the output directory.
+    for name in [
+        "frame.txt",
+        "provenance.json",
+        "inspector.json",
+        "diagnostics.json",
+    ] {
+        assert!(out.join(name).is_file(), "artifact {name} missing");
+    }
+    let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
+    // Fixture start 10, click at the "+" button (child slot 3) -> 11.
+    assert!(frame.contains("hi"), "frame: {frame}");
+    assert!(frame.contains("11"), "frame: {frame}");
+    assert!(frame.contains("[+]"), "frame: {frame}");
+    let provenance = fs::read_to_string(out.join("provenance.json")).unwrap();
+    assert!(provenance.contains("nexa.preview.provenance/v1"));
+    assert!(provenance.contains("determinism_key"));
+    let inspector = fs::read_to_string(out.join("inspector.json")).unwrap();
+    assert!(inspector.contains("nexa.ui.state-inspector/v1"));
+    assert!(inspector.contains("read-only"));
+}
+
+#[test]
+fn cli_preview_unknown_component_fails_with_invalid_input() {
+    let d = tmp_dir("preview_missing");
+    let src = d.join("app.nx");
+    fs::write(&src, "fn unused() -> I32 { 1 }\n").unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Nope"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("Nope"));
+}
+
+#[test]
+fn cli_preview_unmocked_externs_still_produce_artifacts_with_diagnostics() {
+    let d = tmp_dir("preview_mock");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"pub component Status() {
+    let v = unsafe { fetch() }
+    view {
+        Text(text: v)
+    }
+}
+extern "C" { fn fetch() -> I32; }
+"#,
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "Status"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let diagnostics = fs::read_to_string(out.join("diagnostics.json")).unwrap();
+    assert!(
+        diagnostics.contains("MockNotConfigured"),
+        "diagnostics: {diagnostics}"
+    );
+    let frame = fs::read_to_string(out.join("frame.txt")).unwrap();
+    // The gap is visible — never silent.
+    assert!(
+        frame.contains("preview error") || frame.contains("MockNotConfigured"),
+        "frame: {frame}"
+    );
+}
+
+#[test]
+fn cli_preview_runs_are_byte_identical_and_key_sensitive() {
+    let d = tmp_dir("preview_det");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let fixture = d.join("fixture.json");
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":10}}"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi","start":0}"#).unwrap();
+
+    let run = |out_name: &str| {
+        let out = d.join(out_name);
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "Counter"])
+            .arg("--props")
+            .arg(&props)
+            .arg("--fixture")
+            .arg(&fixture)
+            .args(["--event", "on_click@0,3"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        out
+    };
+    let a = run("out_a");
+    let b = run("out_b");
+    // Identical inputs -> byte-identical artifacts (§6).
+    for name in [
+        "frame.txt",
+        "provenance.json",
+        "inspector.json",
+        "diagnostics.json",
+    ] {
+        let x = fs::read(a.join(name)).unwrap();
+        let y = fs::read(b.join(name)).unwrap();
+        assert_eq!(x, y, "artifact {name} must be byte-identical across runs");
+    }
+
+    // The determinism key is input-sensitive: changing the fixture moves it.
+    fs::write(
+        &fixture,
+        r#"{"schema":"nexa.ui.state-fixture/v1","component":"Counter","states":{"count":11}}"#,
+    )
+    .unwrap();
+    let c = run("out_c");
+    // Substring extraction keeps the test dependency-free.
+    let extract = |out: &PathBuf| -> String {
+        let s = fs::read_to_string(out.join("provenance.json")).unwrap();
+        s.split("\"determinism_key\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .to_string()
+    };
+    let ka = extract(&a);
+    let kc = extract(&c);
+    assert!(!ka.is_empty(), "determinism_key present in provenance");
+    assert_ne!(
+        ka, kc,
+        "determinism_key must change when the fixture changes"
+    );
+}
+
+#[test]
+fn cli_preview_writes_svg_that_is_byte_identical_across_runs() {
+    let d = tmp_dir("preview_svg");
+    let src = d.join("counter.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::{State, ClickEvent};
+
+pub component Counter(label: borrow str, start: I32) {
+    let initial = *start
+    state count = initial
+    view {
+        Row(gap: 8.0) {
+            Text(text: label)
+            Text(text: count.get())
+            Button(label: "+", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let props = d.join("props.json");
+    fs::write(&props, r#"{"label":"hi & <bye>","start":0}"#).unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "Counter"])
+            .arg("--props")
+            .arg(&props)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    let svg_a = fs::read(a.join("preview.svg")).unwrap();
+    let svg_b = fs::read(b.join("preview.svg")).unwrap();
+    // Determinism: identical inputs -> byte-identical SVG (§6.2).
+    assert_eq!(svg_a, svg_b, "preview.svg differs across identical runs");
+    let svg = String::from_utf8(svg_a).unwrap();
+    assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    assert!(svg.contains("nexa.preview.provenance/v1"));
+    assert!(svg.contains("SIMULATED PREVIEW"));
+    assert!(svg.contains("nexa.preview.svg/v1"));
+    // Escaped text from the 9E shaped runs.
+    assert!(svg.contains("hi &amp; &lt;bye&gt;"));
+    // Default device = phone (390x844dp).
+    assert!(svg.contains("viewBox=\"0 0 24960 54016\""));
+}
+
+#[test]
+fn cli_preview_svg_device_presets_and_validation() {
+    let d = tmp_dir("preview_svg_device");
+    let src = d.join("t.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component T() {
+    view {
+        Column {
+            Text(text: "device")
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    // Preset: tablet 800x1280dp = 51200x81920 LU.
+    let out = d.join("out_tablet");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--device", "tablet"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 51200 81920\""), "{svg}");
+    assert!(svg.contains("width=\"800\""));
+    assert!(svg.contains("height=\"1280\""));
+    // Custom size.
+    let out = d.join("out_custom");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--device", "240x320"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 15360 20480\""));
+    // Invalid sizes are rejected as usage errors (never coerced).
+    for bad in ["0x0", "abc", "-5x100"] {
+        let r = Command::new(nexa_bin())
+            .arg("preview")
+            .arg(&src)
+            .args(["--component", "T", "--device", bad])
+            .arg("-o")
+            .arg(d.join("out_bad"))
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2), "device {bad} should be rejected");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("invalid viewport"));
+    }
+    // Unknown theme is a usage error.
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--theme", "nope"])
+        .arg("-o")
+        .arg(d.join("out_theme"))
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("unknown built-in theme"));
+}
+
+#[test]
+fn cli_preview_svg_bounds_visualization_option() {
+    let d = tmp_dir("preview_svg_bounds");
+    let src = d.join("t.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component T() {
+    view {
+        Column {
+            Text(text: "bounds")
+            Button(label: "go", on_click: move |_| ())
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .arg("preview")
+        .arg(&src)
+        .args(["--component", "T", "--bounds"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let svg = fs::read_to_string(out.join("preview.svg")).unwrap();
+    assert!(svg.contains("id=\"layout-bounds\""), "{svg}");
+    assert!(svg.contains("data-kind=\"Flow\""));
+    assert!(svg.contains("data-kind=\"Text\""));
+    assert!(svg.contains("data-kind=\"Button\""));
+}
+
+#[test]
+fn cli_screenshot_svg_deterministic_with_provenance_and_golden_hash() {
+    let d = tmp_dir("screenshot_det");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "Hello screenshot")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("run_{tag}"));
+        fs::create_dir_all(&out).unwrap();
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "Main"])
+            .arg("-o")
+            .arg(out.join("shot.svg"))
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out.join("shot.svg")
+    };
+    let a = fs::read(run("a")).unwrap();
+    let b = fs::read(run("b")).unwrap();
+    // Determinism (PREVIEW_ARCHITECTURE §6/§7 W4): identical inputs ->
+    // byte-identical artifact.
+    assert_eq!(a, b, "screenshot differs across identical runs");
+    // Golden snapshot with a stable hash.
+    let hash = nexa_codegen::sha256::hex(&a);
+    assert_eq!(
+        hash, "e628b2b0ec622877ea65f52ed2f32d7f687de4367eaf42e1032340e35a34ea22",
+        "screenshot projection changed — review and update the golden hash deliberately"
+    );
+    let svg = String::from_utf8(a).unwrap();
+    assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    // Provenance + mode labels carried (never dropped).
+    assert!(svg.contains("nexa.preview.provenance/v1"));
+    assert!(svg.contains("nexa.preview.svg/v1"));
+    assert!(svg.contains("SIMULATED PREVIEW"));
+    assert!(svg.contains("determinism_key"));
+    // Text from 9E shaped runs.
+    assert!(svg.contains("Hello screenshot"));
+    // Default size = phone (390x844dp) when no --size/--device given.
+    assert!(svg.contains("viewBox=\"0 0 24960 54016\""));
+}
+
+#[test]
+fn cli_screenshot_validates_size_device_presets_and_conflicts() {
+    let d = tmp_dir("screenshot_size");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&r.stdout),
+                String::from_utf8_lossy(&r.stderr)
+            ),
+        )
+    };
+    // Preset: tablet 800x1280dp = 51200x81920 LU.
+    let (code, _) = run(&["--device", "tablet", "-o", "t.svg"]);
+    assert_eq!(code, Some(0));
+    let svg = fs::read_to_string(d.join("t.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 51200 81920\""), "{svg}");
+    // Custom --size.
+    let (code, _) = run(&["--size", "240x320", "-o", "c.svg"]);
+    assert_eq!(code, Some(0));
+    let svg = fs::read_to_string(d.join("c.svg")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 15360 20480\""));
+    // Agreeing --size + --device is accepted.
+    let (code, _) = run(&["--size", "800x1280", "--device", "tablet", "-o", "ok.svg"]);
+    assert_eq!(code, Some(0));
+    // Disagreeing --size + --device is rejected (no silent precedence).
+    let (code, out) = run(&["--size", "240x320", "--device", "tablet", "-o", "x.svg"]);
+    assert_eq!(code, Some(2));
+    assert!(out.contains("specify different sizes"), "{out}");
+    // Invalid/zero/negative/overflow/oversized dimensions are rejected.
+    for bad in [
+        "0x0",
+        "abc",
+        "-5x100",
+        "360x",
+        "x640",
+        "360x640x1",
+        "99999999999999999999x100",
+        "99999x100",
+    ] {
+        let (code, out) = run(&["--size", bad, "-o", "bad.svg"]);
+        assert_eq!(code, Some(2), "--size {bad} should be rejected");
+        assert!(!out.is_empty());
+    }
+}
+
+#[test]
+fn cli_screenshot_validates_output_paths() {
+    let d = tmp_dir("screenshot_paths");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |out: &std::path::Path| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .arg("-o")
+            .arg(out)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // Bad paths: existing directory, trailing separator, no file name,
+    // escaping the working directory (lexically and absolutely).
+    fs::create_dir_all(d.join("adir")).unwrap();
+    assert_eq!(run(&d.join("adir")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("adir/")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("..")).0, Some(2));
+    assert_eq!(run(std::path::Path::new("../escape.svg")).0, Some(2));
+    assert_eq!(run(&std::env::temp_dir().join("outside.svg")).0, Some(2));
+    // Default output path: <target-file-name>.screenshot.svg in the CWD.
+    let (code, _) = run(std::path::Path::new(""));
+    // empty string -o is a bad path (rejected before the default applies).
+    assert_eq!(code, Some(2));
+    // Nested good path is created and written.
+    let (code, _) = run(std::path::Path::new("out/deep/shot.svg"));
+    assert_eq!(code, Some(0));
+    assert!(d.join("out/deep/shot.svg").is_file());
+    // Overwriting an existing regular file is fine (deterministic re-render).
+    let (code, _) = run(std::path::Path::new("out/deep/shot.svg"));
+    assert_eq!(code, Some(0));
+    #[cfg(unix)]
+    {
+        // Symlink escape is rejected (canonical path outside the CWD).
+        std::os::unix::fs::symlink(std::env::temp_dir(), d.join("link")).unwrap();
+        let (code, err) = run(std::path::Path::new("link/escape.svg"));
+        assert_eq!(code, Some(2));
+        assert!(err.contains("symlink"), "{err}");
+    }
+}
+
+#[test]
+fn cli_screenshot_rejects_invalid_targets() {
+    let d = tmp_dir("screenshot_targets");
+    let run = |target: &str, src_text: Option<&str>, component: &str| -> Option<i32> {
+        if let Some(text) = src_text {
+            fs::write(d.join(target), text).unwrap();
+        }
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg(target)
+            .args(["--component", component])
+            .arg("-o")
+            .arg("shot.svg")
+            .output()
+            .unwrap();
+        r.status.code()
+    };
+    // Missing target file.
+    assert_eq!(run("missing.nx", None, "T"), Some(1));
+    // Directory as target.
+    fs::create_dir_all(d.join("adir")).unwrap();
+    assert_eq!(run("adir", None, "T"), Some(1));
+    // Source that does not compile.
+    assert_eq!(run("broken.nx", Some("fn oops( {\n"), "T"), Some(1));
+    // Unknown component.
+    assert_eq!(
+        run(
+            "app.nx",
+            Some("pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n"),
+            "Nope"
+        ),
+        Some(1)
+    );
+}
+
+#[test]
+fn cli_screenshot_theme_and_bounds_flags_reach_the_projection() {
+    let d = tmp_dir("screenshot_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Column {\n            Text(text: \"s\")\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("screenshot")
+        .arg("app.nx")
+        .args([
+            "--component",
+            "T",
+            "--theme",
+            "nexa-dark",
+            "--bounds",
+            "--size",
+            "200x200",
+        ])
+        .arg("-o")
+        .arg("shot.svg")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let svg = fs::read_to_string(d.join("shot.svg")).unwrap();
+    assert!(svg.contains("id=\"layout-bounds\""));
+    assert!(svg.contains("viewBox=\"0 0 12800 12800\""));
+    // Theme identity is recorded in the provenance engine versions
+    // (exact observability — PREVIEW_ARCHITECTURE §6.3).
+    assert!(svg.contains("nexa-dark"));
+    // Unknown theme is a usage error.
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("screenshot")
+        .arg("app.nx")
+        .args(["--component", "T", "--theme", "nope"])
+        .arg("-o")
+        .arg("shot2.svg")
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+}
+
+#[test]
+fn cli_screenshot_format_png_is_honestly_rejected_and_svg_is_default() {
+    let d = tmp_dir("screenshot_format");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("screenshot")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // Default and explicit svg write the artifact.
+    assert_eq!(run(&["-o", "a.svg"]).0, Some(0));
+    assert_eq!(run(&["--format", "svg", "-o", "b.svg"]).0, Some(0));
+    assert!(d.join("a.svg").is_file() && d.join("b.svg").is_file());
+    // PNG is not implemented and never faked: a documented rejection that
+    // names the limitation and the OPEN question it would resolve.
+    let (code, err) = run(&["--format", "png", "-o", "c.png"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("not implemented"), "{err}");
+    assert!(err.contains("OQ-PRV-01"), "{err}");
+    assert!(err.contains("docs/ui/SVG_PREVIEW.md"), "{err}");
+    assert!(!d.join("c.png").exists(), "no PNG must ever be written");
+    // Unknown formats are usage errors.
+    let (code, err) = run(&["--format", "gif", "-o", "d.gif"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("expected svg|png"), "{err}");
+}
+
+#[test]
+fn cli_preview_web_bundle_is_written_and_byte_identical() {
+    let d = tmp_dir("web_bundle");
+    let src = d.join("app.nx");
+    fs::write(
+        &src,
+        r#"use std::collections::Vec;
+use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "web viewer <b>bold</b>")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("preview")
+            .arg("app.nx")
+            .args(["--component", "Main", "--web"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    for name in ["viewer.html", "viewer.json", "frame.svg", "style.css"] {
+        let bytes_a = fs::read(a.join(name)).unwrap();
+        let bytes_b = fs::read(b.join(name)).unwrap();
+        assert_eq!(bytes_a, bytes_b, "{name} differs across identical runs");
+        assert!(!bytes_a.is_empty(), "{name} is empty");
+    }
+    let html = fs::read_to_string(a.join("viewer.html")).unwrap();
+    // Panes + mode labels + provenance surfaced.
+    for needle in [
+        "SVG canvas",
+        "Component tree",
+        "Layout hierarchy",
+        "State &amp; properties",
+        "Viewport",
+        "Errors &amp; warnings",
+        "Preview fixtures &amp; mocks",
+        "Supported animation information",
+        "Provenance",
+        "SIMULATED PREVIEW",
+        "determinism_key",
+        "web viewer &lt;b&gt;bold&lt;/b&gt;",
+    ] {
+        assert!(html.contains(needle), "viewer.html missing: {needle}");
+    }
+    // Untrusted content is escaped, never live.
+    assert!(!html.contains("<script"), "no scripts in viewer page");
+    assert!(!html.contains("<b>bold</b>"), "content must be escaped");
+    // The standard preview artifacts are unchanged alongside the bundle.
+    assert!(a.join("preview.svg").is_file());
+    assert!(a.join("provenance.json").is_file());
+}
+
+#[test]
+fn cli_preview_web_serve_flag_validation() {
+    let d = tmp_dir("web_serve_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> Option<i32> {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("preview")
+            .arg("app.nx")
+            .args(["--component", "T"])
+            .args(args)
+            .arg("-o")
+            .arg("out")
+            .output()
+            .unwrap();
+        r.status.code()
+    };
+    // --port without --web-serve is a usage error.
+    assert_eq!(run(&["--port", "8080"]), Some(2));
+    // Invalid ports are rejected (overflow/non-numeric).
+    assert_eq!(run(&["--web-serve", "--port", "99999"]), Some(2));
+    assert_eq!(run(&["--web-serve", "--port", "abc"]), Some(2));
+    assert_eq!(run(&["--web-serve", "--port", "-1"]), Some(2));
+}
+
+#[test]
+fn cli_studio_bundle_renders_all_panels_deterministically() {
+    let d = tmp_dir("studio_bundle");
+    fs::write(
+        d.join("app.nx"),
+        r#"use ui::State;
+
+pub component Main() {
+    state count = 5
+    view {
+        Column {
+            Text(text: "studio <b>bold</b>")
+            Text(text: count.get())
+            Button(label: "tap", on_click: move |_| count.set(count.get() + 1))
+        }
+    }
+}
+
+pub fn helper() {}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("nexa.toml"),
+        r#"manifest_version = 1
+
+[package]
+name = "studio-app"
+version = "0.3.1"
+edition = "2027"
+
+[dependencies]
+utils = { path = "../utils" }
+"#,
+    )
+    .unwrap();
+    let run = |tag: &str| -> PathBuf {
+        let out = d.join(format!("out_{tag}"));
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("studio")
+            .arg("app.nx")
+            .args(["--component", "Main"])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "run {tag} failed: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        out
+    };
+    let a = run("a");
+    let b = run("b");
+    for name in [
+        "studio.html",
+        "studio.json",
+        "frame.svg",
+        "frame.txt",
+        "style.css",
+    ] {
+        let bytes_a = fs::read(a.join(name)).unwrap();
+        let bytes_b = fs::read(b.join(name)).unwrap();
+        assert_eq!(bytes_a, bytes_b, "{name} differs across identical runs");
+        assert!(!bytes_a.is_empty(), "{name} is empty");
+    }
+    let html = fs::read_to_string(a.join("studio.html")).unwrap();
+    for panel in [
+        "Project explorer",
+        "Code view (read-only)",
+        "Diagnostics",
+        "Build status &amp; build logs",
+        "Preview panel (TUI + SVG)",
+        "Component inspector",
+        "State inspector",
+        "TUI output viewer",
+        "SVG viewer",
+        "Recovery history",
+        "Editor (LSP)",
+        "Provenance &amp; open items",
+    ] {
+        assert!(html.contains(panel), "missing panel: {panel}");
+    }
+    // Real content from the structured surfaces.
+    assert!(html.contains("studio-app"), "manifest name shown");
+    assert!(html.contains("0.3.1"), "manifest version shown");
+    assert!(html.contains("../utils"), "dependency edge shown");
+    assert!(html.contains("helper"), "symbol outline shown");
+    assert!(html.contains("count"), "state inspector shown");
+    assert!(html.contains("preview evaluate"), "build step shown");
+    // Honesty: Phase 11 deferrals are marked, never faked.
+    assert!(html.contains("NACR / recovery engine is Phase 11"));
+    assert!(html.contains("LSP-backed editor integration is Phase 11"));
+    // Untrusted content escaped; page script-free.
+    assert!(!html.contains("<script"), "no scripts in studio page");
+    assert!(!html.contains("<b>bold</b>"), "content must be escaped");
+    assert!(
+        html.matches("SIMULATED PREVIEW").count() >= 12,
+        "every pane mode-labelled"
+    );
+    // Structured data document.
+    let json = fs::read_to_string(a.join("studio.json")).unwrap();
+    assert!(json.contains("nexa.studio.session/v1"));
+    assert!(json.contains("nexa.studio.project/v1"));
+    assert!(json.contains("nexa.studio.outline/v1"));
+    assert!(json.contains("nexa.ui.state-inspector/v1"));
+}
+
+#[test]
+fn cli_studio_flag_validation_and_missing_inputs() {
+    let d = tmp_dir("studio_flags");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String) {
+        let r = Command::new(nexa_bin())
+            .current_dir(&d)
+            .arg("studio")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr).to_string(),
+        )
+    };
+    // --port without --serve is a usage error.
+    let (code, err) = run(&["app.nx", "--component", "T", "--port", "8080", "-o", "out"]);
+    assert_eq!(code, Some(2), "{err}");
+    // Missing -o is a usage error.
+    let (code, err) = run(&["app.nx", "--component", "T"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(
+        err.contains("output"),
+        "mentions the missing output dir: {err}"
+    );
+    // Missing source file is an I/O usage error.
+    let (code, _) = run(&["missing.nx", "--component", "T", "-o", "out2"]);
+    assert_eq!(code, Some(2));
+    // Invalid ports rejected.
+    let (code, _) = run(&[
+        "app.nx",
+        "--component",
+        "T",
+        "--serve",
+        "--port",
+        "99999",
+        "-o",
+        "out3",
+    ]);
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn cli_studio_static_analysis_without_component_is_honest() {
+    let d = tmp_dir("studio_static");
+    fs::write(
+        d.join("app.nx"),
+        "pub component T() {\n    view {\n        Text(text: \"s\")\n    }\n}\n",
+    )
+    .unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("studio")
+        .arg("app.nx")
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let html = fs::read_to_string(out.join("studio.html")).unwrap();
+    // Static-analysis session: no behavioral claim, preview skipped note.
+    // The mode badge is ADR-0031's STATIC ANALYSIS (not SIMULATED PREVIEW).
+    assert!(html.contains("skipped — no `--component` selected"));
+    assert!(
+        html.contains("STATIC ANALYSIS"),
+        "mode badge = static analysis"
+    );
+    assert!(html.contains("static-analysis"), "mode string surfaced");
+    assert!(
+        !html.contains("SIMULATED PREVIEW"),
+        "no simulated claim when static"
+    );
+}
+
+#[test]
+fn cli_studio_broken_source_reports_diagnostics_and_writes_bundle() {
+    let d = tmp_dir("studio_broken");
+    fs::write(d.join("app.nx"), "pub component Broken( {\n    view {\n").unwrap();
+    let out = d.join("out");
+    let r = Command::new(nexa_bin())
+        .current_dir(&d)
+        .arg("studio")
+        .arg("app.nx")
+        .args(["--component", "Broken"])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    // Compile failure is exit 1 — but the Studio bundle still lands so the
+    // problems view works (that is the point of the tool).
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let html = fs::read_to_string(out.join("studio.html")).unwrap();
+    let json = fs::read_to_string(out.join("studio.json")).unwrap();
+    assert!(html.contains("parse"), "build step recorded");
+    assert!(html.contains("failed"), "failed step shown");
+    assert!(
+        json.contains("nexa.studio.session/v1"),
+        "bundle written despite errors"
+    );
+    // The diagnostics projection carries parser codes/spans.
+    assert!(json.contains("E0"), "diagnostic codes present");
+}

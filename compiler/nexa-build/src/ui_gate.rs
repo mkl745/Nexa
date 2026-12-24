@@ -159,7 +159,7 @@ fn block_references_ui(hir: &HirCrate, stmts: &[HirStmt], tail: &Option<Box<HirE
 }
 
 fn match_arm_references_ui(hir: &HirCrate, arm: &HirMatchArm) -> bool {
-    pattern_references_ui(hir, &arm.pattern)
+    pattern_references_ui(&arm.pattern)
         || arm
             .guard
             .as_ref()
@@ -167,20 +167,18 @@ fn match_arm_references_ui(hir: &HirCrate, arm: &HirMatchArm) -> bool {
         || expr_references_ui(hir, &arm.body)
 }
 
-fn pattern_references_ui(hir: &HirCrate, pattern: &HirPattern) -> bool {
+fn pattern_references_ui(pattern: &HirPattern) -> bool {
     match &pattern.kind {
         HirPatternKind::Wildcard | HirPatternKind::Binding { .. } | HirPatternKind::Literal(_) => {
             false
         }
         HirPatternKind::Tuple(items) | HirPatternKind::Or(items) => {
-            items.iter().any(|p| pattern_references_ui(hir, p))
+            items.iter().any(pattern_references_ui)
         }
         HirPatternKind::Struct { fields, .. } => {
-            fields.iter().any(|(_, p)| pattern_references_ui(hir, p))
+            fields.iter().any(|(_, p)| pattern_references_ui(p))
         }
-        HirPatternKind::Variant { payload, .. } => {
-            payload.iter().any(|p| pattern_references_ui(hir, p))
-        }
+        HirPatternKind::Variant { payload, .. } => payload.iter().any(pattern_references_ui),
     }
 }
 

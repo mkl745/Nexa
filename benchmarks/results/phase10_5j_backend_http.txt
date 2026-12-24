@@ -1,0 +1,79 @@
+# Phase 10.5j supplemental Nexa HTTP benchmark raw output
+# source_revision=bbee0aa38163007b2d73f2f269cbba72e242eeff
+# rustc=rustc 1.97.0 (2d8144b78 2026-07-07)
+# cargo=cargo 1.97.0 (c980f4866 2026-06-30)
+# build_profile=release; build_command=cargo build --offline --locked --release -p nexa-bench
+# six independent runs; each uses 300 ms sequential warmup, 2 s per load mode, 8 loopback clients, 4 server workers
+# command=/tmp/nexa-phase10-5j-target-197/release/nexa-bench http --seconds 2 --clients 8 --workers 4
+
+# repetition 1
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118662861,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3071 elapsed_ms=300
+http new-connection: requests=46606 ok=46606 errors=0 reconnects=0 elapsed_ms=2001 rps=23290 p50_us=297 p95_us=616 p99_us=910 max_us=17918 in_flight_peak=4 in_flight_mean=3.4 samples=382
+http keep-alive: requests=121711 ok=121711 errors=0 reconnects=128 elapsed_ms=2007 rps=60636 p50_us=48 p95_us=128 p99_us=210 max_us=119710 in_flight_peak=4 in_flight_mean=4.0 samples=376
+# server accepted=49805 completed=49805 rejected=0 requests=171388 in_flight=0 drain_ms=0 bytes_out=35158427
+
+# repetition 2
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118667176,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3398 elapsed_ms=300
+http new-connection: requests=49509 ok=49509 errors=0 reconnects=0 elapsed_ms=2004 rps=24707 p50_us=283 p95_us=553 p99_us=815 max_us=39466 in_flight_peak=4 in_flight_mean=3.7 samples=386
+http keep-alive: requests=109054 ok=109054 errors=0 reconnects=116 elapsed_ms=2005 rps=54391 p50_us=55 p95_us=148 p99_us=260 max_us=124183 in_flight_peak=4 in_flight_mean=4.0 samples=374
+# server accepted=53023 completed=53023 rejected=0 requests=161961 in_flight=0 drain_ms=0 bytes_out=33190948
+
+# repetition 3
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118671490,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3220 elapsed_ms=300
+http new-connection: requests=49137 ok=49137 errors=0 reconnects=0 elapsed_ms=2004 rps=24523 p50_us=274 p95_us=592 p99_us=1070 max_us=13601 in_flight_peak=4 in_flight_mean=2.9 samples=387
+http keep-alive: requests=119901 ok=119901 errors=0 reconnects=126 elapsed_ms=2004 rps=59826 p50_us=47 p95_us=131 p99_us=214 max_us=149826 in_flight_peak=4 in_flight_mean=4.0 samples=382
+# server accepted=52483 completed=52483 rejected=0 requests=172258 in_flight=0 drain_ms=0 bytes_out=35325127
+
+# repetition 4
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118675803,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3118 elapsed_ms=300
+http new-connection: requests=47549 ok=47549 errors=0 reconnects=0 elapsed_ms=2003 rps=23733 p50_us=279 p95_us=606 p99_us=944 max_us=12643 in_flight_peak=4 in_flight_mean=3.1 samples=382
+http keep-alive: requests=114114 ok=114114 errors=0 reconnects=121 elapsed_ms=2002 rps=57002 p50_us=55 p95_us=140 p99_us=218 max_us=117031 in_flight_peak=4 in_flight_mean=4.0 samples=386
+# server accepted=50788 completed=50788 rejected=0 requests=164781 in_flight=0 drain_ms=0 bytes_out=33785863
+
+# repetition 5
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118680114,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3438 elapsed_ms=300
+http new-connection: requests=46913 ok=46913 errors=0 reconnects=0 elapsed_ms=2005 rps=23397 p50_us=298 p95_us=610 p99_us=876 max_us=12976 in_flight_peak=4 in_flight_mean=3.7 samples=379
+http keep-alive: requests=145376 ok=145376 errors=0 reconnects=151 elapsed_ms=2006 rps=72464 p50_us=38 p95_us=110 p99_us=179 max_us=105203 in_flight_peak=4 in_flight_mean=4.0 samples=379
+# server accepted=50502 completed=50502 rejected=0 requests=195727 in_flight=0 drain_ms=0 bytes_out=40193115
+
+# repetition 6
+# nexa-bench
+# cpus=2
+# sqlite=3.40.1
+# build=release
+{"ts_unix_ms":1798118684430,"seq":0,"level":"info","event":"server_configured","bind":"127.0.0.1:0","routes":3,"middleware":1,"max_body_bytes":1048576,"workers":4}
+# http config workers=4 clients=8 requests=800 seconds=2 warmup_ms=300
+# http warmup requests=3284 elapsed_ms=300
+http new-connection: requests=45257 ok=45257 errors=0 reconnects=0 elapsed_ms=2005 rps=22568 p50_us=297 p95_us=636 p99_us=1135 max_us=17100 in_flight_peak=4 in_flight_mean=3.3 samples=384
+http keep-alive: requests=119181 ok=119181 errors=0 reconnects=125 elapsed_ms=2002 rps=59517 p50_us=49 p95_us=135 p99_us=205 max_us=138131 in_flight_peak=4 in_flight_mean=4.0 samples=383
+# server accepted=48666 completed=48666 rejected=0 requests=167722 in_flight=0 drain_ms=0 bytes_out=34405260

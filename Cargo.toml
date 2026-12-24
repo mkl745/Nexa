@@ -27,8 +27,10 @@ members = [
     "runtime/nexa-db",
     "runtime/nexa-platform",
     "runtime/nexa-ui",
+    "runtime/nexa-ui-android",
     "backend/nexa-server",
     "tools/nexa-bench",
+    "tools/nexa-preview",
 ]
 # Not members: the OQ-TXT-02 measurement harness and the vendored text-shaper closure it
 # links. The shaper joins [workspace.dependencies] in 9E-impl; see vendor/text-shaper/README.md.
@@ -68,6 +70,7 @@ nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }
 nexa-tls = { path = "runtime/nexa-tls" }
 nexa-http = { path = "runtime/nexa-http" }
+nexa-preview = { path = "tools/nexa-preview" }
 nexa-db = { path = "runtime/nexa-db" }
 nexa-platform = { path = "runtime/nexa-platform" }
 nexa-ui = { path = "runtime/nexa-ui" }

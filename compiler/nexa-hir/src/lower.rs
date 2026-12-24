@@ -48,6 +48,8 @@ struct LowerCtx<'a> {
     ty_cache: BTreeMap<TyId, HirTyId>,
     /// Tracks local symbols per function while lowering.
     local_map: BTreeMap<SymbolId, HirLocalId>,
+    /// Semantic function whose local-type table is being lowered.
+    current_fn_symbol: Option<SymbolId>,
     locals: Vec<HirLocal>,
     current_ret_ty: HirTyId,
     /// Pending local const expressions (fallback if a local const wasn't folded).
@@ -90,6 +92,7 @@ impl<'a> LowerCtx<'a> {
             error_ty,
             ty_cache: BTreeMap::new(),
             local_map: BTreeMap::new(),
+            current_fn_symbol: None,
             locals: Vec::new(),
             current_ret_ty: unit_ty,
             local_const_exprs: BTreeMap::new(),
@@ -416,6 +419,7 @@ impl<'a> LowerCtx<'a> {
             ComponentBody::Short(_) => (entry.span, None, false),
         };
 
+        self.current_fn_symbol = Some(entry.symbol);
         self.local_map.clear();
         self.locals.clear();
         self.local_const_exprs.clear();
@@ -598,11 +602,13 @@ impl<'a> LowerCtx<'a> {
                 span: component_span,
             };
             let root_key = self.ui_key_none(component_span);
-            let root_context_init = self.builtin_method_call(
+            let root_context_init = Self::builtin_method_call(
                 "Context",
                 "child",
-                self.local_expr(context_local, component_span),
-                ParamMode::Borrow,
+                (
+                    self.local_expr(context_local, component_span),
+                    ParamMode::Borrow,
+                ),
                 Vec::new(),
                 vec![root_slot, root_key],
                 context_ty,
@@ -639,7 +645,7 @@ impl<'a> LowerCtx<'a> {
                 }
             }
 
-            let fragment_call = HirExpr {
+            HirExpr {
                 kind: HirExprKind::Call {
                     kind: HirCallKind::Function {
                         symbol: fragment_symbol,
@@ -652,8 +658,7 @@ impl<'a> LowerCtx<'a> {
                 },
                 ty: node_ty,
                 span: component_span,
-            };
-            fragment_call
+            }
         };
         let body = canonicalize_fn_body(
             HirBlock {
@@ -948,17 +953,20 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// Builds a builtin-method call. `receiver` pairs the receiver expression
+    /// with its parameter mode (Hygiene-2 lint fix: the pair is grouped and the
+    /// unused `&self` dropped to stay within clippy's argument limit; the
+    /// constructed HIR is unchanged).
     fn builtin_method_call(
-        &self,
         owner: &str,
         name: &str,
-        receiver: HirExpr,
-        receiver_mode: ParamMode,
+        receiver: (HirExpr, ParamMode),
         substs: Vec<(u32, HirTyId)>,
         args: Vec<HirExpr>,
         ty: HirTyId,
         span: Span,
     ) -> HirExpr {
+        let (receiver, receiver_mode) = receiver;
         HirExpr {
             kind: HirExprKind::Call {
                 kind: HirCallKind::BuiltinMethod {
@@ -1006,11 +1014,10 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn ui_vec_push(&self, vec_local: HirLocalId, value: HirExpr, span: Span) -> HirExpr {
-        self.builtin_method_call(
+        Self::builtin_method_call(
             "Vec",
             "push",
-            self.local_expr(vec_local, span),
-            ParamMode::Mut,
+            (self.local_expr(vec_local, span), ParamMode::Mut),
             Vec::new(),
             vec![value],
             self.unit_ty,
@@ -1096,11 +1103,13 @@ impl<'a> LowerCtx<'a> {
             ty: usize_ty,
             span: element.span,
         };
-        let child_context_init = self.builtin_method_call(
+        let child_context_init = Self::builtin_method_call(
             "Context",
             "child",
-            self.local_expr(current_context, element.span),
-            ParamMode::Borrow,
+            (
+                self.local_expr(current_context, element.span),
+                ParamMode::Borrow,
+            ),
             Vec::new(),
             vec![slot_expr, key],
             context_ty,
@@ -1804,11 +1813,13 @@ impl<'a> LowerCtx<'a> {
             .hir
             .types
             .intern(HirTy::Struct(DEF_UI_CONTEXT, Vec::new()));
-        let context_init = self.builtin_method_call(
+        let context_init = Self::builtin_method_call(
             "Context",
             "keyed",
-            self.local_expr(parent_context, view_for.span),
-            ParamMode::Borrow,
+            (
+                self.local_expr(parent_context, view_for.span),
+                ParamMode::Borrow,
+            ),
             Vec::new(),
             vec![self.local_expr(key_local, view_for.span)],
             context_ty,
@@ -1896,11 +1907,8 @@ impl<'a> LowerCtx<'a> {
                 .get(&(target.span.file, target.id))
         {
             let mut semantic_ty = self.analysis.model.types.resolve(receiver_ty);
-            loop {
-                match self.analysis.model.types.ty(semantic_ty) {
-                    Ty::Reference(_, inner) => semantic_ty = *inner,
-                    _ => break,
-                }
+            while let Ty::Reference(_, inner) = self.analysis.model.types.ty(semantic_ty) {
+                semantic_ty = *inner;
             }
             let semantic_item = match self.analysis.model.types.ty(semantic_ty) {
                 Ty::Struct(def, args) if *def == DEF_VEC => args.first().copied(),
@@ -2168,6 +2176,7 @@ impl<'a> LowerCtx<'a> {
 
     fn lower_function(&mut self, entry: &AnalyzedFn) -> Option<HirFn> {
         let body_ast = entry.body.as_ref()?;
+        self.current_fn_symbol = Some(entry.symbol);
         self.local_map.clear();
         self.locals.clear();
         self.local_const_exprs.clear();
@@ -2422,6 +2431,31 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    fn semantic_local_ty(&mut self, symbol: SymbolId, span: Span) -> Option<HirTyId> {
+        let ty = self
+            .current_fn_symbol
+            .and_then(|function| self.analysis.model.functions.get(&function))
+            .and_then(|analysis| analysis.local_types.get(&symbol))
+            .copied()?;
+        Some(self.lower_ty(ty, span))
+    }
+
+    fn semantic_pattern_ty(&mut self, pattern: &Pattern, fallback: HirTyId) -> HirTyId {
+        if matches!(&pattern.kind, PatternKind::Binding { .. })
+            && let Some(symbol) = self.find_pattern_binding(pattern)
+            && let Some(ty) = self.semantic_local_ty(symbol, pattern.span)
+        {
+            return ty;
+        }
+        self.analysis
+            .model
+            .pattern_types
+            .get(&(pattern.span.file, pattern.span.start.0, pattern.span.end.0))
+            .copied()
+            .map(|ty| self.lower_ty(ty, pattern.span))
+            .unwrap_or(fallback)
+    }
+
     fn lower_pattern(&mut self, pattern: &Pattern, ty: HirTyId, outer_mut: bool) -> HirPattern {
         let mut or_bindings: Option<BTreeMap<String, HirLocalId>> = None;
         self.lower_pattern_inner(pattern, ty, outer_mut, &mut or_bindings, false)
@@ -2436,6 +2470,7 @@ impl<'a> LowerCtx<'a> {
         reuse_or: bool,
     ) -> HirPattern {
         let span = pattern.span;
+        let ty = self.semantic_pattern_ty(pattern, ty);
         let kind = match &pattern.kind {
             PatternKind::Wildcard | PatternKind::Error => HirPatternKind::Wildcard,
             PatternKind::Binding { name, mutable } => {
@@ -2527,12 +2562,21 @@ impl<'a> LowerCtx<'a> {
                                 .pattern_field_bindings
                                 .get(&(span.file, span.start.0, span.end.0, f.name.clone()))
                                 .copied();
+                            let binding_ty = sym
+                                .and_then(|symbol| self.semantic_local_ty(symbol, span))
+                                .unwrap_or(fty);
                             let local = if reuse_or {
                                 or_bindings
                                     .as_ref()
                                     .and_then(|m| m.get(&f.name).copied())
                                     .unwrap_or_else(|| {
-                                        self.alloc_local(f.name.clone(), fty, outer_mut, None, span)
+                                        self.alloc_local(
+                                            f.name.clone(),
+                                            binding_ty,
+                                            outer_mut,
+                                            None,
+                                            span,
+                                        )
                                     })
                             } else if let Some(s) = sym {
                                 if let Some(&existing) = self.local_map.get(&s) {
@@ -2540,7 +2584,7 @@ impl<'a> LowerCtx<'a> {
                                 } else {
                                     let l = self.alloc_local(
                                         f.name.clone(),
-                                        fty,
+                                        binding_ty,
                                         outer_mut,
                                         None,
                                         span,
@@ -2549,7 +2593,13 @@ impl<'a> LowerCtx<'a> {
                                     l
                                 }
                             } else {
-                                self.alloc_local(f.name.clone(), fty, outer_mut, None, span)
+                                self.alloc_local(
+                                    f.name.clone(),
+                                    binding_ty,
+                                    outer_mut,
+                                    None,
+                                    span,
+                                )
                             };
                             if let Some(map) = or_bindings.as_mut() {
                                 map.entry(f.name.clone()).or_insert(local);
@@ -2559,7 +2609,7 @@ impl<'a> LowerCtx<'a> {
                                     local,
                                     mutable: outer_mut,
                                 },
-                                ty: fty,
+                                ty: binding_ty,
                                 span,
                             }
                         }

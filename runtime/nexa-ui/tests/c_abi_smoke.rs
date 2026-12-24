@@ -74,23 +74,30 @@ fn c_abi_builtins_build_and_dump_tree() {
         .arg("--reentrant-write")
         .output()
         .expect("failed to run reentrant-write smoke binary");
-    assert!(!reentrant.status.success(), "same-slot write unexpectedly succeeded");
     assert!(
-        String::from_utf8_lossy(&reentrant.stderr)
-            .contains("reentrant ui state write during with"),
+        !reentrant.status.success(),
+        "same-slot write unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&reentrant.stderr).contains("reentrant ui state write during with"),
         "unexpected reentrancy diagnostic: {}",
         String::from_utf8_lossy(&reentrant.stderr)
     );
 
     let nested = Command::new(&bin).arg("--nested-update").output().unwrap();
     assert!(!nested.status.success());
-    assert!(String::from_utf8_lossy(&nested.stderr)
-        .contains("reentrant ui state access during update"));
+    assert!(
+        String::from_utf8_lossy(&nested.stderr).contains("reentrant ui state access during update")
+    );
 
     let dropping = Command::new(&bin).arg("--reentrant-drop").output().unwrap();
-    assert!(!dropping.status.success(), "same-slot access during drop unexpectedly succeeded");
-    assert!(String::from_utf8_lossy(&dropping.stderr)
-        .contains("reentrant ui state access during drop"));
+    assert!(
+        !dropping.status.success(),
+        "same-slot access during drop unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&dropping.stderr).contains("reentrant ui state access during drop")
+    );
 
     let during_render = Command::new(&bin)
         .arg("--write-during-render")

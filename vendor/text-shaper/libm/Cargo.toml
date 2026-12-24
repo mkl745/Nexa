@@ -23,20 +23,17 @@ unstable = []
 # Used to prevent using any intrinsics or arch-specific code.
 force-soft-floats = []
 
+# Vendoring patch (see vendor/text-shaper/README.md patch 7): upstream's
+# workspace declared crates/compiler-builtins-smoke-test, crates/libm-bench,
+# crates/libm-macros, crates/libm-test and crates/musl-math-sys as members (and
+# default-members), but the "build-only material dropped" patch does not vendor
+# those directories. A manifest listing missing members breaks `cargo metadata`
+# for every path-dependency consumer (audit finding F-03: `cargo fmt --all`
+# failed before formatting anything). Keep libm a standalone single-package
+# workspace with no extra members.
 [workspace]
 resolver = "2"
-members = [
-  "crates/compiler-builtins-smoke-test",
-  "crates/libm-bench",
-  "crates/libm-macros",
-  "crates/libm-test",
-  "crates/musl-math-sys",
-]
-default-members = [
-  ".",
-  "crates/libm-macros",
-  "crates/libm-test",
-]
+members = []
 
 [dev-dependencies]
 no-panic = "0.1.30"

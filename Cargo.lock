@@ -39,13 +39,16 @@ dependencies = [
  "nexa-ffi",
  "nexa-format",
  "nexa-hir",
+ "nexa-http",
  "nexa-lexer",
  "nexa-mir",
  "nexa-nidl",
  "nexa-parser",
+ "nexa-preview",
  "nexa-sema",
  "nexa-source",
  "nexa-token",
+ "nexa-ui",
 ]
 
 [[package]]
@@ -247,6 +250,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-preview"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast",
+ "nexa-codegen",
+ "nexa-diag",
+ "nexa-hir",
+ "nexa-http",
+ "nexa-mir",
+ "nexa-parser",
+ "nexa-sema",
+ "nexa-source",
+ "nexa-ui",
+]
+
+[[package]]
 name = "nexa-runtime-core"
 version = "0.1.0"
 
@@ -297,6 +316,13 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
+]
+
+[[package]]
+name = "nexa-ui-android"
+version = "0.1.0"
+dependencies = [
+ "nexa-ui",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@
 //! LeakSanitizer (`detect_leaks=1`), following `handler_abi_smoke.rs`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn find_cc() -> PathBuf {
@@ -24,7 +24,7 @@ fn find_cc() -> PathBuf {
     panic!("no C11 compiler found on PATH (checked CC, cc, gcc, clang)");
 }
 
-fn build(dir: &PathBuf) -> (PathBuf, bool) {
+fn build(dir: &Path) -> (PathBuf, bool) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let core = manifest.join("../nxr-core");
     let bin = dir.join("nxr_ui_schedule");
@@ -65,18 +65,22 @@ fn build(dir: &PathBuf) -> (PathBuf, bool) {
         .arg(&bin)
         .status()
         .expect("failed to spawn cc");
-    assert!(plain.success(), "schedule execution driver must compile clean");
+    assert!(
+        plain.success(),
+        "schedule execution driver must compile clean"
+    );
     (bin, false)
 }
 
-fn run(bin: &PathBuf, sanitized: bool, args: &[&str]) -> Output {
+fn run(bin: &Path, sanitized: bool, args: &[&str]) -> Output {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     if sanitized {
         cmd.env("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=0")
             .env("LSAN_OPTIONS", "exitcode=23");
     }
-    cmd.output().expect("failed to run schedule execution driver")
+    cmd.output()
+        .expect("failed to run schedule execution driver")
 }
 
 #[test]
@@ -105,7 +109,10 @@ fn schedule_exec_abi_runs_clean_under_asan_and_lsan() {
             "handler call after replace/drop (stale handle)",
         ),
         ("--stale-detached-state", "invalid ui state handle"),
-        ("--execute-during-render", "ui schedule executed during render"),
+        (
+            "--execute-during-render",
+            "ui schedule executed during render",
+        ),
     ];
     for (mode, needle) in cases {
         let res = run(&bin, sanitized, &[mode]);

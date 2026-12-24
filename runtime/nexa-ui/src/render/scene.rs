@@ -10,9 +10,7 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use crate::graphics::{TokenId, color_tokens};
-use crate::layout::{
-    Direction, LayoutBox, LayoutElementKind, LayoutIr, NodeId, Rect,
-};
+use crate::layout::{Direction, LayoutBox, LayoutElementKind, LayoutIr, NodeId, Rect};
 use crate::text::ShapedText;
 use crate::{Node, PropValue};
 
@@ -412,16 +410,14 @@ fn collect_layout_ids(lbox: &LayoutBox, map: &mut BTreeMap<NodeId, ()>) {
 pub fn intersect_rect(a: Rect, b: Rect) -> Rect {
     let x0 = a.x.raw().max(b.x.raw());
     let y0 = a.y.raw().max(b.y.raw());
-    let x1 = a
-        .x
-        .raw()
-        .saturating_add(a.width.raw())
-        .min(b.x.raw().saturating_add(b.width.raw()));
-    let y1 = a
-        .y
-        .raw()
-        .saturating_add(a.height.raw())
-        .min(b.y.raw().saturating_add(b.height.raw()));
+    let x1 =
+        a.x.raw()
+            .saturating_add(a.width.raw())
+            .min(b.x.raw().saturating_add(b.width.raw()));
+    let y1 =
+        a.y.raw()
+            .saturating_add(a.height.raw())
+            .min(b.y.raw().saturating_add(b.height.raw()));
     let w = (x1.saturating_sub(x0)).max(0);
     let h = (y1.saturating_sub(y0)).max(0);
     Rect {
@@ -496,7 +492,8 @@ fn build_scene_node(
             let placeholder = committed
                 .and_then(|n| get_str_prop(n, "placeholder"))
                 .unwrap_or_default();
-            let bound = committed.is_some_and(|n| matches!(get_prop(n, "value"), Some(PropValue::State(_))));
+            let bound = committed
+                .is_some_and(|n| matches!(get_prop(n, "value"), Some(PropValue::State(_))));
             let mut events = Vec::new();
             if let Some(n) = committed {
                 for name in ["on_input", "on_submit", "on_focus"] {
@@ -561,10 +558,7 @@ fn build_scene_node(
 }
 
 fn get_prop<'a>(node: &'a Node, name: &str) -> Option<&'a PropValue> {
-    node.props
-        .iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v)
+    node.props.iter().find(|(k, _)| k == name).map(|(_, v)| v)
 }
 
 fn has_prop(node: &Node, name: &str) -> bool {

@@ -84,6 +84,16 @@ Unicode-table code is modified.
    generated table (run 2026-12-19); 9E-impl's TXT suite re-checks line-break behaviour
    through the engine.
 
+7. **`libm`: workspace member list pruned to the vendored tree (hygiene F-03,
+   2026-12-19).** Upstream's `[workspace]` declares `crates/compiler-builtins-smoke-test`,
+   `crates/libm-bench`, `crates/libm-macros`, `crates/libm-test`, and
+   `crates/musl-math-sys` as `members`/`default-members`; patch 2 does not vendor
+   those directories, and a manifest naming missing members breaks `cargo metadata`
+   for path-dependency consumers (`cargo fmt --all` failed before formatting
+   anything). The lists are pruned to `members = []` so `libm` stays a standalone
+   single-package workspace. No package, source, feature, or dependency line is
+   changed.
+
 Re-vendoring is a deliberate act: fetch the pinned tag, apply exactly the patches above, and
 update the table. `MetricsId` digests (9E) must change whenever any of these bytes change.
 

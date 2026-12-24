@@ -14,14 +14,11 @@ pub mod animation;
 pub mod stack;
 
 pub use animation::{
-    Animation, AnimationClock, Easing, PERMILLE_MAX, TransitionKind,
-    TransitionState, TransitionTransform, TransitionTransforms, lerp_i32,
-    lerp_u32, step_progress_permille, transition_transforms,
+    Animation, AnimationClock, Easing, PERMILLE_MAX, TransitionKind, TransitionState,
+    TransitionTransform, TransitionTransforms, lerp_i32, lerp_u32, step_progress_permille,
+    transition_transforms,
 };
-pub use stack::{
-    NAV_VERSION, NavOutcome, NavStack, ROUTE_SLOT, RouteEntry, RouteId,
-    RouteParams,
-};
+pub use stack::{NAV_VERSION, NavOutcome, NavStack, ROUTE_SLOT, RouteEntry, RouteId, RouteParams};
 
 #[cfg(test)]
 mod tests;

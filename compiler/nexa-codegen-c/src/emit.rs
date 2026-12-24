@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use nexa_ast::ParamMode;
 use nexa_codegen::{
     ArtifactKind, CodegenOptions, E_CODEGEN, E_UNSUPPORTED_PROFILE, OverflowMode,
     module_unavailable_message,
@@ -54,12 +55,9 @@ pub fn emit_c11(
         tmp_counter: 0,
         state_interior_diagnostics: BTreeSet::new(),
         composed: BTreeMap::new(),
+        partial_drop_roots: BTreeMap::new(),
     };
     emitter.check_supported();
-    if emitter.diagnostics.has_errors() {
-        return Err(emitter.diagnostics);
-    }
-    emitter.check_enum_payloads();
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
@@ -67,6 +65,7 @@ pub fn emit_c11(
     if emitter.diagnostics.has_errors() {
         return Err(emitter.diagnostics);
     }
+    emitter.collect_partial_drop_roots();
     emitter.emit_program();
     emitter.check_state_handle_types();
     if emitter.diagnostics.has_errors() {
@@ -99,6 +98,8 @@ struct CEmitter<'a> {
     /// Composed component functions called from a component body whose
     /// properties can be re-delivered by the runtime (see `composed_shape`).
     composed: BTreeMap<u32, ComposedShape>,
+    /// Per-function ownership bits used only by P1.1 static aggregate moves.
+    partial_drop_roots: BTreeMap<MirFnId, BTreeMap<LocalId, Vec<PartialDropLeaf>>>,
 }
 
 /// How a composed component's property reaches its render function.
@@ -125,6 +126,13 @@ struct ComposedShape {
     /// Property passing mode and the C type of the stored field, in
     /// declaration order (the hidden `__ctx` is excluded).
     props: Vec<(PropPass, String)>,
+}
+
+#[derive(Clone, Debug)]
+struct PartialDropLeaf {
+    /// Static field projections from the local root to this drop unit.
+    path: Vec<(usize, MirTyId)>,
+    ty: MirTyId,
 }
 
 impl<'a> CEmitter<'a> {
@@ -211,89 +219,10 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    /// Temporary 9B.1d workaround: refuse enum declarations with non-Copy
-    /// payloads before C emission. The Core frontend currently loses ownership
-    /// information for these enums (see the cleanup report), so emitting them
-    /// can duplicate owners or leak them during match/bind lowering.
-    ///
-    /// MIR retains only demand-driven, monomorphized ADTs. Consequently this
-    /// validates every retained user enum that can reach generated code, but
-    /// an entirely unused source declaration never reaches this backend and is
-    /// not rejected. Builtin/opaque ADTs are excluded because they have no
-    /// user declaration span and retain their existing diagnostic paths.
-    /// Remove this gate together with the separately tracked Core sema/HIR/MIR
-    /// enum ownership fix; do not move the check into a frozen frontend stage
-    /// as part of this workaround.
-    fn check_enum_payloads(&mut self) {
-        let mut rejected_decls = BTreeSet::new();
-        for adt in &self.program.types.adts {
-            if adt.kind != AdtKind::Enum
-                || adt.role != AdtRole::User
-                || !adt.variants.iter().any(|variant| {
-                    variant
-                        .fields
-                        .iter()
-                        .any(|&ty| !self.enum_payload_is_copy(ty, &mut BTreeSet::new()))
-                })
-                || !rejected_decls.insert((adt.span.file, adt.span.start, adt.span.end))
-            {
-                continue;
-            }
-            self.err(
-                E_CODEGEN,
-                adt.span,
-                "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now",
-            );
-        }
-    }
-
-    /// Structural Copy check for an enum payload. MIR's nominal `is_copy`
-    /// flag intentionally does not classify every drop-free user aggregate as
-    /// Copy (for example, the existing `Shape::Box(Rect)` native example).
-    /// Accept those aggregates only when every nested field is also safe;
-    /// owned values, custom Drop, opaque values, and unsupported non-Copy
-    /// types remain rejected. The visiting set makes recursive ADTs fail
-    /// closed instead of recursing forever.
-    fn enum_payload_is_copy(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
-        if self.types().is_copy(ty) {
-            return true;
-        }
-        if !visiting.insert(ty) {
-            return false;
-        }
-        let result = match self.types().get(ty) {
-            MirTy::Tuple(fields) => fields
-                .iter()
-                .all(|&field| self.enum_payload_is_copy(field, visiting)),
-            MirTy::Array(inner, _) | MirTy::Range(inner) => {
-                self.enum_payload_is_copy(*inner, visiting)
-            }
-            MirTy::Adt(id) => {
-                let adt = self.types().adt(*id);
-                adt.role != AdtRole::Opaque
-                    && adt.drop_fn.is_none()
-                    && adt
-                        .fields
-                        .iter()
-                        .all(|field| self.enum_payload_is_copy(field.ty, visiting))
-                    && adt.variants.iter().all(|variant| {
-                        variant
-                            .fields
-                            .iter()
-                            .all(|&field| self.enum_payload_is_copy(field, visiting))
-                    })
-            }
-            _ => false,
-        };
-        visiting.remove(&ty);
-        result
-    }
-
     /// Whether an owned State payload structurally contains an enum that is
-    /// not Copy. This is deliberately separate from `check_enum_payloads`:
-    /// the older user-declaration workaround stays unchanged, while this
-    /// additive check closes the builtin Option/Result gap at the State
-    /// operation that would otherwise transfer or lend the payload.
+    /// not Copy. This State-operation fence is deliberately separate from
+    /// ordinary enum-match support: P0.1 removes the blanket user-enum
+    /// declaration gate, but does not expand State operations to these payloads.
     fn state_payload_contains_non_copy_enum(
         &self,
         ty: MirTyId,
@@ -409,12 +338,25 @@ impl<'a> CEmitter<'a> {
     /// A State handle can occur in a signature without any slot or operation.
     /// Check retained State instantiations as a final backstop as well.
     fn check_state_handle_types(&mut self) {
-        let handles: Vec<_> = self.program.types.adts.iter()
+        let handles: Vec<_> = self
+            .program
+            .types
+            .adts
+            .iter()
             .filter(|adt| adt.source_def == Some(DEF_UI_STATE))
-            .filter_map(|adt| adt.type_args.first().copied().map(|payload| (adt.id, payload, adt.span)))
+            .filter_map(|adt| {
+                adt.type_args
+                    .first()
+                    .copied()
+                    .map(|payload| (adt.id, payload, adt.span))
+            })
             .collect();
         for (id, payload, fallback) in handles {
-            let span = self.program.functions.iter().flat_map(|f| f.locals.iter())
+            let span = self
+                .program
+                .functions
+                .iter()
+                .flat_map(|f| f.locals.iter())
                 .find(|local| matches!(self.types().get(local.ty), MirTy::Adt(aid) if *aid == id))
                 .map_or(fallback, |local| local.span);
             self.check_state_interior_payload(payload, span);
@@ -510,8 +452,7 @@ impl<'a> CEmitter<'a> {
         match self.types().get(tid) {
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(*aid);
-                adt.role == AdtRole::Opaque
-                    && adt.display_name.split('<').next() == Some("Node")
+                adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Node")
             }
             _ => false,
         }
@@ -539,10 +480,13 @@ impl<'a> CEmitter<'a> {
             MirTy::Adt(aid) if self.is_ui_handle_adt(aid) => true,
             MirTy::Adt(aid) => {
                 let adt = self.types().adt(aid).clone();
-                adt.fields.iter().any(|f| self.contains_ui_handle(f.ty, seen))
-                    || adt.variants.iter().any(|v| {
-                        v.fields.iter().any(|&f| self.contains_ui_handle(f, seen))
-                    })
+                adt.fields
+                    .iter()
+                    .any(|f| self.contains_ui_handle(f.ty, seen))
+                    || adt
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|&f| self.contains_ui_handle(f, seen)))
             }
             _ => false,
         }
@@ -550,8 +494,7 @@ impl<'a> CEmitter<'a> {
 
     fn is_ui_handler_adt(&self, aid: AdtId) -> bool {
         let adt = self.types().adt(aid);
-        adt.role == AdtRole::Opaque
-            && adt.display_name.split('<').next() == Some("Handler")
+        adt.role == AdtRole::Opaque && adt.display_name.split('<').next() == Some("Handler")
     }
 
     /// [`Self::is_ui_handle_adt`] for a type id.
@@ -714,28 +657,28 @@ impl<'a> CEmitter<'a> {
         } else {
             expr.to_string()
         };
-        if let MirTy::Adt(aid) = *self.types().get(base) {
-            if self.types().adt(aid).role == AdtRole::Option {
-                let Some(payload_ty) = self
-                    .types()
-                    .adt(aid)
-                    .variants
-                    .get(1)
-                    .and_then(|v| v.fields.first().copied())
-                else {
-                    self.err(
-                        E_CODEGEN,
-                        span,
-                        "option prop has no payload type".to_string(),
-                    );
-                    return None;
-                };
-                let payload_expr = format!("({ve}).data.v1.f0");
-                let (kind, init) = self.ui_val_init(&payload_expr, payload_ty, span)?;
-                return Some(format!(
-                    "(({ve}).tag != 0u ? (nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }} : (nx_ui_prop){{ \"{pname}\", NX_UIV_NONE, {{ {{0}} }} }})"
-                ));
-            }
+        if let MirTy::Adt(aid) = *self.types().get(base)
+            && self.types().adt(aid).role == AdtRole::Option
+        {
+            let Some(payload_ty) = self
+                .types()
+                .adt(aid)
+                .variants
+                .get(1)
+                .and_then(|v| v.fields.first().copied())
+            else {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "option prop has no payload type".to_string(),
+                );
+                return None;
+            };
+            let payload_expr = format!("({ve}).data.v1.f0");
+            let (kind, init) = self.ui_val_init(&payload_expr, payload_ty, span)?;
+            return Some(format!(
+                "(({ve}).tag != 0u ? (nx_ui_prop){{ \"{pname}\", {kind}, {{ {init} }} }} : (nx_ui_prop){{ \"{pname}\", NX_UIV_NONE, {{ {{0}} }} }})"
+            ));
         }
         let (kind, init) = self.ui_val_init(expr, ty, span)?;
         Some(format!(
@@ -746,11 +689,7 @@ impl<'a> CEmitter<'a> {
     /// Emits an escaping handler's per-closure erase adapter and returns the
     /// adapter name plus optional generated env-drop callback. The runtime
     /// copies the stack-local env passed at the create site.
-    fn ui_handler_glue(
-        &mut self,
-        closure_ty: MirTyId,
-        span: Span,
-    ) -> Option<(String, String)> {
+    fn ui_handler_glue(&mut self, closure_ty: MirTyId, span: Span) -> Option<(String, String)> {
         let cid = match *self.types().get(closure_ty) {
             MirTy::Closure(cid) => cid,
             _ => {
@@ -961,21 +900,12 @@ impl<'a> CEmitter<'a> {
             );
             return None;
         }
-        // This is deliberately the payload T, not dest_ty (R). `with` lends
-        // the slot through a synchronous const pointer and does not memcpy the
-        // payload, so it does not need the Copy guard. The additive enum gate
-        // still applies. `update` remains Copy-only pending its separate
-        // mutable-lifecycle work.
-        if !update && !self.check_state_enum_payload(method, slot_ty, span) {
-            return None;
-        }
-        if update && !self.types().is_copy(slot_ty) {
-            let payload = self.types().format(slot_ty);
-            self.err(
-                E_CODEGEN,
-                span,
-                format!("State<T>::{method} requires a Copy payload; T = {payload} is not Copy"),
-            );
+        // This is deliberately the payload T, not dest_ty (R). `with` and
+        // `update` lend the slot through synchronous pointers and do not
+        // memcpy the payload. Keep the recursive State enum gate on both
+        // operations; non-Copy update reassignment is separately bounded by
+        // the committed 10.5f Core/MIR Drop-before-write proof.
+        if !self.check_state_enum_payload(method, slot_ty, span) {
             return None;
         }
         let mut seen = BTreeSet::new();
@@ -1238,8 +1168,8 @@ impl<'a> CEmitter<'a> {
     /// Whether this session's clone glue can soundly clone `ty`. A type that
     /// needs no glue is trivially supported (bytewise copy). Supported
     /// non-trivial types are `String`, `Vec<U>`/`[U; N]`/tuples/structs whose
-    /// children are supported. Enums with owned payloads (9B.1d E0920 gate),
-    /// `Box`/`Shared`/`Mutex`/`LockGuard`, and closures are unsupported.
+    /// children are supported. Non-Copy enums have no generated clone glue;
+    /// `Box`/`Shared`/`Mutex`/`LockGuard`, and closures are also unsupported.
     /// Recursive containers are resolved co-inductively via `visiting`.
     fn clone_supported(&self, ty: MirTyId, visiting: &mut BTreeSet<MirTyId>) -> bool {
         if !self.clone_needs_glue(ty, &mut BTreeSet::new()) {
@@ -1265,6 +1195,74 @@ impl<'a> CEmitter<'a> {
         };
         visiting.remove(&ty);
         result
+    }
+
+    /// Root allowlist for ordinary builtin `.clone()`. Keep it narrower than
+    /// the helper generator's structural predicate: only String, Vec, fixed
+    /// arrays, tuples, and non-opaque structs are roots. Copy-only children
+    /// use the ordinary value-copy path. Non-Copy enums and unsupported child
+    /// shapes remain E0801-gated, even where no glue would otherwise be needed.
+    fn ordinary_clone_root_supported(&self, ty: MirTyId) -> bool {
+        let mut visiting = BTreeSet::new();
+        match self.types().get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, &mut visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, &mut visiting)),
+            MirTy::Adt(aid) => {
+                let adt = self.types().adt(aid);
+                adt.kind == AdtKind::Struct
+                    && adt.role != AdtRole::Opaque
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.ordinary_clone_child_supported(field.ty, &mut visiting))
+            }
+            _ => false,
+        }
+    }
+
+    /// Child predicate for ordinary clone roots. Do not treat an empty closure
+    /// as a Clone child: closures remain outside this ordinary-owned allowlist.
+    fn ordinary_clone_child_supported(
+        &self,
+        ty: MirTyId,
+        visiting: &mut BTreeSet<MirTyId>,
+    ) -> bool {
+        if matches!(self.types().get(ty), MirTy::Closure(_)) {
+            return false;
+        }
+        if self.types().is_copy(ty) {
+            return true;
+        }
+        if !visiting.insert(ty) {
+            return true;
+        }
+        let supported = match self.types().get(ty).clone() {
+            MirTy::String => true,
+            MirTy::Vec(elem) | MirTy::Array(elem, _) => {
+                self.ordinary_clone_child_supported(elem, visiting)
+            }
+            MirTy::Tuple(fields) => fields
+                .iter()
+                .all(|&field| self.ordinary_clone_child_supported(field, visiting)),
+            MirTy::Adt(aid) if self.is_ui_handler_adt(aid) => true,
+            MirTy::Adt(aid) if !self.is_ui_handle_adt(aid) => {
+                let adt = self.types().adt(aid);
+                adt.kind == AdtKind::Struct
+                    && adt.role != AdtRole::Opaque
+                    && adt
+                        .fields
+                        .iter()
+                        .all(|field| self.ordinary_clone_child_supported(field.ty, visiting))
+            }
+            _ => false,
+        };
+        visiting.remove(&ty);
+        supported
     }
 
     /// Monomorphized types that receive a clone fn: those that need glue and
@@ -1710,6 +1708,11 @@ impl<'a> CEmitter<'a> {
                 let ft = self.c_ty(f.ty);
                 let _ = writeln!(self.out, "    {ft} f{i};");
             }
+            for (i, f) in cl.env_fields.iter().enumerate() {
+                if self.types().needs_drop(f.ty) {
+                    let _ = writeln!(self.out, "    bool _owned{i};");
+                }
+            }
         }
         self.out.push_str("};\n");
         self.leave_def(&key);
@@ -1843,7 +1846,10 @@ impl<'a> CEmitter<'a> {
                 let cl = self.types().closure(cid).clone();
                 for (i, f) in cl.env_fields.iter().enumerate() {
                     if self.types().needs_drop(f.ty) {
-                        let _ = writeln!(self.out, "    nx_drop_{}(&p->f{i});", f.ty.0);
+                        let _ = writeln!(self.out, "    if (p->_owned{i}) {{");
+                        let _ = writeln!(self.out, "        p->_owned{i} = false;");
+                        let _ = writeln!(self.out, "        nx_drop_{}(&p->f{i});", f.ty.0);
+                        self.out.push_str("    }\n");
                     }
                 }
             }
@@ -1978,10 +1984,10 @@ impl<'a> CEmitter<'a> {
                     defs.entry(place.local).or_default().push(entry);
                 }
             }
-            if let Some(term) = &bb.terminator {
-                if let TerminatorKind::Call { destination, .. } = &term.kind {
-                    defs.entry(destination.local).or_default().push(None);
-                }
+            if let Some(term) = &bb.terminator
+                && let TerminatorKind::Call { destination, .. } = &term.kind
+            {
+                defs.entry(destination.local).or_default().push(None);
             }
         }
         let single = |l: LocalId| -> Option<&Rvalue> {
@@ -2238,6 +2244,351 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    fn collect_partial_drop_roots(&mut self) {
+        let mut functions = BTreeMap::new();
+        for f in &self.program.functions {
+            let mut candidate_roots = BTreeSet::new();
+            for block in &f.blocks {
+                for statement in &block.statements {
+                    if let StatementKind::Assign(_, rvalue) = &statement.kind {
+                        self.collect_partial_move_roots_in_rvalue(f, rvalue, &mut candidate_roots);
+                    }
+                }
+                if let Some(terminator) = &block.terminator {
+                    self.collect_partial_move_roots_in_terminator(
+                        f,
+                        &terminator.kind,
+                        &mut candidate_roots,
+                    );
+                }
+            }
+
+            let mut roots = BTreeMap::new();
+            for local in candidate_roots {
+                let Some(decl) = f.locals.get(local.0 as usize) else {
+                    continue;
+                };
+                let leaves = self.partial_drop_leaves(decl.ty);
+                if !leaves.is_empty() {
+                    roots.insert(local, leaves);
+                }
+            }
+            functions.insert(f.id, roots);
+        }
+        self.partial_drop_roots = functions;
+    }
+
+    fn collect_partial_move_roots_in_rvalue(
+        &self,
+        f: &MirFn,
+        rvalue: &Rvalue,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let mut record = |operand: &Operand| self.record_partial_move_root(f, operand, roots);
+        match rvalue {
+            Rvalue::Use(operand) | Rvalue::UnaryOp(_, operand) => record(operand),
+            Rvalue::BinaryOp(_, left, right) => {
+                record(left);
+                record(right);
+            }
+            Rvalue::Cast { operand, .. } => record(operand),
+            Rvalue::Aggregate(_, operands) => {
+                for operand in operands {
+                    record(operand);
+                }
+            }
+            Rvalue::Ref { .. }
+            | Rvalue::AddressOf { .. }
+            | Rvalue::Discriminant(_)
+            | Rvalue::Len(_) => {}
+        }
+    }
+
+    fn collect_partial_move_roots_in_terminator(
+        &self,
+        f: &MirFn,
+        terminator: &TerminatorKind,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let mut record = |operand: &Operand| self.record_partial_move_root(f, operand, roots);
+        match terminator {
+            TerminatorKind::SwitchInt { discr, .. } => record(discr),
+            TerminatorKind::Call { func, args, .. } => {
+                if let Callee::Indirect(operand) = func {
+                    record(operand);
+                }
+                for operand in args {
+                    record(operand);
+                }
+            }
+            TerminatorKind::Assert { cond, .. } => record(cond),
+            TerminatorKind::Abort { msg } => record(msg),
+            TerminatorKind::Suspend { value, .. } => record(value),
+            TerminatorKind::Goto { .. } | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+        }
+    }
+
+    fn record_partial_move_root(
+        &self,
+        f: &MirFn,
+        operand: &Operand,
+        roots: &mut BTreeSet<LocalId>,
+    ) {
+        let Operand::Move(place) = operand else {
+            return;
+        };
+        if place.projections.is_empty()
+            || !place
+                .projections
+                .iter()
+                .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        if place_ty(self.types(), f, place).is_ok_and(|ty| !self.types().is_copy(ty)) {
+            roots.insert(place.local);
+        }
+    }
+
+    fn partial_drop_leaves(&self, root_ty: MirTyId) -> Vec<PartialDropLeaf> {
+        let root_is_decomposable = match self.types().get(root_ty) {
+            MirTy::Tuple(_) => true,
+            MirTy::Adt(adt_id) => {
+                let adt = self.types().adt(*adt_id);
+                adt.kind == AdtKind::Struct && adt.drop_fn.is_none()
+            }
+            _ => false,
+        };
+        if !root_is_decomposable {
+            return Vec::new();
+        }
+        let mut leaves = Vec::new();
+        self.collect_partial_drop_leaves(root_ty, &mut Vec::new(), &mut leaves);
+        leaves
+    }
+
+    fn collect_partial_drop_leaves(
+        &self,
+        ty: MirTyId,
+        path: &mut Vec<(usize, MirTyId)>,
+        leaves: &mut Vec<PartialDropLeaf>,
+    ) {
+        if !self.types().needs_drop(ty) {
+            return;
+        }
+        match self.types().get(ty).clone() {
+            MirTy::Tuple(fields) => {
+                for (index, field_ty) in fields.into_iter().enumerate() {
+                    path.push((index, field_ty));
+                    self.collect_partial_drop_leaves(field_ty, path, leaves);
+                    path.pop();
+                }
+            }
+            MirTy::Adt(adt_id) => {
+                let adt = self.types().adt(adt_id).clone();
+                if adt.kind == AdtKind::Struct && adt.drop_fn.is_none() {
+                    for (index, field) in adt.fields.iter().enumerate() {
+                        path.push((index, field.ty));
+                        self.collect_partial_drop_leaves(field.ty, path, leaves);
+                        path.pop();
+                    }
+                } else {
+                    leaves.push(PartialDropLeaf {
+                        path: path.clone(),
+                        ty,
+                    });
+                }
+            }
+            _ => leaves.push(PartialDropLeaf {
+                path: path.clone(),
+                ty,
+            }),
+        }
+    }
+
+    fn partial_drop_flag_name(local: LocalId, leaf: &PartialDropLeaf) -> String {
+        let suffix = if leaf.path.is_empty() {
+            "root".to_string()
+        } else {
+            leaf.path
+                .iter()
+                .map(|(index, _)| format!("f{index}"))
+                .collect::<Vec<_>>()
+                .join("_")
+        };
+        format!("_nx_pmdrop_l{}_{}", local.0, suffix)
+    }
+
+    fn partial_drop_flag_expr(&self, f: &MirFn, local: LocalId, leaf: &PartialDropLeaf) -> String {
+        let name = Self::partial_drop_flag_name(local, leaf);
+        if f.async_frame.is_some() {
+            format!("fr->{name}")
+        } else {
+            name
+        }
+    }
+
+    fn partial_drop_leaf_place(local: LocalId, leaf: &PartialDropLeaf) -> Place {
+        let mut place = Place::local(local);
+        for &(index, ty) in &leaf.path {
+            place.projections.push(Projection::Field(index, ty));
+        }
+        place
+    }
+
+    fn is_take_parameter(f: &MirFn, local: LocalId) -> bool {
+        let index = local.0 as usize;
+        index > 0
+            && index <= f.arg_count
+            && f.locals
+                .get(index)
+                .is_some_and(|decl| decl.mode == Some(ParamMode::Take))
+    }
+
+    fn emit_partial_drop_flag_declarations(&mut self, f: &MirFn, in_frame: bool) {
+        let roots = self
+            .partial_drop_roots
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_default();
+        for (local, leaves) in roots {
+            for leaf in leaves {
+                let name = Self::partial_drop_flag_name(local, &leaf);
+                if in_frame {
+                    let _ = writeln!(self.out, "    bool {name};");
+                } else {
+                    let _ = writeln!(self.out, "    bool {name} = false;");
+                }
+            }
+        }
+    }
+
+    fn emit_partial_drop_flags_for_take_params(&mut self, f: &MirFn) {
+        let roots = self
+            .partial_drop_roots
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_default();
+        for (local, leaves) in roots {
+            if Self::is_take_parameter(f, local) {
+                for leaf in leaves {
+                    let flag = self.partial_drop_flag_expr(f, local, &leaf);
+                    let _ = writeln!(self.out, "    {flag} = true;");
+                }
+            }
+        }
+    }
+
+    fn emit_partial_drop_flags_initialized(&mut self, f: &MirFn, local: LocalId) {
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&local))
+            .cloned()
+        else {
+            return;
+        };
+        for leaf in leaves {
+            let flag = self.partial_drop_flag_expr(f, local, &leaf);
+            let _ = writeln!(self.out, "    {flag} = true;");
+        }
+    }
+
+    fn emit_partial_drop_flags_initialized_for_write(&mut self, f: &MirFn, place: &Place) {
+        if place.is_local() {
+            self.emit_partial_drop_flags_initialized(f, place.local);
+            return;
+        }
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&place.local))
+            .cloned()
+        else {
+            return;
+        };
+        if !place
+            .projections
+            .iter()
+            .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        let assigned_path: Vec<usize> = place
+            .projections
+            .iter()
+            .filter_map(|projection| match projection {
+                Projection::Field(index, _) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if leaf_path.starts_with(&assigned_path) {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = true;");
+            }
+        }
+    }
+
+    fn emit_partial_drop_flags_cleared_for_move(&mut self, f: &MirFn, place: &Place) {
+        let Some(leaves) = self
+            .partial_drop_roots
+            .get(&f.id)
+            .and_then(|roots| roots.get(&place.local))
+            .cloned()
+        else {
+            return;
+        };
+        if place.is_local() {
+            for leaf in leaves {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = false;");
+            }
+            return;
+        }
+        if !place
+            .projections
+            .iter()
+            .all(|projection| matches!(projection, Projection::Field(..)))
+        {
+            return;
+        }
+        let moved_path: Vec<usize> = place
+            .projections
+            .iter()
+            .filter_map(|projection| match projection {
+                Projection::Field(index, _) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if leaf_path.starts_with(&moved_path) {
+                let flag = self.partial_drop_flag_expr(f, place.local, &leaf);
+                let _ = writeln!(self.out, "    {flag} = false;");
+            }
+        }
+    }
+
+    fn emit_partial_drop_leaves(
+        &mut self,
+        f: &MirFn,
+        local: LocalId,
+        leaves: &[PartialDropLeaf],
+        indent: &str,
+    ) {
+        for leaf in leaves {
+            let flag = self.partial_drop_flag_expr(f, local, leaf);
+            let place = Self::partial_drop_leaf_place(local, leaf);
+            let value = self.emit_place(f, &place);
+            let _ = writeln!(self.out, "{indent}if ({flag}) {{");
+            let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({value}));", leaf.ty.0);
+            let _ = writeln!(self.out, "{indent}    {flag} = false;");
+            let _ = writeln!(self.out, "{indent}}}");
+        }
+    }
+
     fn emit_fn_def(&mut self, f: &MirFn) {
         self.reset_line_directive();
         self.emit_line_directive(f.span);
@@ -2253,6 +2604,8 @@ impl<'a> CEmitter<'a> {
             let lt = self.c_ty(l.ty);
             let _ = writeln!(self.out, "    {lt} _l{} = {{0}};", l.id.0);
         }
+        self.emit_partial_drop_flag_declarations(f, false);
+        self.emit_partial_drop_flags_for_take_params(f);
         if let Some(ctx) = self.component_context(f) {
             // Local initialization is emitter bookkeeping; this is the first
             // executable component operation and precedes slots/view reads.
@@ -2275,17 +2628,27 @@ impl<'a> CEmitter<'a> {
         match &stmt.kind {
             StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
             StatementKind::Drop(place) => {
-                if let Ok(pty) = place_ty(self.types(), f, place)
+                if place.is_local()
+                    && let Some(leaves) = self
+                        .partial_drop_roots
+                        .get(&f.id)
+                        .and_then(|roots| roots.get(&place.local))
+                        .cloned()
+                {
+                    self.emit_partial_drop_leaves(f, place.local, &leaves, "    ");
+                } else if let Ok(pty) = place_ty(self.types(), f, place)
                     && self.types().needs_drop(pty)
                 {
                     let p = self.emit_place(f, place);
                     let _ = writeln!(self.out, "    nx_drop_{}(&({p}));", pty.0);
+                    self.emit_partial_drop_flags_cleared_for_move(f, place);
                 }
             }
             StatementKind::Assign(place, rv) => {
                 let lhs = self.emit_place(f, place);
                 let rhs = self.emit_rvalue(f, rv, stmt.span);
                 let _ = writeln!(self.out, "    {lhs} = {rhs};");
+                self.emit_partial_drop_flags_initialized_for_write(f, place);
             }
         }
     }
@@ -2423,7 +2786,11 @@ impl<'a> CEmitter<'a> {
                 };
                 let out_c = self.c_ty(out_ty);
                 let Some(af) = f.async_frame.as_ref() else {
-                    self.err(E_CODEGEN, term.span, "`await` outside an async fn".to_string());
+                    self.err(
+                        E_CODEGEN,
+                        term.span,
+                        "`await` outside an async fn".to_string(),
+                    );
                     return;
                 };
                 let taken = af.state_count;
@@ -2436,10 +2803,10 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "    if (fr->await_{state}.poll(fr->await_{state}.frame, false) == NX_UI_TASK_PENDING) return NX_UI_TASK_PENDING;"
                 );
-                let _ = writeln!(
-                    self.out,
-                    "    {dst} = *({out_c} *)fr->await_{state}.out;"
-                );
+                let _ = writeln!(self.out, "    {dst} = *({out_c} *)fr->await_{state}.out;");
+                if destination.is_local() {
+                    self.emit_partial_drop_flags_initialized(f, destination.local);
+                }
                 // The output is moved out; mark the callee frame TAKEN so its
                 // drop glue frees the frame without dropping the output again.
                 let _ = writeln!(
@@ -2542,6 +2909,7 @@ impl<'a> CEmitter<'a> {
             let lt = self.c_ty(l.ty);
             let _ = writeln!(self.out, "    {lt} _l{};", l.id.0);
         }
+        self.emit_partial_drop_flag_declarations(f, true);
         for &(i, inner) in &value_params {
             let vt = self.c_ty(inner);
             let _ = writeln!(self.out, "    {vt} _v{i};");
@@ -2552,10 +2920,7 @@ impl<'a> CEmitter<'a> {
         }
         self.out.push_str("};\n");
 
-        let _ = writeln!(
-            self.out,
-            "static int {poll}(void *env, bool cancelled);"
-        );
+        let _ = writeln!(self.out, "static int {poll}(void *env, bool cancelled);");
         let _ = writeln!(self.out, "static void {drop_name}(void *env);");
 
         // Poll: entry dispatch on the saved state.
@@ -2606,7 +2971,19 @@ impl<'a> CEmitter<'a> {
         let flags: Vec<(LocalId, LocalId)> = af.drop_flags.clone();
         for &(local, flag) in flags.iter().rev() {
             let lty = f.locals[local.0 as usize].ty;
-            if self.types().needs_drop(lty) {
+            if !self.types().needs_drop(lty) {
+                continue;
+            }
+            if let Some(leaves) = self
+                .partial_drop_roots
+                .get(&f.id)
+                .and_then(|roots| roots.get(&local))
+                .cloned()
+            {
+                let _ = writeln!(self.out, "    if (fr->_l{}) {{", flag.0);
+                self.emit_partial_drop_leaves(f, local, &leaves, "        ");
+                self.out.push_str("    }\n");
+            } else {
                 let _ = writeln!(
                     self.out,
                     "    if (fr->_l{}) nx_drop_{}(&fr->_l{});",
@@ -2654,6 +3031,7 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(self.out, "    fr->_l{} = 1;", flag.0);
             }
         }
+        self.emit_partial_drop_flags_for_take_params(f);
         let _ = writeln!(
             self.out,
             "    {fut_c} r = {{ {poll}, {drop_name}, fr, (void *)&fr->_l0, sizeof(struct {frame}) }};"
@@ -2691,16 +3069,16 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    /// Conservatively detect an owned operand originating in a partial
-    /// aggregate move. The lowerer materializes call operands in fresh locals,
-    /// so inspect their MIR `Use(Move(place))` definitions transitively rather
-    /// than only the final runtime-call operand.
-    fn is_partial_move_operand(&self, f: &MirFn, operand: &Operand) -> bool {
-        fn projected_field(place: &Place) -> bool {
+    /// Conservatively detect an owned operand originating in a partial move
+    /// that is still outside P1.1's static-Field support. The lowerer
+    /// materializes call operands in fresh locals, so inspect its
+    /// `Use(Move(place))` definitions transitively, not just the final operand.
+    fn is_unsupported_partial_move_operand(&self, f: &MirFn, operand: &Operand) -> bool {
+        fn has_unsupported_projection(place: &Place) -> bool {
             place.projections.iter().any(|projection| {
                 matches!(
                     projection,
-                    Projection::Field(..) | Projection::VariantField { .. } | Projection::Index(..)
+                    Projection::Deref | Projection::VariantField { .. } | Projection::Index(..)
                 )
             })
         }
@@ -2708,14 +3086,14 @@ impl<'a> CEmitter<'a> {
         let Operand::Move(place) = operand else {
             return false;
         };
-        if projected_field(place) {
+        if has_unsupported_projection(place) {
             return true;
         }
         if !place.projections.is_empty() {
             return false;
         }
 
-        let mut partial_locals = BTreeSet::new();
+        let mut unsupported_locals = BTreeSet::new();
         let mut changed = true;
         while changed {
             changed = false;
@@ -2728,14 +3106,15 @@ impl<'a> CEmitter<'a> {
                 if !target.projections.is_empty() {
                     continue;
                 }
-                let source_is_partial = projected_field(source)
-                    || (source.projections.is_empty() && partial_locals.contains(&source.local));
-                if source_is_partial && partial_locals.insert(target.local) {
+                let source_is_unsupported = has_unsupported_projection(source)
+                    || (source.projections.is_empty()
+                        && unsupported_locals.contains(&source.local));
+                if source_is_unsupported && unsupported_locals.insert(target.local) {
                     changed = true;
                 }
             }
         }
-        partial_locals.contains(&place.local)
+        unsupported_locals.contains(&place.local)
     }
 
     fn emit_call(
@@ -2747,17 +3126,67 @@ impl<'a> CEmitter<'a> {
         target: Option<BlockId>,
         span: Span,
     ) {
+        if let Callee::Runtime(RuntimeOp::OrdinaryClone { ty }) = func {
+            let result_ty = place_ty(self.types(), f, dest).unwrap_or(MirTyId(u32::MAX));
+            let source_ty = args
+                .first()
+                .and_then(|source| operand_ty(self.types(), f, source).ok());
+            let source_is_shared_ref = matches!(args.first(), Some(Operand::Copy(_)))
+                && source_ty.is_some_and(
+                    |source_ty| matches!(self.types().get(source_ty), MirTy::Ref(inner) if inner == ty),
+                );
+            let fresh_local = dest.is_local()
+                && f.locals
+                    .get(dest.local.0 as usize)
+                    .is_some_and(|local| local.ownership.is_temp);
+            if !fresh_local {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone result must target a fresh MIR temporary",
+                );
+                return;
+            }
+            if result_ty != *ty {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone MIR result and destination types differ",
+                );
+                return;
+            }
+            if args.len() != 1 || !source_is_shared_ref {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "ordinary clone expects exactly one shared-reference source of its result type",
+                );
+                return;
+            }
+            if !self.ordinary_clone_root_supported(*ty)
+                || (self.clone_needs_glue(*ty, &mut BTreeSet::new())
+                    && !self.clone_supported(*ty, &mut BTreeSet::new()))
+            {
+                let clone_ty = self.types().format(*ty);
+                self.err(
+                    E_UNSUPPORTED_PROFILE,
+                    span,
+                    format!("ordinary `.clone()` does not support type `{clone_ty}`"),
+                );
+                return;
+            }
+        }
         if matches!(
             func,
             Callee::Runtime(RuntimeOp::UiStateSet | RuntimeOp::UiStateReplace)
         ) && args
             .get(1)
-            .is_some_and(|value| self.is_partial_move_operand(f, value))
+            .is_some_and(|value| self.is_unsupported_partial_move_operand(f, value))
         {
             self.err(
                 E_CODEGEN,
                 span,
-                "E0920: State::set/replace cannot consume a partial move from an aggregate field; move a whole owned value instead (Core drop-flag limitation)".to_string(),
+                "E0920: State::set/replace cannot consume an unsupported partial move through an enum, index, or dereference path; use a supported static Field move or move a whole owned value instead (Core drop-flag limitation)".to_string(),
             );
             return;
         }
@@ -2866,6 +3295,9 @@ impl<'a> CEmitter<'a> {
             Callee::Runtime(op) => {
                 self.emit_runtime_call(op, &arg_vars, &dst, dest_ty, span);
             }
+        }
+        if dest.is_local() {
+            self.emit_partial_drop_flags_initialized(f, dest.local);
         }
         if let Some(bb) = target {
             let _ = writeln!(self.out, "    goto bb{};", bb.0);
@@ -3056,6 +3488,18 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "    (void)atomic_fetch_add(&({r})->hdr->count, 1); {dst} = (({sct}){{ ({r})->hdr }});"
                 );
+            }
+            RuntimeOp::OrdinaryClone { ty } => {
+                let source = &args[0].0;
+                if self.clone_needs_glue(*ty, &mut BTreeSet::new()) {
+                    let clone = self.clone_fn_name(*ty);
+                    let _ = writeln!(
+                        self.out,
+                        "    {clone}((void *)({source}), (void *)&({dst}));"
+                    );
+                } else {
+                    let _ = writeln!(self.out, "    {dst} = *({source});");
+                }
             }
             RuntimeOp::MutexNew(elem) => {
                 let et = self.c_ty(*elem);
@@ -3249,7 +3693,8 @@ impl<'a> CEmitter<'a> {
                 // exactly once per (instance, ordinal) (§9.3.1).
                 let (c, ord) = (&args[0].0, &args[1].0);
                 let clo = &args[2].0;
-                let cid = match *self.types().get(args[2].1) {
+                let closure_ty = args[2].1;
+                let cid = match *self.types().get(closure_ty) {
                     MirTy::Closure(cid) => cid,
                     _ => {
                         self.err(
@@ -3288,6 +3733,9 @@ impl<'a> CEmitter<'a> {
                     self.out,
                     "      if (nx_ui_state_is_fresh(_ss{h})) {{ {retc} _sv{h} = {call}; nx_ui_state_initialize(_ss{h}, &_sv{h}, sizeof({retc})); }}"
                 );
+                if self.types().needs_drop(closure_ty) {
+                    let _ = writeln!(self.out, "      nx_drop_{}(&({clo}));", closure_ty.0);
+                }
                 let _ = writeln!(self.out, "      {dst} = _ss{h}; }}");
             }
             RuntimeOp::UiStateGet => {
@@ -3499,6 +3947,9 @@ impl<'a> CEmitter<'a> {
                         "    if (nx_ui_state_update({st}, sizeof({tc}), {adapter}, {env}) != 0) nx_panic_cstr(\"ui state update failed\", \"{}\", {line}u);",
                         escape_c_path(&file)
                     );
+                    if self.types().needs_drop(closure) {
+                        let _ = writeln!(self.out, "    nx_drop_{}(&({clo}));", closure.0);
+                    }
                     let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
                     return;
                 }
@@ -3517,6 +3968,9 @@ impl<'a> CEmitter<'a> {
                     escape_c_path(&file),
                     line
                 );
+                if self.types().needs_drop(closure) {
+                    let _ = writeln!(self.out, "      nx_drop_{}(&({clo}));", closure.0);
+                }
                 let _ = writeln!(self.out, "      {dst} = _wo{h}; }}");
             }
             RuntimeOp::UiHandlerNew => {
@@ -3945,11 +4399,20 @@ impl<'a> CEmitter<'a> {
                 if vals.is_empty() {
                     format!("(({ct}){{0}})")
                 } else {
-                    let fields: Vec<String> = vals
+                    let mut fields: Vec<String> = vals
                         .iter()
                         .enumerate()
                         .map(|(i, v)| format!(".f{i} = {v}"))
                         .collect();
+                    let closure = self.types().closure(*cid).clone();
+                    fields.extend(
+                        closure
+                            .env_fields
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, field)| self.types().needs_drop(field.ty))
+                            .map(|(i, _)| format!("._owned{i} = true")),
+                    );
                     format!("(({ct}){{ {} }})", fields.join(", "))
                 }
             }
@@ -4021,9 +4484,72 @@ impl<'a> CEmitter<'a> {
         expr
     }
 
+    /// Identify a move rooted at one complete closure-environment field. The
+    /// returned place addresses the environment object itself so its per-field
+    /// ownership bit can be cleared before the moved value is read.
+    fn closure_capture_move_target(
+        &self,
+        f: &MirFn,
+        place: &Place,
+    ) -> Option<(ClosureId, usize, bool, Place)> {
+        if f.locals.get(1).map(|param| param.id) != Some(place.local) {
+            return None;
+        }
+        let root_ty = f.locals.get(place.local.0 as usize)?.ty;
+        let (MirTy::Ref(closure_ty) | MirTy::MutRef(closure_ty)) = self.types().get(root_ty) else {
+            return None;
+        };
+        let MirTy::Closure(cid) = self.types().get(*closure_ty) else {
+            return None;
+        };
+        if self.types().closure(*cid).call_fn != f.id {
+            return None;
+        }
+        let deref_prefix = 1usize;
+        if deref_prefix == 1 && !matches!(place.projections.first(), Some(Projection::Deref)) {
+            return None;
+        }
+        let Some(Projection::Field(field, _)) = place.projections.get(deref_prefix) else {
+            return None;
+        };
+        let env = Place {
+            local: place.local,
+            projections: place.projections[..deref_prefix].to_vec(),
+        };
+        Some((
+            *cid,
+            *field,
+            place.projections.len() == deref_prefix + 1,
+            env,
+        ))
+    }
+
     fn emit_operand(&mut self, f: &MirFn, op: &Operand) -> String {
         match op {
-            Operand::Copy(p) | Operand::Move(p) => self.emit_place(f, p),
+            Operand::Copy(place) => self.emit_place(f, place),
+            Operand::Move(place) => {
+                let value = self.emit_place(f, place);
+                if let Some((closure, field, complete, env_place)) =
+                    self.closure_capture_move_target(f, place)
+                    && let Some(captured) = self.types().closure(closure).env_fields.get(field)
+                    && self.types().needs_drop(captured.ty)
+                {
+                    if complete {
+                        let env = self.emit_place(f, &env_place);
+                        let _ = writeln!(self.out, "    ({env})._owned{field} = false;");
+                    } else if place_ty(self.types(), f, place)
+                        .is_ok_and(|ty| self.types().needs_drop(ty))
+                    {
+                        self.err(
+                            E_CODEGEN,
+                            f.span,
+                            "E0920: partial moves from a closure-environment capture remain unsupported; move the complete captured value instead (Core drop-flag limitation)".to_string(),
+                        );
+                    }
+                }
+                self.emit_partial_drop_flags_cleared_for_move(f, place);
+                value
+            }
             Operand::Constant(c) => self.emit_const(c),
         }
     }

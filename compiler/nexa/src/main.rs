@@ -78,6 +78,23 @@ pub struct GlobalOpts {
     pub bin: Option<String>,
     pub filter: Option<String>,
     pub all_clean: bool,
+    pub preview_component: Option<String>,
+    pub preview_fixture: Option<PathBuf>,
+    pub preview_mocks: Option<PathBuf>,
+    pub preview_props: Option<PathBuf>,
+    pub preview_events: Vec<String>,
+    pub preview_ticks: u64,
+    pub preview_viewport: (u32, u32),
+    pub preview_device: Option<String>,
+    pub preview_theme: String,
+    pub preview_bounds: bool,
+    pub screenshot_size: Option<String>,
+    pub screenshot_format: String,
+    pub preview_web: bool,
+    pub preview_web_serve: bool,
+    pub preview_port: Option<u16>,
+    pub studio_serve: bool,
+    pub studio_manifest: Option<PathBuf>,
 }
 
 impl Default for GlobalOpts {
@@ -114,6 +131,23 @@ impl Default for GlobalOpts {
             bin: None,
             filter: None,
             all_clean: false,
+            preview_component: None,
+            preview_fixture: None,
+            preview_mocks: None,
+            preview_props: None,
+            preview_events: Vec::new(),
+            preview_ticks: 1,
+            preview_viewport: (80, 24),
+            preview_device: None,
+            preview_theme: "nexa-light".to_string(),
+            preview_bounds: false,
+            screenshot_size: None,
+            screenshot_format: "svg".to_string(),
+            preview_web: false,
+            preview_web_serve: false,
+            preview_port: None,
+            studio_serve: false,
+            studio_manifest: None,
         }
     }
 }
@@ -153,7 +187,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "tokens" | "parse" | "fmt" | "check" | "build" | "run" | "test" | "new" | "init"
-        | "clean" | "doctor" => {
+        | "clean" | "doctor" | "preview" | "screenshot" | "studio" => {
             let opts = match parse_args(&raw[1..], accepts_positional_input(cmd)) {
                 Ok(o) => o,
                 Err(msg) => {
@@ -172,6 +206,9 @@ fn main() -> ExitCode {
                 "new" | "init" => cmd_new(cmd, &opts),
                 "clean" => cmd_clean(&opts),
                 "doctor" => cmd_doctor(&opts),
+                "preview" => require_file_then(&opts, "preview", cmd_preview),
+                "screenshot" => require_file_then(&opts, "screenshot", cmd_screenshot),
+                "studio" => require_file_then(&opts, "studio", file_mode::cmd_studio),
                 _ => unreachable!(),
             }
         }
@@ -187,7 +224,19 @@ fn main() -> ExitCode {
 fn accepts_positional_input(cmd: &str) -> bool {
     matches!(
         cmd,
-        "tokens" | "parse" | "check" | "build" | "run" | "fmt" | "test" | "clean" | "new" | "init"
+        "tokens"
+            | "parse"
+            | "check"
+            | "build"
+            | "run"
+            | "fmt"
+            | "test"
+            | "clean"
+            | "new"
+            | "init"
+            | "preview"
+            | "screenshot"
+            | "studio"
     )
 }
 
@@ -341,6 +390,92 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 let v = args.get(i).ok_or("`--filter` requires a pattern")?;
                 opts.filter = Some(v.clone());
             }
+            "--component" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--component` requires a value")?;
+                opts.preview_component = Some(v.clone());
+            }
+            "--fixture" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--fixture` requires a path")?;
+                opts.preview_fixture = Some(PathBuf::from(v));
+            }
+            "--mocks" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--mocks` requires a path")?;
+                opts.preview_mocks = Some(PathBuf::from(v));
+            }
+            "--props" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--props` requires a path")?;
+                opts.preview_props = Some(PathBuf::from(v));
+            }
+            "--event" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--event` requires kind@targets")?;
+                opts.preview_events.push(v.clone());
+            }
+            "--ticks" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--ticks` requires a number")?;
+                opts.preview_ticks = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--ticks` `{v}`"))?;
+            }
+            "--viewport" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--viewport` requires WxH")?;
+                let (w, h) = v
+                    .split_once('x')
+                    .ok_or_else(|| format!("invalid `--viewport` `{v}` (expected WxH)"))?;
+                opts.preview_viewport = (
+                    w.parse::<u32>()
+                        .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                    h.parse::<u32>()
+                        .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                );
+            }
+            "--device" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--device` requires a preset id or WxH")?;
+                opts.preview_device = Some(v.clone());
+            }
+            "--theme" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--theme` requires a built-in theme id")?;
+                opts.preview_theme = v.clone();
+            }
+            "--bounds" => opts.preview_bounds = true,
+            "--web" => opts.preview_web = true,
+            "--web-serve" => opts.preview_web_serve = true,
+            "--serve" => opts.studio_serve = true,
+            "--manifest" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--manifest` requires a path")?;
+                opts.studio_manifest = Some(PathBuf::from(v));
+            }
+            "--port" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--port` requires a number")?;
+                opts.preview_port = Some(
+                    v.parse::<u16>()
+                        .map_err(|_| format!("invalid `--port` `{v}` (expected 0-65535)"))?,
+                );
+            }
+            "--size" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--size` requires WIDTHxHEIGHT in dp")?;
+                opts.screenshot_size = Some(v.clone());
+            }
+            "--format" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--format` requires svg|png")?;
+                opts.screenshot_format = v.clone();
+            }
             "--all" => opts.all_clean = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown flag `{flag}`"));
@@ -373,6 +508,17 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
             };
         }
         "--output" => opts.output = Some(PathBuf::from(v)),
+        "--device" => opts.preview_device = Some(v.to_string()),
+        "--theme" => opts.preview_theme = v.to_string(),
+        "--size" => opts.screenshot_size = Some(v.to_string()),
+        "--format" => opts.screenshot_format = v.to_string(),
+        "--port" => {
+            opts.preview_port = Some(
+                v.parse::<u16>()
+                    .map_err(|_| format!("invalid `--port` `{v}` (expected 0-65535)"))?,
+            );
+        }
+        "--manifest" => opts.studio_manifest = Some(PathBuf::from(v)),
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
@@ -402,6 +548,27 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
         "--template" => opts.template = Some(v.to_string()),
         "--bin" => opts.bin = Some(v.to_string()),
         "--filter" => opts.filter = Some(v.to_string()),
+        "--component" => opts.preview_component = Some(v.to_string()),
+        "--fixture" => opts.preview_fixture = Some(PathBuf::from(v)),
+        "--mocks" => opts.preview_mocks = Some(PathBuf::from(v)),
+        "--props" => opts.preview_props = Some(PathBuf::from(v)),
+        "--event" => opts.preview_events.push(v.to_string()),
+        "--ticks" => {
+            opts.preview_ticks = v
+                .parse::<u64>()
+                .map_err(|_| format!("invalid `--ticks` `{v}`"))?;
+        }
+        "--viewport" => {
+            let (w, h) = v
+                .split_once('x')
+                .ok_or_else(|| format!("invalid `--viewport` `{v}` (expected WxH)"))?;
+            opts.preview_viewport = (
+                w.parse::<u32>()
+                    .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+                h.parse::<u32>()
+                    .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
+            );
+        }
         other => return Err(format!("unknown flag `{other}`")),
     }
     Ok(())
@@ -850,6 +1017,23 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         return file_mode::cmd_run(&file, opts);
     }
     let build_opts = GlobalOpts {
+        preview_component: opts.preview_component.clone(),
+        preview_fixture: opts.preview_fixture.clone(),
+        preview_mocks: opts.preview_mocks.clone(),
+        preview_props: opts.preview_props.clone(),
+        preview_events: opts.preview_events.clone(),
+        preview_ticks: opts.preview_ticks,
+        preview_viewport: opts.preview_viewport,
+        preview_device: opts.preview_device.clone(),
+        preview_theme: opts.preview_theme.clone(),
+        preview_bounds: opts.preview_bounds,
+        screenshot_size: opts.screenshot_size.clone(),
+        screenshot_format: opts.screenshot_format.clone(),
+        preview_web: opts.preview_web,
+        preview_web_serve: opts.preview_web_serve,
+        preview_port: opts.preview_port,
+        studio_serve: opts.studio_serve,
+        studio_manifest: opts.studio_manifest.clone(),
         surface: opts.surface,
         diag_format: opts.diag_format,
         input: opts.input.clone(),
@@ -1338,9 +1522,612 @@ fn cmd_doctor(opts: &GlobalOpts) -> ExitCode {
 // help
 // ---------------------------------------------------------------------------
 
+/// SVG output of a preview run: always a document (error placeholder on
+/// structural failure), plus the failure message if any. `fatal` distinguishes
+/// a real projection failure (root exists but 9C/9D/SVG failed) from an
+/// evaluation that stopped early (no root — 10B error-visualization contract:
+/// diagnostics carry the failure, the exit code stays success).
+struct SvgPreviewOutput {
+    body: String,
+    error: Option<String>,
+    fatal: bool,
+}
+
+fn render_preview_svg(
+    device_spec: &str,
+    theme: &str,
+    bounds: bool,
+    artifact: &nexa_preview::engine::PreviewArtifact,
+) -> SvgPreviewOutput {
+    use nexa_preview::svg::{self, SvgPipelineConfig};
+    let viewport = match svg::parse_viewport(device_spec) {
+        Ok(v) => v,
+        Err(e) => {
+            let message = e.to_string();
+            let body = svg::error_document(&message, &artifact.provenance, 360, 640);
+            return SvgPreviewOutput {
+                body,
+                error: Some(message),
+                fatal: true,
+            };
+        }
+    };
+    let config = SvgPipelineConfig {
+        viewport,
+        theme: theme.to_string(),
+        bounds,
+        badge: true,
+    };
+    let Some(root) = &artifact.root else {
+        // Evaluation stopped early (limit/error): the diagnostics artifact
+        // carries the failure (PREVIEW_ARCHITECTURE §4.4 error visualization);
+        // the SVG shows the visible placeholder without failing the run.
+        let message = "no committed UI tree (evaluation produced no root)".to_string();
+        let body = svg::error_document(
+            &message,
+            &artifact.provenance,
+            config.viewport.width_dp,
+            config.viewport.height_dp,
+        );
+        return SvgPreviewOutput {
+            body,
+            error: Some(message),
+            fatal: false,
+        };
+    };
+    // The embedded envelope is complete for THIS artifact: SVG device/scene/
+    // display-list/text-metrics identities via exact observability
+    // (PREVIEW_ARCHITECTURE §6.3; no duplicated version literals).
+    let mut provenance = artifact.provenance.clone();
+    provenance.viewport_width = config.viewport.width_dp as u32;
+    provenance.viewport_height = config.viewport.height_dp as u32;
+    provenance.dir = "ltr".to_string();
+    provenance.engine_versions.push((
+        "svg_schema".to_string(),
+        nexa_preview::svg::SVG_PREVIEW_SCHEMA.to_string(),
+    ));
+    provenance
+        .engine_versions
+        .push(("text_metrics".to_string(), svg::preview_metrics_id()));
+    provenance
+        .engine_versions
+        .push(("svg_theme".to_string(), theme.to_string()));
+    provenance
+        .engine_versions
+        .push(("svg_bounds".to_string(), bounds.to_string()));
+    provenance.simulated_aspects.push(
+        "svg-text-approximation: viewer-font substitution at 9E shaped positions; no glyph outlines"
+            .to_string(),
+    );
+    match svg::render_svg(root, &config, None, &provenance) {
+        Ok(body) => SvgPreviewOutput {
+            body,
+            error: None,
+            fatal: false,
+        },
+        Err(e) => {
+            let message = e.to_string();
+            let body = svg::error_document(
+                &message,
+                &provenance,
+                config.viewport.width_dp,
+                config.viewport.height_dp,
+            );
+            SvgPreviewOutput {
+                body,
+                error: Some(message),
+                fatal: true,
+            }
+        }
+    }
+}
+
+/// Shared `preview`/`screenshot` evaluation: compile the source, render the
+/// committed UI state, dispatch events/ticks, return the final artifact.
+/// Both commands run the identical evaluation semantics (exit codes: `2`
+/// usage/I-O, `1` source/preview failure — PREVIEW_ARCHITECTURE §5.2 CLI.md
+/// conventions).
+fn evaluate_preview(
+    input: &std::path::Path,
+    opts: &GlobalOpts,
+    cmd_name: &str,
+) -> Result<nexa_preview::engine::PreviewArtifact, ExitCode> {
+    use nexa_preview::engine::{PreviewConfig, PreviewSession};
+    use nexa_preview::fixtures::StateFixture;
+    use nexa_preview::mocks::{MockManifest, MockRegistry};
+
+    let Some(component) = opts.preview_component.clone() else {
+        eprintln!("nexa: {cmd_name} requires `--component <name>`");
+        return Err(ExitCode::from(2));
+    };
+    let source = match std::fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nexa: {}: {e}", input.display());
+            return Err(ExitCode::from(1));
+        }
+    };
+    let load_json = |path: &std::path::Path| -> Result<nexa_http::Value, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        nexa_http::Value::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+
+    let mut root_props: Vec<(String, nexa_http::Value)> = Vec::new();
+    if let Some(path) = &opts.preview_props {
+        match load_json(path) {
+            Ok(nexa_http::Value::Object(map)) => {
+                root_props = map.into_iter().collect();
+            }
+            Ok(_) => {
+                eprintln!("nexa: {}: props must be a JSON object", path.display());
+                return Err(ExitCode::from(1));
+            }
+            Err(e) => {
+                eprintln!("nexa: {e}");
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
+    let mut fixture = None;
+    if let Some(path) = &opts.preview_fixture {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match StateFixture::parse(path.display().to_string(), &text) {
+                Ok(f) => fixture = Some(f),
+                Err(d) => {
+                    eprintln!("nexa: {}: {}", path.display(), d.message);
+                    return Err(ExitCode::from(1));
+                }
+            },
+            Err(e) => {
+                eprintln!("nexa: {}: {e}", path.display());
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
+    let mut mocks = MockRegistry::deny_all();
+    if let Some(path) = &opts.preview_mocks {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match MockManifest::parse(path.display().to_string(), &text) {
+                Ok(m) => mocks = MockRegistry::from_manifest(&m),
+                Err(d) => {
+                    eprintln!("nexa: {}: {}", path.display(), d.message);
+                    return Err(ExitCode::from(1));
+                }
+            },
+            Err(e) => {
+                eprintln!("nexa: {}: {e}", path.display());
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
+
+    let config = PreviewConfig {
+        root_component: component,
+        root_props,
+        fixture,
+        mocks,
+        viewport: opts.preview_viewport,
+        ..PreviewConfig::default()
+    };
+    let mut session = match PreviewSession::compile(&source, config) {
+        Ok(s) => s,
+        Err(diagnostics) => {
+            for d in &diagnostics {
+                eprintln!("nexa: {}: {}", d.kind.error_name(), d.message);
+            }
+            return Err(ExitCode::from(1));
+        }
+    };
+    let mut artifact = session.render(opts.preview_ticks);
+    for spec in &opts.preview_events {
+        let (kind, path) = spec.split_once('@').unwrap_or((spec.as_str(), ""));
+        let mut target = nexa_ui::Context::root();
+        for seg in path.split(',').filter(|s| !s.is_empty()) {
+            let (slot, key) = match seg.split_once(':') {
+                Some(p) => p,
+                None => (seg, "-"),
+            };
+            let slot: u64 = match slot.parse() {
+                Ok(s) => s,
+                Err(_) => {
+                    eprintln!("nexa: invalid `--event` slot `{slot}`");
+                    return Err(ExitCode::from(2));
+                }
+            };
+            // Key ::= `i<idx>` (loop counter) | `n<int>` (from_i64) |
+            // `s<text>` (from_str) | `-` (none).
+            let key = if key == "-" {
+                nexa_ui::Key::none()
+            } else if let Some(idx) = key.strip_prefix('i') {
+                match idx.parse::<u64>() {
+                    Ok(k) => nexa_ui::Key::index(k),
+                    Err(_) => {
+                        eprintln!("nexa: invalid `--event` key `{key}`");
+                        return Err(ExitCode::from(2));
+                    }
+                }
+            } else if let Some(n) = key.strip_prefix('n') {
+                match n.parse::<i64>() {
+                    Ok(k) => nexa_ui::Key::from_i64(k),
+                    Err(_) => {
+                        eprintln!("nexa: invalid `--event` key `{key}`");
+                        return Err(ExitCode::from(2));
+                    }
+                }
+            } else if let Some(text) = key.strip_prefix('s') {
+                nexa_ui::Key::from_str(text)
+            } else {
+                eprintln!("nexa: invalid `--event` key `{key}` (expected i<idx>|n<int>|s<text>|-)");
+                return Err(ExitCode::from(2));
+            };
+            target = target.child(slot, key);
+        }
+        artifact = session.dispatch_event(target, kind, "[]");
+    }
+    Ok(artifact)
+}
+
+/// Resolves the screenshot viewport from `--size WxH` and/or `--device
+/// <preset|WxH>`: both must agree when both are given (silent precedence is
+/// non-deterministic UX); neither defaults to `phone` (consistent with
+/// `nexa preview`). Invalid values are rejected — never coerced.
+fn resolve_screenshot_device(opts: &GlobalOpts) -> Result<String, String> {
+    use nexa_preview::svg;
+    let size_spec = match &opts.screenshot_size {
+        Some(raw) => {
+            if !raw.contains('x') {
+                return Err(format!(
+                    "invalid `--size` `{raw}` (expected WIDTHxHEIGHT in dp)"
+                ));
+            }
+            Some((
+                raw.clone(),
+                svg::parse_viewport(raw).map_err(|e| e.to_string())?,
+            ))
+        }
+        None => None,
+    };
+    let device_spec = match &opts.preview_device {
+        Some(raw) => Some((
+            raw.clone(),
+            svg::parse_viewport(raw).map_err(|e| e.to_string())?,
+        )),
+        None => None,
+    };
+    match (size_spec, device_spec) {
+        (None, None) => Ok("phone".to_string()),
+        (Some((raw, _)), None) | (None, Some((raw, _))) => Ok(raw),
+        (Some((sraw, sv)), Some((draw, dv))) => {
+            if sv == dv {
+                Ok(sraw)
+            } else {
+                Err(format!(
+                    "`--size {sraw}` and `--device {draw}` specify different sizes"
+                ))
+            }
+        }
+    }
+}
+
+/// Lexically normalizes `.`/`..` (no filesystem access). `None` = escapes
+/// above the filesystem root.
+fn lex_normalize(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(n) => out.push(n),
+        }
+    }
+    Some(out)
+}
+
+/// Screenshot output-path validation (PREVIEW_ARCHITECTURE §7 W4 must-not:
+/// "accept unbounded sizes/paths"). Rules — the path must:
+/// 1. have a non-empty file name (no trailing separator, `.`, `..`, empty);
+/// 2. not exist as a non-regular file (directories, devices, fifos);
+/// 3. resolve lexically inside the invocation working directory tree;
+/// 4. resolve (after `create_dir_all`) *canonically* inside the working
+///    directory — symlink escapes are rejected.
+fn validate_screenshot_output(path: &Path) -> Result<(), String> {
+    let raw = path.as_os_str().to_string_lossy();
+    if raw.is_empty() {
+        return Err("empty output path".to_string());
+    }
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Err("output path must name a file (trailing separator)".to_string());
+    }
+    match path.file_name() {
+        Some(n) if !n.is_empty() => {}
+        _ => return Err("output path must name a file".to_string()),
+    }
+    if path.exists() && !path.is_file() {
+        return Err("output path exists and is not a regular file".to_string());
+    }
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("cannot resolve working directory: {e}"))?;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let norm_abs =
+        lex_normalize(&abs).ok_or_else(|| "output path escapes the filesystem root".to_string())?;
+    let norm_cwd =
+        lex_normalize(&cwd).ok_or_else(|| "cannot normalize working directory".to_string())?;
+    if !norm_abs.starts_with(&norm_cwd) {
+        return Err("output path must stay inside the working directory".to_string());
+    }
+    let parent = abs.parent().unwrap_or(&cwd).to_path_buf();
+    std::fs::create_dir_all(&parent)
+        .map_err(|e| format!("cannot create output directory {}: {e}", parent.display()))?;
+    let canon_parent = parent
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve output directory: {e}"))?;
+    let canon_cwd = cwd
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve working directory: {e}"))?;
+    if !canon_parent.starts_with(&canon_cwd) {
+        return Err("output path escapes the working directory via a symlink".to_string());
+    }
+    Ok(())
+}
+
+/// `nexa screenshot` (Workstream 4) — deterministic SVG screenshot of the
+/// committed UI state, reusing the 10C SVG pipeline (identical evaluation,
+/// 9C/9D/9E projection, provenance + `SIMULATED PREVIEW` badge). This is a
+/// simulated vector preview, never a pixel-perfect native screenshot
+/// (docs/ui/SVG_PREVIEW.md §5).
+fn cmd_screenshot(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
+    // (1) Format. PNG rasterization is not implemented: a faithful raster
+    // needs a font/pixel rasterizer (no new external deps; the native pixel
+    // renderer is out of scope) and a normative raster representation is the
+    // OPEN question OQ-PRV-01 (PREVIEW_ARCHITECTURE §8) which must not be
+    // resolved here. SVG-as-screenshot is the settled embedding.
+    match opts.screenshot_format.as_str() {
+        "svg" => {}
+        "png" => {
+            eprintln!(
+                "nexa: PNG screenshots are not implemented (documented limitation:                  honest rasterization needs a pixel/font rasterizer and a normative                  raster representation is OPEN question OQ-PRV-01; see                  docs/ui/SVG_PREVIEW.md). Use `--format svg`."
+            );
+            return ExitCode::from(2);
+        }
+        other => {
+            eprintln!("nexa: invalid `--format` `{other}` (expected svg|png)");
+            return ExitCode::from(2);
+        }
+    }
+    // (2) Theme (built-in only until OQ-GFX-02).
+    if !nexa_preview::svg::theme_exists(&opts.preview_theme) {
+        eprintln!("nexa: unknown built-in theme `{}`", opts.preview_theme);
+        return ExitCode::from(2);
+    }
+    // (3) Dimensions: `--size WxH` and/or `--device <preset|WxH>`, bounded
+    // and validated (reject invalid/zero/overflow — §7 W4).
+    let device = match resolve_screenshot_device(opts) {
+        Ok(d) => d,
+        Err(message) => {
+            eprintln!("nexa: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    // (4) Output path: bounded and validated before any evaluation work.
+    let out = opts.output.clone().unwrap_or_else(|| {
+        let name = input
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "screenshot".to_string());
+        PathBuf::from(format!("{name}.screenshot.svg"))
+    });
+    if let Err(message) = validate_screenshot_output(&out) {
+        eprintln!("nexa: {}: {message}", out.display());
+        return ExitCode::from(2);
+    }
+    // (5) Evaluate exactly like `nexa preview` (same semantics, same exit
+    // codes), then project through the 10C SVG pipeline.
+    let artifact = match evaluate_preview(input, opts, "screenshot") {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let svg_result =
+        render_preview_svg(&device, &opts.preview_theme, opts.preview_bounds, &artifact);
+    if let Err(e) = std::fs::write(&out, &svg_result.body) {
+        eprintln!("nexa: {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    if let Some(message) = &svg_result.error {
+        // The artifact always carries the visible placeholder; only a real
+        // projection failure of an existing tree fails the command.
+        eprintln!("nexa: screenshot: {message}");
+        if svg_result.fatal {
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `nexa preview` — drive the deterministic TUI preview evaluator and write
+/// its artifacts (PREVIEW_ARCHITECTURE §5/§7). stdout stays empty; the frame,
+/// provenance, inspector snapshot, and diagnostics land in the output
+/// directory.
+fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
+    // Usage-level validation of SVG projection options (invalid values are
+    // rejected, never silently coerced — PREVIEW_ARCHITECTURE §7).
+    if opts.preview_port.is_some() && !opts.preview_web_serve {
+        eprintln!("nexa: `--port` requires `--web-serve`");
+        return ExitCode::from(2);
+    }
+    let device = opts.preview_device.as_deref().unwrap_or("phone");
+    if let Err(e) = nexa_preview::svg::parse_viewport(device) {
+        eprintln!("nexa: {e}");
+        return ExitCode::from(2);
+    }
+    if !nexa_preview::svg::theme_exists(&opts.preview_theme) {
+        eprintln!("nexa: unknown built-in theme `{}`", opts.preview_theme);
+        return ExitCode::from(2);
+    }
+    let artifact = match evaluate_preview(input, opts, "preview") {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let out_dir = opts
+        .output
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("{}.preview", input.display())));
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("nexa: {}: {e}", out_dir.display());
+        return ExitCode::from(1);
+    }
+    let write = |name: &str, body: String| -> std::io::Result<()> {
+        std::fs::write(out_dir.join(name), body)
+    };
+    let provenance = artifact.provenance.to_json_string();
+    let inspector = artifact.inspector.to_json_string();
+    let diagnostics = nexa_http::Value::Array(
+        artifact
+            .diagnostics
+            .iter()
+            .map(nexa_preview::errors::PreviewDiagnostic::to_value)
+            .collect(),
+    )
+    .to_json_string();
+    // SVG preview projection (Workstream 3): the same committed UI state,
+    // 9C layout, 9D scene/display list and 9E shaped text, deterministically
+    // projected to SVG (docs/ui/SVG_PREVIEW.md).
+    let svg_result =
+        render_preview_svg(device, &opts.preview_theme, opts.preview_bounds, &artifact);
+    let result = (|| {
+        write("frame.txt", artifact.frame.clone())?;
+        write("provenance.json", provenance)?;
+        write("inspector.json", inspector)?;
+        write("diagnostics.json", diagnostics)?;
+        write("preview.svg", svg_result.body.clone())?;
+        std::io::Result::Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("nexa: {}: {e}", out_dir.display());
+        return ExitCode::from(1);
+    }
+    // Web viewer (Workstream 5, PREVIEW_ARCHITECTURE §5.4): deterministic
+    // bundle documents and/or the local token-gated server.
+    if opts.preview_web || opts.preview_web_serve {
+        use nexa_preview::web::{ViewerBundle, ViewerInput, ViewerServer, render_bundle};
+        if let Some(message) = &svg_result.error {
+            eprintln!("nexa: web viewer: {message}");
+            if svg_result.fatal {
+                return ExitCode::from(1);
+            }
+        }
+        let viewport = match nexa_preview::svg::parse_viewport(device) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("nexa: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let bundle = match render_bundle(&ViewerInput {
+            artifact: &artifact,
+            svg: &svg_result.body,
+            viewport,
+            theme: &opts.preview_theme,
+            bounds: opts.preview_bounds,
+        }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("nexa: web viewer: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        if opts.preview_web {
+            let write_doc = |name: &str| -> std::io::Result<()> {
+                std::fs::write(out_dir.join(name), bundle.document(name).unwrap_or(""))
+            };
+            let result = (|| {
+                for (name, _) in ViewerBundle::NAMES {
+                    write_doc(name)?;
+                }
+                std::io::Result::Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("nexa: {}: {e}", out_dir.display());
+                return ExitCode::from(1);
+            }
+        }
+        if opts.preview_web_serve {
+            let server = match ViewerServer::bind(bundle, opts.preview_port.unwrap_or(0)) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("nexa: web viewer: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            // §5.4: the CSPRNG per-session token is printed by the CLI.
+            eprintln!(
+                "nexa: web viewer: http://{}/?token={} (read-only; Ctrl-C to stop)",
+                server.addr(),
+                server.token()
+            );
+            if let Err(e) = server.serve_forever() {
+                eprintln!("nexa: web viewer: {e}");
+                return ExitCode::from(1);
+            }
+            return ExitCode::SUCCESS;
+        }
+    }
+    if let Some(message) = &svg_result.error {
+        // preview.svg always carries the visible error placeholder; only a
+        // real projection failure of an existing tree changes the exit code.
+        eprintln!("nexa: svg preview: {message}");
+        if svg_result.fatal {
+            return ExitCode::from(1);
+        }
+    }
+    // Simulation diagnostics are part of the artifact (error visualization);
+    // only real failures change the exit code.
+    let _ = &artifact;
+    if opts.diag_format == DiagFormat::Json {
+        for d in &artifact.diagnostics {
+            eprintln!("{}", d.to_value().to_json_string());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place",
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)
+  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+  --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
+                                    desktop) or WIDTHxHEIGHT dp (default phone)
+  --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|
+                                    nexa-high-contrast-light|nexa-high-contrast-dark)
+  --bounds                          SVG layout-visualization overlays
+  --size <WxH>                      Screenshot size in dp (screenshot only;
+                                    must agree with --device when both given)
+  --format <svg|png>                Screenshot format (default svg; png is not
+                                    implemented - see docs/ui/SVG_PREVIEW.md)
+  --web                             Also write the Web viewer bundle
+                                    (viewer.html, viewer.json, frame.svg,
+                                    style.css) into the artifact directory
+  --web-serve                       Serve the viewer on 127.0.0.1 with a
+                                    per-session token (PREVIEW_ARCHITECTURE
+                                    §5.4); prints the tokenized URL on stderr
+  --port <n>                        Port for --web-serve / studio --serve (default
+                                    0 = ephemeral)
+
+STUDIO OPTIONS (nexa studio <file.nx> --component <name> [PREVIEW OPTIONS]):
+  --serve                           Serve the Studio shell on 127.0.0.1 with a
+                                    per-session token (same boundary as --web-serve)
+  --manifest <path>                 Package manifest for the project explorer
+                                    (default: nexa.toml beside the source file)\n  -o, --output <dir>                Artifact directory (frame.txt, provenance.json,\n                                    inspector.json, diagnostics.json)",
         env!("CARGO_PKG_VERSION")
     );
 }

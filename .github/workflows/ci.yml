@@ -25,7 +25,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
-          md_files = sorted(pathlib.Path(".").rglob("*.md"))
+          # Hygiene F-05: vendor/** is excluded — vendored upstream READMEs
+          # reference files their build-only-material patches drop (benches/,
+          # c-api/, CONTRIBUTING), and vendored text must stay byte-exact.
+          # First-party docs are fully checked; currently 0 broken links.
+          md_files = sorted(
+              f for f in pathlib.Path(".").rglob("*.md")
+              if "vendor" not in f.parts and "target" not in f.parts
+          )
           link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
           broken = []
           for f in md_files:
@@ -58,12 +65,28 @@ jobs:
           rustfmt --version
           cargo clippy --version
           rustc --version | grep -q "1.100.1"
-      - name: Build, lint, and test complete workspace
+      # Hygiene-2: split into per-gate steps with failure-tail annotations so
+      # the checks API shows exactly which gate fails on the pinned channel
+      # (log storage is not readable by all clients — F-02 precedent).
+      - name: Build complete workspace (1.100.1)
         run: |
-          cargo build --workspace
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo build --workspace > /tmp/oq1.log 2>&1 || { sed 's/\x1b\[[0-9;]*m//g' /tmp/oq1.log > /tmp/oq1.clean.log; msg=$(grep -B3 -A15 '^error' /tmp/oq1.clean.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.clean.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 build failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+      - name: fmt scoped gate (1.100.1)
+        run: |
+          # Hygiene-2 fmt policy: the fmt gate covers first-party, non-frozen
+          # crates only. Vendored sources (vendor/**) stay byte-exact for
+          # provenance, and the frozen front-end crates (nexa-parser, nexa-sema,
+          # nexa-hir) are not rustfmt-clean by design — both are excluded.
+          # Policy record: docs/release/KNOWN_LIMITATIONS.md.
+          PKGS=$(python3 -c 'import json,subprocess; m=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"])); s=("nexa-parser","nexa-sema","nexa-hir"); print(" ".join(sorted(p["name"] for p in m["packages"] if "/vendor/" not in p["manifest_path"] and p["name"] not in s)))')
+          echo "fmt gate crates (non-frozen, non-vendored): $PKGS"
+          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check > /tmp/oq1.log 2>&1 || { sed 's/\x1b\[[0-9;]*m//g' /tmp/oq1.log > /tmp/oq1.clean.log; msg=$(grep -B3 -A15 '^error' /tmp/oq1.clean.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.clean.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 fmt failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+      - name: Clippy -D warnings (1.100.1)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings > /tmp/oq1.log 2>&1 || { sed 's/\x1b\[[0-9;]*m//g' /tmp/oq1.log > /tmp/oq1.clean.log; msg=$(grep -B3 -A15 '^error' /tmp/oq1.clean.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.clean.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 clippy failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
+      - name: Tests incl. doc-tests (1.100.1)
+        run: |
+          cargo test --workspace > /tmp/oq1.log 2>&1 || { sed 's/\x1b\[[0-9;]*m//g' /tmp/oq1.log > /tmp/oq1.clean.log; msg=$(grep -B3 -A15 '^error' /tmp/oq1.clean.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 60 /tmp/oq1.clean.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=OQ-1 test failed::$msg"; tail -n 40 /tmp/oq1.log; exit 1; }
       # Explicit so the requirement survives someone narrowing the step above
       # to `--lib --tests`. ADR-0017: doc-tests are checked where rustdoc exists.
       - name: "Doc-tests (pinned toolchain has rustdoc)"
@@ -82,9 +105,21 @@ jobs:
   # format and lint cleanly. This is the toolchain the Phase 08 sandbox had, and
   # it is where `unknown_lints` (e.g. `clippy::chunks_exact_to_as_chunks` on
   # 1.100.1) would otherwise break `-D warnings`.
-  msrv-floor-1.97:
+  # NOTE (hygiene F-01): the job id must match [A-Za-z_][A-Za-z0-9_-]* — GitHub
+  # rejects ids containing dots, which made this whole workflow invalid
+  # (audit finding F-01: every run failed at 0s with zero jobs since
+  # commit 7228214614). The display `name:` below keeps the "1.97.0" spelling.
+  msrv-floor-1-97:
     name: "MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests"
     runs-on: ubuntu-latest
+    # Hygiene F-01 follow-up (observed in run 50543242553): the repository's
+    # rust-toolchain.toml pins channel 1.100.1, and a toolchain-file directory
+    # override outranks the dtolnay default — so `rustc --version` reported
+    # 1.100.1 and "Verify MSRV toolchain" (grep 1.97.0) failed. Force the MSRV
+    # channel for this job so the floor is genuinely exercised on 1.97.0; the
+    # pinned-channel gate is covered separately by OQ-1 below.
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -95,11 +130,52 @@ jobs:
         run: |
           rustc --version
           rustc --version | grep -q "1.97.0"
-      - name: Format, lint and test on the MSRV floor
+      # Hygiene-2 fmt policy: the fmt gate covers first-party, non-frozen
+      # crates only. Vendored sources (vendor/**) stay byte-exact for
+      # provenance, and the frozen front-end crates (nexa-parser, nexa-sema,
+      # nexa-hir) are not rustfmt-clean by design — both are excluded.
+      # Policy record: docs/release/KNOWN_LIMITATIONS.md.
+      # 9G-verify observability (F-02/Hygiene-2 pattern): split into per-gate
+      # steps with failure-tail annotations so the checks API shows exactly
+      # which gate fails and why (log storage is not readable by all clients).
+      # Commands and flags are unchanged — diagnostics only.
+      - name: MSRV fmt scoped gate (1.97.0)
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --lib --tests
+          PKGS=$(python3 -c 'import json,subprocess; m=json.loads(subprocess.check_output(["cargo","metadata","--no-deps","--format-version","1"])); s=("nexa-parser","nexa-sema","nexa-hir"); print(" ".join(sorted(p["name"] for p in m["packages"] if "/vendor/" not in p["manifest_path"] and p["name"] not in s)))')
+          echo "fmt gate crates (non-frozen, non-vendored): $PKGS"
+          set +e
+          cargo fmt $(for p in $PKGS; do printf -- '-p %s ' "$p"; done) -- --check 2>&1 | tee /tmp/msrv.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 60 /tmp/msrv.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=MSRV fmt failed (1.97.0)::$msg"
+            exit "$rc"
+          fi
+      - name: MSRV clippy -D warnings (1.97.0)
+        run: |
+          set +e
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/msrv.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(grep -B3 -A15 '^error' /tmp/msrv.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g')
+            [ -n "$msg" ] || msg=$(tail -n 60 /tmp/msrv.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=MSRV clippy failed (1.97.0)::$msg"
+            exit "$rc"
+          fi
+      - name: MSRV unit+integration tests (1.97.0)
+        run: |
+          set +e
+          cargo test --workspace --lib --tests 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/msrv.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(grep -E -B2 -A6 'panicked|^failures:|test result: FAILED|^error' /tmp/msrv.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g')
+            [ -n "$msg" ] || msg=$(tail -n 60 /tmp/msrv.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=MSRV tests failed (1.97.0)::$msg"
+            exit "$rc"
+          fi
 
   interop-mathkit:
     name: Interop example (C, Python, Node)

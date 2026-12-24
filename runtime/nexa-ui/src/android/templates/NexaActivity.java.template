@@ -1,0 +1,84 @@
+package __PACKAGE__;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
+
+import java.io.File;
+
+/** Android verification host: real Nexa Canvas pixels replace the old marker TextView. */
+public final class NexaActivity extends Activity {
+    static {
+        System.loadLibrary("__LIB__");
+    }
+
+    static native String verifyNative();
+    static native String renderNative(int densityDpi);
+    static native String clickNative(int xPx, int yPx, int densityDpi);
+    static native String focusNative(boolean backwards);
+    static native String activateNative();
+
+    private NexaCanvasView canvasView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            String summary = verifyNative();
+            if (!summary.startsWith("NEXA_UI_OK")) {
+                throw new IllegalStateException(summary);
+            }
+            String frame = renderNative(getResources().getDisplayMetrics().densityDpi);
+            if (frame.startsWith("{\"error\":")) {
+                throw new IllegalStateException(frame);
+            }
+            canvasView = new NexaCanvasView(this, frame);
+            NexaCanvasRenderer.CaptureReport capture = canvasView.captureToFiles(getFilesDir());
+            setContentView(canvasView);
+            canvasView.requestFocus();
+            Log.i("NexaVerify", summary);
+            Log.i("NexaPixel", capture.asLogLine());
+        } catch (Throwable error) {
+            Log.e("NexaPixel", "NEXA_PIXEL_FAIL " + error, error);
+            View failureSurface = new View(this);
+            failureSurface.setBackgroundColor(Color.MAGENTA);
+            setContentView(failureSurface);
+        }
+    }
+
+    private void installUpdatedFrame(String inputResult) {
+        Log.i("NexaInput", inputResult);
+        if (inputResult.startsWith("NEXA_INPUT_FAIL")) {
+            return;
+        }
+        try {
+            String frame = renderNative(getResources().getDisplayMetrics().densityDpi);
+            if (frame.startsWith("{\"error\":")) {
+                throw new IllegalStateException(frame);
+            }
+            canvasView.setFrame(frame);
+            NexaCanvasRenderer.CaptureReport capture = canvasView.captureToFiles(getFilesDir());
+            Log.i("NexaPixel", capture.asLogLine());
+        } catch (Throwable error) {
+            Log.e("NexaPixel", "NEXA_PIXEL_FAIL " + error, error);
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (canvasView != null && keyCode == KeyEvent.KEYCODE_TAB) {
+            installUpdatedFrame(focusNative(event.isShiftPressed()));
+            return true;
+        }
+        if (canvasView != null
+                && (keyCode == KeyEvent.KEYCODE_ENTER
+                    || keyCode == KeyEvent.KEYCODE_SPACE)) {
+            installUpdatedFrame(activateNative());
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+}

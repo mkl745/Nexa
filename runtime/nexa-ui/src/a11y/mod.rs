@@ -329,7 +329,7 @@ fn derive(
         id: id.clone(),
         role,
         label,
-        hint: None, // NOT MVP 4 (§3.5)
+        hint: None,  // NOT MVP 4 (§3.5)
         value: None, // NOT MVP 4 (OQ-A11Y-02)
         state: SemanticState::new(disabled, focused),
         focusable,

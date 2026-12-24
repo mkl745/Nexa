@@ -1,8 +1,9 @@
 # ADR-0014: Android NDK r30 Provisioning & Experiment 9A Protocol (OQ-3)
 
-- **Status:** Accepted Protocol — **GATE NOT CLEARED (Blocked in Current Sandbox)**
-- **Date:** 2026-12-16
+- **Status:** Accepted Protocol — **GATE CLEARED 2026-12-19** (OQ-3 resolved; Exp 9A measurement protocol itself unexecuted — see below)
+- **Date:** 2026-12-16 (OQ-3 cleared 2026-12-19)
 - **Resolves:** OQ-3 (Phase 09 Gate — protocol & fail-closed harness ready; **execution blocked**)
+- **OQ-3 resolution (2026-12-19):** the Phase 09 gate — *a real Nexa UI application builds and runs on a verified Android environment* — is **met**: `android-9g.yml` built a debug APK from the 9G generators + NDK r28 + Gradle and verified it on an API 35 x86_64 emulator (install → launch → process alive → `NEXA_UI_OK` on-device engine marker; CI runs 50591046306/50591050127/50591996320), plus an owner-reported manual physical-device install (human verification, not automated CI). **Experiment 9A's three measurements (JNI bridge overhead, stripped `.so` size incl. 16 KB alignment, RTL shaping quality) were NOT executed** — NDK r30 was not used (the APK build used r28) — and remain open as a measurement follow-up, recorded in `docs/release/KNOWN_LIMITATIONS.md`; they are no longer a Phase 9 gate.
 
 ## Context
 

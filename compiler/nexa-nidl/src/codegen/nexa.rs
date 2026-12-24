@@ -68,9 +68,17 @@ pub fn generate(
     }
 
     // Records.
+    let copyable_records = copyable_records(plan);
     for r in &plan.records {
         if !r.doc.is_empty() {
             out.push_str(&format!("/// {}\n", r.doc));
+        }
+        // NIDL records have value semantics. Mark only structurally trivial
+        // records as Copy so `copy Record` wrappers can pass borrowed inputs
+        // without moving them; pointer/opaque/resource-containing shapes stay
+        // non-Copy even if a malformed contract reaches code generation.
+        if copyable_records.iter().any(|name| name == &r.name) {
+            out.push_str("#[derive(Copy)]\n");
         }
         out.push_str("#[repr(C)]\n");
         out.push_str(&format!("pub struct {} {{\n", r.name));
@@ -173,6 +181,52 @@ pub fn generate(
         name: format!("{}.nx", plan.prefix),
         contents: out,
     }]
+}
+
+fn copyable_records(plan: &AbiPlan) -> Vec<String> {
+    let mut copyable = Vec::new();
+    loop {
+        let mut changed = false;
+        for record in &plan.records {
+            if record.fields.is_empty() || copyable.contains(&record.name) {
+                continue;
+            }
+            if record
+                .fields
+                .iter()
+                .all(|(_, ty, _)| c_type_is_copy(ty, &copyable))
+            {
+                copyable.push(record.name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            return copyable;
+        }
+    }
+}
+
+fn c_type_is_copy(ty: &nexa_ffi::CType, copyable_records: &[String]) -> bool {
+    use nexa_ffi::CType;
+
+    match ty {
+        CType::Bool
+        | CType::I8
+        | CType::I16
+        | CType::I32
+        | CType::I64
+        | CType::Isize
+        | CType::U8
+        | CType::U16
+        | CType::U32
+        | CType::U64
+        | CType::Usize
+        | CType::F32
+        | CType::F64 => true,
+        CType::Array(element, _) => c_type_is_copy(element, copyable_records),
+        CType::Struct(record) => copyable_records.contains(&record.nexa_name),
+        CType::Void | CType::Pointer { .. } | CType::Opaque(_) | CType::Callback(_) => false,
+    }
 }
 
 fn wrapper(plan: &AbiPlan, f: &FunctionPlan) -> String {

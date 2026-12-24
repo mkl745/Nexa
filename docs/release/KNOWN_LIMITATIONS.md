@@ -67,14 +67,30 @@ Current boundaries:
   Struct payloads are cloned field-wise. A user-written `impl Clone` is not
   called and its customized result is ignored because the MIR codegen input
   does not carry a derive/impl-Clone discriminator. The regression test
-  deliberately demonstrates the field-wise result. Ordinary `.clone()` on
-  String/Vec/structs remains E0801 and is a separate, out-of-scope MIR lowering
-  issue.
-- **The payload boundary is not universal.** Non-Copy Option/Result/user enums
-  and Mutex remain E0920-gated. Box/LockGuard/closures and other types
-  without sound generated clone glue are rejected rather than called through a
-  missing symbol. The Core enum and partial-move defects remain separate
-  projects; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
+  deliberately demonstrates the field-wise result. Ordinary `.clone()` uses
+  the separate bounded generated-C path below; it does not change
+  `State::get_clone` behavior.
+- **Ordinary owned `.clone()` is supported in generated C for the ADR-0039
+  allowlist (Phase 10.5g).** Supported roots are `String`, `Vec<T>` when the
+  existing structural clone predicates accept `T`, fixed arrays and tuples
+  with supported children, and non-opaque user structs with supported fields.
+  The source remains borrowed and initialized; the result is an independent
+  owner. Existing clone glue handles resource-bearing shapes and resource-free
+  values use a value copy. Direct `Shared::clone` and `Handler::clone` retain
+  their existing special paths, and user `impl Clone` method resolution is
+  unchanged. Non-Copy enums (including owned `Option`/`Result` payloads),
+  `Box`, `Mutex`, `LockGuard`, closures, and shapes with unsupported children
+  remain unavailable and fail closed; sema method-resolution behavior is
+  unchanged, and types it recognizes but ordinary clone does not support retain
+  E0801. This is a generated-C feature; the preview interpreter continues to
+  treat `OrdinaryClone` as unsupported. No State API is broadened,
+  and the separate `OPEN-CLONE-1` limitation for `State::get_clone` is unchanged.
+- **The clone payload boundary is not universal.** For `State::get_clone`,
+  non-Copy Option/Result/user enums and Mutex remain E0920-gated. Box/LockGuard/
+  closures and other types without sound generated clone glue are rejected
+  rather than called through a missing symbol. State enum clone operations and
+  general partial-move/reassignment support remain separate from ordinary
+  enum-match ownership; see `PHASE_09_9B1D_CLEANUP_REPORT.md` and
   `PHASE_09_9B1E_IMPL_A_REPORT.md` §4.6.
 - **Slot teardown landed on the 9B.4 shutdown path.** Cloning does not
   destroy or move the slot value. `set` still drops displaced initialized
@@ -82,8 +98,9 @@ Current boundaries:
   `nx_ui_tree_shutdown` at unmount. Sanitizer component tests run under ASan
   + LSan (`detect_leaks=1`) and are clean.
 - **Reentrancy and frontend bounds are unchanged.** The read rejects same-slot
-  access during active update/drop. `get` and non-Copy `update` retain their
-  Copy guards; sema still does not add a `Clone` bound to `get_clone`, and no
+  access during active update/drop. `get` remains permanently Copy-only;
+  non-Copy `update` is enabled only within the bounded Phase 10.5h contract
+  below. Sema still does not add a `Clone` bound to `get_clone`, and no
   parser/sema/HIR-lowering change was made. The Rust runtime mirror is
   unchanged.
 
@@ -97,8 +114,9 @@ tested non-enum shapes `String`, `Vec<I32>`, and owned structs containing
 fields such as `String` and `I32`. For drop-bearing `set`, the runtime destroys
 the previous initialized slot value before copying the incoming moved owner.
 `replace` transfers the old payload to its result; `with` lends a synchronous
-shared borrow. `get` remains permanently Copy-only and `update` remains
-Copy-only pending 9B.1g. `get_clone` has the separate boundary documented above.
+shared borrow. `get` remains permanently Copy-only. Non-Copy `update` is
+supported only within the separate bounded Phase 10.5h / 9B.1g contract below.
+`get_clone` has the separate boundary documented above.
 
 Current boundaries:
 
@@ -116,15 +134,68 @@ Current boundaries:
   the current slot value has no final teardown drop. Sanitizer tests disable
   leak checking for arena-retained allocations; this must not be described as
   leak-free.
-- **Partial moves are rejected.** Codegen detects projected field/index move
-  origins and emits E0920 for partial moves into both `set` and `replace`,
-  working around a pre-existing Core drop-flag defect without changing Core.
-  Whole owned locals and temporaries remain accepted.
-- **Enums remain gated.** A recursive State-operation gate rejects nominally
-  non-Copy Option/Result/user enums and owned nested occurrences with E0920
-  before set/replace/with/get_clone emission. Copy enums remain eligible. The separate
-  Core enum ownership bug is not fixed, and ordinary non-state non-Copy enum
-  paths retain their existing limitations.
+- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d;
+  ADR-0036).** Generated C tracks each drop-bearing environment field, clears
+  its ownership bit when a complete capture moves to a result or local, and
+  drops consumed `UiStateSlot` initializer environments after the freshness
+  branch and `State::with`/`State::update` environments after successful
+  synchronous adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
+  destruction for fresh and skipped initialization, nested `Probe` captures,
+  and early/normal exits. Panic/abort cleanup is exempt per
+  `MEMORY_MODEL.md` §4. Partial moves inside a captured aggregate remain
+  E0920-gated; persistent Handler/hook environments remain runtime-owned until
+  their existing release path. This one-shot cleanup result does not broaden
+  the separately bounded non-Copy `update` support or other State API
+  boundaries below.
+- **P1.1 static aggregate field moves and remainder cleanup are supported in a
+  bounded shape set (Phase 10.5e; ADR-0037; see
+  `reports/PHASE_10_5E_REPORT.md`).** Owned struct/tuple roots without a
+  user-defined `Drop` on the root or any strict aggregate container may be
+  partially moved through nested static `Field` projections. Generated C
+  tracks drop-bearing leaves and destroys only the still-owned remainder on
+  scope exit or async-frame cancellation. The O0/O2 ASan/UBSan/LSan matrix
+  checks exact drops for remaining fields, sibling use, nested fields and
+  subtrees, branch cleanup, and cancellation. Supported static-field operands
+  can also transfer into the existing non-enum `State::set`/`replace` paths;
+  this does not relax the State enum/interior-mutability gates. Non-Copy
+  `State::update` uses only the separate bounded 10.5h contract below.
+- **The remainder is deliberately fail-closed outside that shape set.**
+  General partial moves through dynamic indices or dereferences, from borrowed
+  places, through user-`Drop` containers, or from closure-environment captures
+  remain rejected. The State set/replace E0920 backstop remains for unsupported
+  enum-payload, index, and dereference origins, including lowerer-created move
+  temporaries; the existing P0.1 `VariantField` proof remains match-only. The
+  sole indexed-loop compatibility exception recognizes the canonical
+  `Len`-bounded, zero-initialized, increment-by-one `Vec` loop only for
+  non-Copy elements that need no drop glue. It enables no dynamic-index
+  remainder cleanup or general index-overlap reasoning. Reads or writes that
+  overlap a moved static path remain invalid; reassignment does not
+  reinitialize a moved/uninitialized projected path. The bounded old-value
+  replacement contract is separate P1.2 work (see below). Panic/abort cleanup
+  is not claimed.
+- **P1.2 owned reassignment has a bounded normal-execution contract (Phase
+  10.5f; ADR-0038; see `reports/PHASE_10_5F_REPORT.md`).** For drop-bearing
+  targets, MIR evaluates the RHS once, then emits an old-value drop immediately
+  before the write for the whole pointee of one safe `MutRef<T>` dereference
+  (optionally followed by static `Field` projections), or a static `Field` path
+  rooted in an initialized mutable owned struct/tuple local. Every strict
+  struct/tuple container along a field path must have no user-defined `Drop`.
+  The O0/O2 ASan/UBSan/LSan regression asserts RHS-once/order and exact old and
+  replacement drops, including a field replacement after a disjoint sibling
+  move. Existing whole-local assignment behavior is unchanged; this is not a
+  universal assignment or reassignment proof. Unsupported drop-bearing
+  projected writes fail closed, and moved/uninitialized projected targets are
+  not reinitialized. Dynamic indices, enum payloads, raw/shared/owning-pointer
+  and interior-mutability projections remain outside the contract. Phase 10.5h
+  consumes only the documented safe `MutRef<T>`/static-field paths through
+  non-Copy `State::update`; all State enum/interior-mutability gates remain
+  unchanged. Panic/abort cleanup is exempt per `MEMORY_MODEL.md` §4.
+- **State enum operations remain gated.** A recursive State-operation gate
+  rejects nominally non-Copy Option/Result/user enums and owned nested
+  occurrences with E0920 before set/replace/with/update/get_clone emission.
+  Copy enums remain eligible. Ordinary enum matches have the separately
+  bounded P0.1 contract above; this does not certify every enum ownership
+  shape or lift any State-operation gate.
 - **Rust mirror State bounds remain separate.** `runtime/nexa-ui/src/lib.rs`
   still does not gain the generated-C non-Copy State operations from this
   backend work. It now includes a `HookTable` host mirror for erased hook
@@ -144,17 +215,56 @@ Current boundaries:
   emitted by codegen. OQ-UI-16 is resolved by ADR-0020; generated-C lifecycle
   timing and dispatch are driven by the 9B.4 runner, not an open
   erased-closure design question.
-- **The fifth Core debt, the owned-event temporary leak, remains open.** The
-  9B.2-impl-b ASan finding was not changed. 9B.4's dispatch contract
-  transfers event-value ownership into the handler invocation (and dispatch
-  drop glue disposes of discarded/rejected values), but generated closure
-  bodies still do not consume moved arguments, so a drop-needing event value
-  routed to a generated closure can still leak its value temporary. Fix it
-  as a separate Core ownership task rather than treating hook-env ownership
-  as resolving it.
+- **The fifth Core debt, the owned-event temporary leak, is closed for
+  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035).**
+  Lowering marks the concrete `Handler::new` callback and registers its
+  drop-needing by-value event parameter with existing scope/drop-flag cleanup.
+  The generated-C reproducer and ignored, observed, and forwarded custom-Drop
+  cases pass with exact output under ASan/UBSan/LSan at O0 and O2. A moved event
+  is not dropped again by the callback. Runtime stale/rejected-dispatch drop
+  glue remains responsible when the adapter is not invoked, and the
+  handler-environment lifetime remains independent. This closes only the
+  successful generated-Handler event-value leak; P0.3 one-shot State closure
+  cleanup was verified separately in Phase 10.5d (ADR-0036). Ordinary closure
+  parameter ownership and general partial-move, reassignment, and
+  argument-ownership work remain separate and gated.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
+
+## Non-Copy `State::update` (Phase 10.5h / 9B.1g)
+
+The generated-C backend permits non-Copy `State::update` payloads when the
+existing recursive State enum and interior-mutability gates pass. The operation
+continues to run its closure synchronously against the existing slot pointer;
+there is no clone, slot transfer, payload memcpy, runtime ABI change, or Rust
+host-mirror change.
+
+For reassignment inside the update closure, the only relied-on behavior is the
+bounded Phase 10.5f / ADR-0038 normal-execution Drop-before-write contract:
+evaluate the RHS once, destroy an initialized old target immediately before
+the write, and install the replacement for a whole safe `MutRef<T>` pointee or
+a supported static `Field` path. The O0/O2 generated-C ASan/UBSan/LSan matrix
+covers whole `String` replacement and a static-field replacement in an owned
+struct, checks exact old and final drops and replacement usability, and runs
+through `nx_ui_run` shutdown with leak detection enabled. See
+[ADR-0040](../decisions/ADR-0040-noncopy-state-update.md) and
+`reports/PHASE_10_5H_REPORT.md` for the frozen boundary and test reconciliation.
+
+Current limits:
+
+- Non-Copy Option/Result/user-enum updates, including nested enum payloads,
+  remain rejected with the recursive State-operation E0920 diagnostic.
+- Interior-mutable State payloads remain rejected by the existing structural
+  E0920 policy.
+- Dynamic indices, enum/interior-mutability projections, raw/shared/owning
+  pointer projections, moved or uninitialized targets, and other unsupported
+  ADR-0038 assignment shapes remain fail-closed. This is not universal
+  non-Copy assignment or State ownership support.
+- `State::get` remains permanently Copy-only. `set`, `replace`, `with`, and
+  `get_clone` keep their independent bounds and payload gates; no other State
+  API was broadened. Panic/abort cleanup remains exempt per
+  `MEMORY_MODEL.md` §4.
 
 ## Instance task scopes and `ui::spawn` (Phase 09 9B.5)
 
@@ -269,75 +379,59 @@ and Pro twin with identical traces (STATE_MODEL §12, §17).
   operand type to the payload `T`. It is a semantic change in MIR, covered by
   the regression test `state_get_as_borrow_argument_reads_payload_value`.
 
-## Temporary Core enum-payload workaround (Phase 09 9B.1d-workaround)
+## Core enum match ownership (P0.1, ADR-0034)
 
-**Status: temporary and partially scoped; this is not a Core enum fix.**
+P0.1 is implemented and verified for the tested Core enum-match ownership
+shapes. The temporary C-emitter declaration gate for non-Copy user enums has
+been removed. Ordinary non-State matches may now construct, inspect, consume,
+and clean up non-Copy `Option<T>`, `Result<T, E>`, and user-enum payloads
+without the old blanket declaration diagnostic.
 
-Backend 0 (`compiler/nexa-codegen-c`) now rejects a retained user enum when any
-variant payload is not safe to copy before it emits C. The diagnostic is
-`E0920` at `Stage::Codegen`, attached to the complete source enum declaration:
+Verified behavior:
 
-```text
-enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now
-```
+- In a borrowed match, non-Copy payload bindings are scoped shared or mutable
+  views according to the scrutinee's mode; Copy payloads remain copied. A
+  borrowed payload cannot be materialized as an owned value or returned as an
+  owned value (E0201).
+- An owned, drop-needing match retains one owner through pattern tests and
+  guards. Guard-visible bindings are borrowed until the guard succeeds. On a
+  selected arm, moved bindings transfer ownership and wildcard/unbound/partial
+  remainders are dropped once; failed guards preserve the scrutinee for later
+  arms.
+- MIR verification tracks statically selected enum payload paths and active
+  variants without changing the frozen HIR/MIR schemas. It rejects moves from
+  borrowed enum payloads, payload projections without a matching discriminant
+  proof, inconsistent path moves at branch joins, parent drops after a
+  projected move, and dynamic-index enum payload moves that are not tracked.
+- Sanitizer regressions cover borrowed and owned `Option<String>` and
+  `Result<String, I32>`, user enums with `String`, `Vec`, Copy and custom-Drop
+  fields, nested struct and generic enum payloads, guard success/failure, and
+  wildcard/partial cleanup. Generated C is run at O0 and O2 under ASan/UBSan
+  with LSan enabled; the custom `Probe::drop` counter asserts exactly six drops
+  in both matrices.
 
-The check covers every variant field, including mixed Copy/non-Copy variants,
-`String`, `Vec<T>`, generic instantiations, and structs or other aggregates
-that transitively contain an owning or otherwise non-Copy value. Multiple
-monomorphizations of one source declaration are deduplicated by that
-declaration's file and byte span, so the diagnostic is emitted once per
-declaration rather than once per use. No C artifact is returned after a
-rejection.
+The verified boundary is deliberately narrower than a general move/drop-flag
+system. The new path proof covers statically selected enum-pattern projections;
+non-enum partial moves, general dynamic-index/dereference overlap, and
+reinitialization after a partial move remain outside this P0.1 proof. The MIR
+lowerer diagnoses unsupported partial moves from a value with user-defined
+`Drop` rather than synthesizing conditional field drop glue. Do not infer that
+all aggregate moves, assignments, or projections are now universally safe.
 
-Copy-only enums remain available for construction, matching, return, and
-struct storage. To preserve the existing native `Shape::Box(Rect)` example,
-the payload predicate also accepts a drop-free aggregate whose nested fields
-are all copy-safe even when MIR's nominal `is_copy` flag is false. This is a
-memory-safety compatibility rule, not a claim that every such aggregate
-implements the language's nominal `Copy` trait. Owned values, custom-`Drop`
-payloads, opaque payloads, and unsupported non-Copy types fail closed.
+The separate State-operation fences remain in place: non-Copy enum and
+interior-mutability payloads are still rejected by the relevant State `set`,
+`replace`, `with`, `get_clone`, and `update` policies (including their existing
+E0920 diagnostics). General non-Copy `.clone()` support is also still separate.
+P0.1 does not address the owned-event temporary leak (P0.2), general
+partial-move/reassignment work (P1), or Clone/State feature expansion (P2).
+P0.3 one-shot State closure cleanup is separately verified in Phase 10.5d
+(ADR-0036).
 
-### Boundaries of this workaround
-
-- **Unused declarations:** MIR construction is demand-driven. An enum that is
-  never instantiated or otherwise retained has no MIR `AdtDef`, so a
-  C-emitter-only check cannot reject it. The focused test
-  `unused_enum_is_not_retained_by_mir` records this boundary explicitly. No
-  parser, sema, HIR-lowering, or MIR change was made to manufacture such a
-  declaration record.
-- **Builtin and opaque ADTs — confirmed gap for Option/Result:** the
-  declaration gate applies to `AdtRole::User` enums. Builtin
-  `Option`/`Result`/`IoError`/`TryFromError` and opaque ADTs do not have a user
-  source declaration span in MIR and keep their existing ordinary paths. The
-  follow-up ASan probe in `reports/PHASE_09_9B1D_OPTION_RESULT_PROBE.md`
-  confirms that `Option<String>` and `Result<String, I32>` double-free in
-  borrowed observation/consumption, owned return, and struct storage, and leak
-  in owned wildcard matches. This exclusion is therefore a **known soundness
-  gap**, not a safe exemption; other builtin/opaque cases remain unprobed.
-  The additive 9B.1d State gate now rejects non-Copy builtin and structurally
-  nested enums specifically before `replace`/`with`/`get_clone` C emission;
-  `get` and `update` retain their Copy guards, while `set` and `get_clone` use
-  their documented payload policies. This closes the State replace/with/
-  get_clone gap but does not repair ordinary non-state paths. Rejected enum State cases have no
-  runtime ASan claim and must not be added to the passing runtime matrix.
-- **Not a general enum-safety proof:** the check is a temporary rejection
-  boundary for the retained user-enum cases above. It does not repair match
-  binding, ownership transfer, drop lowering, or any frontend stage.
-
-### Expiration and removal condition
-
-Remove `CEmitter::check_enum_payloads`, its helper, and its call from
-`emit_c11` **only when the separately tracked Core sema/HIR/MIR enum ownership
-fix lands** and the enum lifecycle regression tests from
-`reports/PHASE_09_9B1D_CLEANUP_REPORT.md` pass without the gate. The additive
-State structural enum gate has the same removal condition; enabling non-enum
-non-Copy replace/with is not a reason to remove either guard. At that point
-re-enable the supported non-Copy enum cases and remove these limitations.
-
-See `reports/PHASE_09_9B1D_WORKAROUND_REPORT.md` for the original declaration
-guard, `reports/PHASE_09_9B1D_CLEANUP_REPORT.md` for the reproduced Core defect,
-and `reports/PHASE_09_9B1D_REPORT.md` for the current State-specific gate and
-supported non-enum replace/with boundary.
+Regression evidence is in `compiler/nexa-codegen-c/tests/enum_match_ownership.rs`,
+`compiler/nexa-codegen-c/tests/enum_payload_workaround.rs`, and the six
+ownership-path verifier tests in `compiler/nexa-mir/src/verify.rs`. See
+`reports/PHASE_10_5B_REPORT.md` for baseline/aggregate results, exact sanitizer
+commands, the retained State gates, and limitations.
 
 ## Reactive composition: composed children (Phase 09 9B.6a-fix, 9B.6a-spec, 9B.6a-pin)
 
@@ -409,9 +503,11 @@ Implemented 2026-12-19; see `reports/PHASE_09_9E_IMPL_REPORT.md` for the
 full decision ledger (D-1..D-21). What is deliberately **not** claimed:
 
 - **Cross-platform text parity (NFR-LAY-01/01b) is unverified.** The
-  geometry-bit-identical claim requires the Android parity runner; none is
-  available (`COMPATIBILITY_STRATEGY.md` §3, ADR-0014/OQ-3). T-PAR-TXT is
-  deferred with it. The claim's *inputs* are pinned instead: vendored
+  geometry-bit-identical claim requires the Android parity runner and a
+  cross-host comparison run; none has been executed. (An Android CI
+  environment exists since OQ-3 resolved 2026-12-19 — API 35 emulator + owner
+  device — but the parity *runner* is still unbuilt, so T-PAR-TXT stays
+  deferred.) The claim's *inputs* are pinned instead: vendored
   rustybuzz 0.20.1 + unicode-bidi 0.3.18 + unicode-linebreak 0.1.5 and the
   10-face Noto subset stack, all with recorded sha256s
   (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
@@ -430,10 +526,13 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   `None` in the Semantics IR, and `TextField` cannot be disabled.
 - **Focus restoration is not implemented.** Focus loss on unmount clears to
   none (OQ-A11Y-03 decision); no nearest-ancestor restoration exists.
-- **No device or screen-reader verification.** No accessibility behaviour has
-  been seen on a device; platform mapping (9G) and Tier 2 verification
-  (OQ-A11Y-05) are open, and `ACCESSIBILITY.md` §12's non-claims stand. No
-  WCAG/VPAT/conformance claim is made.
+- **No screen-reader verification.** Accessibility behaviours have never been
+  observed under TalkBack or any screen reader (OQ-A11Y-05 open). The verify
+  app computes the Semantics IR on-device (its diagnostics appear in the CI
+  `NEXA_UI_OK` summary), but that is engine output, not a screen-reader
+  session; platform mapping (9G) and Tier 2 verification remain open, and
+  `ACCESSIBILITY.md` §12's non-claims stand. No WCAG/VPAT/conformance claim
+  is made.
 - **Theme values are placeholders.** The default palette is explicitly not a
   design deliverable (two disabled-text values adjusted for the §8 ≥3:1
   floor, impl decision D-10); custom brand themes cannot be loaded
@@ -446,3 +545,152 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
 - **No performance claims.** Shaping, semantics construction, and theme
   lookup costs are unmeasured; the bounded caches (text metrics, 1024
   entries) are correctness devices, not benchmarks.
+
+## CI fmt gate scope (Hygiene Fix 2)
+
+**Policy (2026-12-19):** the `cargo fmt --check` gate in CI (and the
+CONTRIBUTING checklist) is scoped to **first-party, non-frozen crates only**
+(25 crates — everything in `cargo metadata` except `vendor/**` and the frozen
+front-end crates `nexa-parser`, `nexa-sema`, `nexa-hir`). Rationale:
+
+- **Vendored sources are excluded** because they must stay byte-exact to
+  their upstreams (provenance and patch accounting in
+  `vendor/text-shaper/README.md`); reformatting them would break the
+  upstream-diff story. This mirrors the docs link-check exclusion (audit
+  F-05).
+- **Frozen crates are excluded** because they are not rustfmt-clean by
+  design: 33 files carry pre-existing drift (11 `nexa-parser`, 22
+  `nexa-sema`), and the front-end freeze forbids formatting-only edits.
+  When the freeze lifts, these crates should be formatted and re-included
+  in the gate.
+
+Consequences and honesty notes:
+
+- `cargo fmt --all -- --check` still exits 1 on this repository (256 file
+  diffs: 223 vendor + 33 frozen). That is expected and record-only; the
+  scoped gate is what CI enforces. Contributors should use the scoped
+  command (see `CONTRIBUTING.md`), not `--all`.
+- The clippy gate is **not** scoped: `cargo clippy --workspace --all-targets
+  -- -D warnings` runs over the whole workspace and is green (Hygiene Fix 2,
+  ADR-0030). Any new clippy warning in a frozen crate is again `BLOCKED`
+  under the normal freeze rule.
+
+## Phase 09 closure — Android verification limitations (2026-12-19/20)
+
+Phase 9 is closed **`PASSED_WITH_DOCUMENTED_LIMITATIONS`**. The Android
+criterion is verified (CI runs 50591046306 / 50591050127 / 50591996320: debug
+APK built from the 9G generators + SDK/NDK + Gradle, installed and launched on
+an API 35 x86_64 emulator, `NEXA_UI_OK` on-device engine marker; plus an
+owner-reported manual physical-device install — human verification, **not**
+automated CI). The limitations that keep the status below plain `PASSED`, and
+that any consumer of the Android deliverable must know:
+
+- **No on-screen pixel host renderer until Phase 10.** The verify app runs the
+  real engine and displays its result via a `TextView`; rasterizing the
+  `Scene`/`DisplayList` onto a surface is Phase 10 scope. Nothing in this
+  deliverable demonstrates pixel output of the Nexa scene.
+- **Automated CI is emulator-only** (API 35 x86_64). There is no automated
+  physical-device CI; the physical-device install is owner-reported manual
+  verification and is always labelled as such in the reports.
+- **No CI-observed arm64 execution evidence.** The emulator executes the
+  x86_64 native library; `arm64-v8a` is built from the same source and its
+  only execution evidence is the owner's manual install.
+- **No TalkBack / screen-reader sessions** (see the 9E section above;
+  OQ-A11Y-05 stays open).
+- **No release signing / AAB / Play distribution.** Debug keystore only — no
+  signing keys or secrets exist in the repository (standing rule).
+- **Experiment 9A measurements were never executed** (JNI bridge overhead,
+  stripped `.so` size + 16 KB ELF alignment, RTL shaping quality; NDK r30
+  protocol in ADR-0014). The APK build used NDK r28. These are recorded as
+  unmeasured, not claimed; they are a follow-up, not a Phase 9 gate.
+
+**Resolved during closure (recorded for history, not current limitations):**
+the two intermittent `nexa-http` flakes were each root-caused and fixed
+test-side 2026-12-20 (assertions unchanged): `the_per_connection_request_cap_is_enforced`
+(one `read(512)` per request vs the server's two-write responses) and
+`concurrent_clients_are_all_served` (the test asserted the server-side
+teardown counter before workers observed client EOFs). Verified 40/40 and
+60/60 + 30/30 under the reproducing stresses plus 913/0/0 full suite. The
+flaked CI run ids and full analyses stay in `docs/testing/TESTING.md` and
+`reports/PHASE_09_CLOSURE_UPDATE_REPORT.md` §6.
+
+## Phase 10 10B preview evaluator (TUI preview)
+
+The bounded preview engine (`tools/nexa-preview`) stands in for codegen after
+MIR (ADR-0032) and drives the real runtime with schedule-compute/execute —
+never `ui::run` (PREVIEW_ARCHITECTURE §7). Known boundaries:
+
+- **View-position `for`-loop children do not reach MIR (front-end gap).**
+  `for` loops over ranges and `Vec` places lower fine in plain function
+  bodies, but a `for` inside a `view` block fails MIR lowering with E0913 in
+  the children desugaring (`use of moved local`), including the repo's own
+  `v02_notes`/`v03_todo_list` HIR fixtures. This is a frozen front-end
+  (parser/sema/HIR/MIR-lowering) limitation, outside 10B's additive-only MIR
+  policy, so the preview does not work around it: tables/lists render through
+  fixed/conditional children and `Vec<Node>` composition, and keyed contexts
+  (`UiContextKeyed`/`UiKey*`) are evaluated whenever the MIR carries them.
+- **Fixture codec is STATE_MODEL §16 JSON v1 only.** Values outside the codec
+  report `NotFixtureable` (OQ-UI-23 stays OPEN); per-instance selectors and
+  arbitrary-type codecs are not implemented.
+- **Inspector transport is in-process/CLI-local** (OQ-UI-22 stays OPEN):
+  `nexa.ui.state-inspector/v1` snapshots are produced per artifact; there is
+  no remote/attached-debugger transport.
+- **TUI v1 async, navigation, and animation are empty** in the subset
+  manifest; hitting them yields `UnsupportedInPreview` + a placeholder rather
+  than invented behavior.
+- **Mock clock is a logical counter and mock randomness is a seeded LCG** by
+  design (determinism §6); wall-clock and system entropy never enter outputs.
+- **Event payload dialect** is the preview's v1 JSON record codec; typed event
+  dialects beyond it remain OQ-PRV territory (OPEN).
+
+## Phase 10 10C SVG preview pipeline (Workstream 3)
+
+The SVG preview (`tools/nexa-preview/src/svg.rs`, `nexa preview … --device/
+--theme/--bounds` → `preview.svg`) projects the same deterministic 9C layout,
+9D scene/display list and 9E shaped text into deterministic SVG XML
+(`docs/ui/SVG_PREVIEW.md` is the consumer contract). Documented limitations:
+
+- **Text is a documented approximation, never pixel-perfect native.** Glyph
+  outlines are not embedded; each 9E shaped run renders as viewer-font
+  `<text>` at the shaped baselines/offsets with the role's nominal em size.
+  Line breaks and geometry follow the 9C/9E deterministic pipeline exactly;
+  glyph shapes do not. The provenance `simulated_aspects` records the
+  approximation and the `SIMULATED PREVIEW · <mode>` badge is always present
+  on preview outputs.
+- **Native leaves render as placeholders.** `PresentNativeLeaf` (text-input
+  slots) cannot host a platform view inside SVG; the exact engine frame is
+  drawn as a labelled dashed slot (`native_slots` capability = false).
+- **Custom viewport sizes do not adapt content** (`preserveAspectRatio=
+  "none"`, 1:1 dp); no responsive adaptation is claimed — the same fixed
+  layout at a different canvas size.
+- **Built-in themes only** (`nexa-light`, `nexa-dark`, `nexa-high-contrast-
+  light`, `nexa-high-contrast-dark`); custom brand themes remain OPEN under
+  OQ-GFX-02 and unknown ids are rejected.
+- **Structural failures** (invalid viewport/theme, 9C layout or 9D scene
+  errors) produce a visible `[structural-error]` document; renderable
+  failures (images, native slots, unshaped text) render as dashed
+  placeholders rather than disappearing.
+- **10B limitation preserved:** keyed `view for` remains unlowerable
+  (E0913, frozen MIR-lowering gap) — the SVG pipeline does not work around
+  it; lists render through the documented fixed-children route.
+
+## Phase 10 10D screenshot command (Workstream 4)
+
+`nexa screenshot` produces deterministic **SVG** screenshots reusing the 10C
+pipeline (`docs/ui/SVG_PREVIEW.md` §8). Documented limitations:
+
+- **PNG output is not implemented and never faked.** Honest rasterization
+  needs a font/pixel rasterizer: no such dependency exists in-tree (adding
+  external rasterizers is out of scope) and hand-rolling one would implement
+  the out-of-scope native host pixel renderer and fake text (9E runs carry
+  positions, not outlines). Choosing a normative raster representation is
+  the **OPEN question OQ-PRV-01** (PREVIEW_ARCHITECTURE §8), which stays
+  open. `--format png` is rejected with an explicit message.
+- **Output paths are bounded** to the invocation working directory
+  (lexical + canonical; symlink escapes rejected) — the §7 W4 must-not
+  "accept unbounded sizes/paths" rule. Sizes are bounded (`1..=8192dp`).
+- Screenshots are **simulated vector previews, never pixel-perfect native
+  screenshots**; the `SIMULATED PREVIEW` badge and provenance envelope are
+  carried on every artifact.
+- The same 10B limitation set applies (keyed `view for` E0913 unlowerable —
+  respected, not worked around; mock/fixture/inspector OPEN items unchanged).

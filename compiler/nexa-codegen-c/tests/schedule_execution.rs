@@ -30,10 +30,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_dir(tag: &str) -> PathBuf {
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "nexa_9b3c2_{tag}_{}_{id}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("nexa_9b3c2_{tag}_{}_{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -530,13 +527,28 @@ int main(void) {
     c.push_str(harness);
     let stdout = compile_and_run_asan_lsan("multi_comp_schedule", &c);
     // Check Case D source-order hook firing.
-    let case_d = stdout.split("---CASE_D---").nth(1).unwrap().split("---CASE_C---").next().unwrap();
+    let case_d = stdout
+        .split("---CASE_D---")
+        .nth(1)
+        .unwrap()
+        .split("---CASE_C---")
+        .next()
+        .unwrap();
     let r_pos = case_d.find("U:reader\n").expect("reader update hook fired");
     let o_pos = case_d.find("U:owner\n").expect("owner update hook fired");
-    assert!(r_pos < o_pos, "tree source order: reader before owner, got:\n{case_d}");
+    assert!(
+        r_pos < o_pos,
+        "tree source order: reader before owner, got:\n{case_d}"
+    );
 
     // Check Case C parent reconciliation hooks (child before parent).
-    let case_c = stdout.split("---CASE_C---").nth(1).unwrap().split("---CASE_G---").next().unwrap();
+    let case_c = stdout
+        .split("---CASE_C---")
+        .nth(1)
+        .unwrap()
+        .split("---CASE_G---")
+        .next()
+        .unwrap();
     assert_eq!(
         case_c.matches("U:child\n").count(),
         1,
@@ -553,7 +565,13 @@ int main(void) {
     );
 
     // Check Case G both-dirty reconciliation (child still fires once before parent).
-    let case_g = stdout.split("---CASE_G---").nth(1).unwrap().split("---UNMOUNT_LEAF---").next().unwrap();
+    let case_g = stdout
+        .split("---CASE_G---")
+        .nth(1)
+        .unwrap()
+        .split("---UNMOUNT_LEAF---")
+        .next()
+        .unwrap();
     assert_eq!(
         case_g.matches("U:child\n").count(),
         1,
@@ -570,8 +588,20 @@ int main(void) {
     );
 
     // Check Leaf unmount and remount.
-    let unmount = stdout.split("---UNMOUNT_LEAF---").nth(1).unwrap().split("---REMOUNT_LEAF---").next().unwrap();
-    assert!(unmount.contains("X:leaf\n"), "leaf unmount hook fired:\n{unmount}");
+    let unmount = stdout
+        .split("---UNMOUNT_LEAF---")
+        .nth(1)
+        .unwrap()
+        .split("---REMOUNT_LEAF---")
+        .next()
+        .unwrap();
+    assert!(
+        unmount.contains("X:leaf\n"),
+        "leaf unmount hook fired:\n{unmount}"
+    );
     let remount = stdout.split("---REMOUNT_LEAF---").nth(1).unwrap();
-    assert!(remount.contains("M:leaf\n"), "leaf remount hook fired:\n{remount}");
+    assert!(
+        remount.contains("M:leaf\n"),
+        "leaf remount hook fired:\n{remount}"
+    );
 }

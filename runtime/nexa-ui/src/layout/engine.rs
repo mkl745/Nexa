@@ -710,6 +710,11 @@ impl MeasurePass<'_> {
         })
     }
 
+    // Clippy `too_many_arguments` (8/7): the parameters mirror the measure pass
+    // tuple (measured node, frame, axis, padding, gap, align, text log). Grouping
+    // them into a struct is deferred to the layout refactor (documented allow,
+    // hygiene F-04 extension); behavior is unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn arrange_flow(
         &self,
         measured: &MeasuredNode,

@@ -238,7 +238,7 @@ fn drop_free_non_copy_user_enum_with_is_rejected_by_state_enum_gate() {
     );
 }
 
-fn assert_partial_move_rejected(method: &str, operation: &str) {
+fn assert_partial_move_transfers_into_state(method: &str, operation: &str) {
     let source = format!(
         r#"use ui::State;
 struct Holder {{ name: String, count: I32 }}
@@ -250,15 +250,37 @@ pub component PartialMove() {{
 }}
 "#
     );
-    let diagnostics = emit(&source).expect_err("partial field move into State must be rejected");
-    assert_eq!(diagnostics.as_slice().len(), 1, "{diagnostics:?}");
-    let diagnostic = &diagnostics.as_slice()[0];
-    assert_eq!(diagnostic.code, E_CODEGEN);
-    assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert!(diagnostic.message.contains("partial move"), "{diagnostic:?}");
-    assert!(diagnostic.message.contains("Core drop-flag limitation"), "{diagnostic:?}");
-    assert!(diagnostic.primary_span.is_some(), "{diagnostic:?}");
-    assert!(matches!(method, "set" | "replace"));
+    let (c, _) = emit(&source).expect("supported static field move into State must emit");
+    match method {
+        "set" => assert!(
+            c.contains("nx_ui_state_write_drop("),
+            "State::set must retain its drop-aware transfer path:\n{c}"
+        ),
+        "replace" => {
+            assert!(
+                c.contains("nx_ui_state_read_untracked("),
+                "State::replace must read the previous owner untracked:\n{c}"
+            );
+            assert!(
+                c.contains("nx_ui_state_write("),
+                "State::replace must transfer the new owner into the slot:\n{c}"
+            );
+        }
+        _ => panic!("unexpected State method `{method}`"),
+    }
+}
+
+#[test]
+fn partial_field_move_into_set_transfers_ownership() {
+    assert_partial_move_transfers_into_state("set", "let result: () = text.set(holder.name)");
+}
+
+#[test]
+fn partial_field_move_into_replace_transfers_ownership() {
+    assert_partial_move_transfers_into_state(
+        "replace",
+        "let old: String = text.replace(holder.name)",
+    );
 }
 
 #[test]
@@ -274,22 +296,16 @@ fn mutex_state_payload_is_rejected_without_changing_enum_gate() {
     let diagnostic = &diagnostics.as_slice()[0];
     assert_eq!(diagnostic.code, E_CODEGEN);
     assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert!(diagnostic.message.contains("interior-mutable type cannot be a State payload"));
+    assert!(
+        diagnostic
+            .message
+            .contains("interior-mutable type cannot be a State payload")
+    );
     assert!(diagnostic.message.contains("OQ-UI-18"));
 }
 
 #[test]
-fn partial_field_move_into_set_is_rejected() {
-    assert_partial_move_rejected("set", "let result: () = text.set(holder.name)");
-}
-
-#[test]
-fn partial_field_move_into_replace_is_rejected() {
-    assert_partial_move_rejected("replace", "let old: String = text.replace(holder.name)");
-}
-
-#[test]
-fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
+fn user_enum_state_replace_remains_rejected_by_state_gate() {
     let source = state_source(
         "enum Choice { Text(String) }",
         "Choice",
@@ -301,10 +317,14 @@ fn user_enum_state_replace_remains_rejected_by_existing_workaround() {
     let diagnostic = &diagnostics.as_slice()[0];
     assert_eq!(diagnostic.code, E_CODEGEN);
     assert_eq!(diagnostic.stage, Stage::Codegen);
-    assert_eq!(
-        diagnostic.message,
-        "enum with non-Copy payload is not yet supported in codegen (Core enum bug; see PHASE_09_9B1D_CLEANUP_REPORT.md); use Copy payloads for now"
+    assert!(
+        diagnostic.message.starts_with(
+            "State<T>::replace does not support payloads structurally containing non-Copy enums"
+        ),
+        "expected the retained State replace gate, got: {}",
+        diagnostic.message
     );
+    assert!(diagnostic.message.contains("T = Choice"));
 }
 
 #[test]
@@ -341,23 +361,30 @@ fn struct_string_replace_and_with_emit_after_copy_guard_restriction() {
 }
 
 #[test]
-fn option_string_get_update_keep_existing_copy_guards() {
-    for (method, operation) in [
-        ("get", "let copied: Option<String> = value.get()"),
-        ("update", "let result: () = value.update(|_| ())"),
-    ] {
-        let source = state_source("", "Option<String>", "Some(String::from(\"a\"))", operation);
-        let diagnostics =
-            emit(&source).expect_err("non-Copy get/set/update must retain their Copy guards");
-        let expected =
-            format!("State<T>::{method} requires a Copy payload; T = Option<String> is not Copy");
-        assert!(
-            diagnostics.as_slice().iter().any(|diagnostic| {
-                diagnostic.code == E_CODEGEN && diagnostic.message.contains(&expected)
-            }),
-            "expected the existing {method} Copy guard, got {diagnostics:?}"
-        );
-    }
+fn option_string_get_copy_and_update_enum_guards_remain() {
+    let get_source = state_source(
+        "",
+        "Option<String>",
+        "Some(String::from(\"a\"))",
+        "let copied: Option<String> = value.get()",
+    );
+    let get_diagnostics =
+        emit(&get_source).expect_err("non-Copy State::get must retain its Copy guard");
+    let get_expected = "State<T>::get requires a Copy payload; T = Option<String> is not Copy";
+    assert!(
+        get_diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.code == E_CODEGEN && diagnostic.message.contains(get_expected)
+        }),
+        "expected the existing State::get Copy guard, got {get_diagnostics:?}"
+    );
+
+    assert_state_enum_rejected(
+        "Option<String>",
+        "",
+        "Some(String::from(\"a\"))",
+        "let result: () = value.update(|_| ())",
+        "update",
+    );
 }
 
 #[test]

@@ -143,7 +143,10 @@ impl fmt::Display for RenderError {
                 write!(f, "native leaf frame rejected at {node:?}: {reason}")
             }
             Self::MetricsIdMismatch { expected, actual } => {
-                write!(f, "metrics_id mismatch: expected `{expected}`, got `{actual}`")
+                write!(
+                    f,
+                    "metrics_id mismatch: expected `{expected}`, got `{actual}`"
+                )
             }
         }
     }
@@ -161,7 +164,11 @@ pub trait Renderer {
     fn capabilities(&self) -> Capabilities;
 
     /// Opens a frame with device density and optional focus identity.
-    fn begin_frame(&mut self, density: DensityRatio, focus: Option<&NodeId>) -> Result<(), RenderError>;
+    fn begin_frame(
+        &mut self,
+        density: DensityRatio,
+        focus: Option<&NodeId>,
+    ) -> Result<(), RenderError>;
 
     /// Consumes display-list commands in canonical order.
     fn paint(&mut self, list: &DisplayList) -> Result<(), RenderError>;
@@ -170,5 +177,10 @@ pub trait Renderer {
     fn present(&mut self) -> Result<(), RenderError>;
 
     /// Places a native leaf at an engine-computed LU frame.
-    fn native_slot(&mut self, node: &NodeId, kind: NativeSlotKind, rect: Rect) -> Result<(), RenderError>;
+    fn native_slot(
+        &mut self,
+        node: &NodeId,
+        kind: NativeSlotKind,
+        rect: Rect,
+    ) -> Result<(), RenderError>;
 }

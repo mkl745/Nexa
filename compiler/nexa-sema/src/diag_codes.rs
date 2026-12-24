@@ -119,5 +119,3 @@ pub(crate) const W0210: &str = "W0210";
 // UI language warnings (W1001–W1099) — Phase 09 (OQ-UI-10).
 /// Unkeyed `for` instantiates a stateful component (state follows the index).
 pub(crate) const W1001: &str = "W1001";
-/// Direct state write (`set`/`update`/`replace`) in a render expression.
-pub(crate) const W1002: &str = "W1002";

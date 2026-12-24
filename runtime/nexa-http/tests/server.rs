@@ -367,7 +367,21 @@ fn concurrent_clients_are_all_served() {
         handle.join().expect("client thread");
     }
     assert_eq!(ok.load(Ordering::SeqCst), 80);
-    let stats = fixture.server.stats();
+    // `completed` is a server-side teardown counter: a worker bumps it when
+    // `handle_connection` returns, i.e. after the client's EOF is observed,
+    // which happens after the client thread already saw its response. Wait,
+    // bounded, for that accounting to settle before asserting it — the
+    // assertion itself stays exact (reproduced race under parallel-suite
+    // stress: left 78/79 right 80 at CI run 50596095833 and 3/60 local;
+    // see reports/PHASE_09_CLOSURE_UPDATE_REPORT.md §6).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stats = loop {
+        let stats = fixture.server.stats();
+        if stats.completed >= 80 || Instant::now() >= deadline {
+            break stats;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
     assert_eq!(stats.requests, 80);
     assert_eq!(
         stats.completed, 80,
@@ -379,8 +393,15 @@ fn concurrent_clients_are_all_served() {
 
 #[test]
 fn graceful_shutdown_drains_an_in_flight_request() {
+    // Signal from the handler itself once the request is actually being
+    // processed; the previous fixed 30 ms sleep before shutdown() raced the
+    // client connect under load and failed with ConnectionRefused
+    // (reproduced 8/24 under CPU stress; Hygiene-2 follow-up).
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&in_flight);
     let mut router = Router::new();
-    router.get("/slow", |_| {
+    router.get("/slow", move |_| {
+        flag.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(120));
         Response::text("finished")
     });
@@ -392,7 +413,14 @@ fn graceful_shutdown_drains_an_in_flight_request() {
 
     let client = HttpClient::new(Duration::from_secs(5));
     let request = std::thread::spawn(move || client.get(addr, "/slow"));
-    std::thread::sleep(Duration::from_millis(30));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !in_flight.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "request never reached the handler"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let started = Instant::now();
     let report = fixture.server.shutdown();
     let elapsed = started.elapsed();

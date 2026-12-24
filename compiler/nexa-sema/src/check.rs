@@ -857,6 +857,22 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         mutable: bool,
         is_param: bool,
     ) {
+        self.declare_pattern_with_mode(pattern, ty, scope, mutable, is_param, None, None);
+    }
+
+    /// Declares a pattern while retaining a borrowed match scrutinee's mode
+    /// and origin. The borrowed mode applies only to non-Copy bindings; pattern
+    /// constructors continue to be checked against their owned field types.
+    fn declare_pattern_with_mode(
+        &mut self,
+        pattern: &Pattern,
+        ty: TyId,
+        scope: ScopeId,
+        mutable: bool,
+        is_param: bool,
+        borrow_mode: Option<RefMode>,
+        origin: Option<Place>,
+    ) {
         match &pattern.kind {
             PatternKind::Wildcard | PatternKind::Error => {
                 self.record_pattern_type(pattern, ty);
@@ -865,6 +881,16 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 name,
                 mutable: pat_mut,
             } => {
+                let binds_borrow = borrow_mode.is_some()
+                    && !crate::ownership::is_copy(self.analyzer, ty);
+                let binding_ty = if let Some(mode) = borrow_mode.filter(|_| binds_borrow) {
+                    self.analyzer
+                        .model
+                        .types
+                        .intern(Ty::Reference(mode, ty))
+                } else {
+                    ty
+                };
                 let id = SymbolId(self.analyzer.model.symbols.symbols().len() as u32);
                 let symbol = crate::symbols::Symbol {
                     id,
@@ -885,7 +911,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 };
                 match self.analyzer.model.symbols.declare_binding(scope, symbol) {
                     Some(symbol) => {
-                        self.analysis.local_types.insert(symbol, ty);
+                        self.analysis.local_types.insert(symbol, binding_ty);
                         let is_mut = *pat_mut || mutable;
                         self.analysis.mutable.insert(symbol, is_mut);
                         self.mutable.insert(symbol, is_mut);
@@ -893,8 +919,14 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                         if let Some(frame) = self.closure_frames.last_mut() {
                             frame.insert(symbol);
                         }
-                        self.record_pattern_type(pattern, ty);
+                        self.record_pattern_type(pattern, binding_ty);
                         self.record_pattern_binding(pattern, symbol);
+                        if binds_borrow
+                            && let (Some(mode), Some(origin)) = (borrow_mode, origin.clone())
+                        {
+                            self.analysis.view_origins.insert(symbol, origin.clone());
+                            self.record_borrow(origin, mode == RefMode::Mut, Some(symbol));
+                        }
                     }
                     None => {
                         self.emit(
@@ -936,8 +968,20 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 };
                 match elems {
                     Some(elems) if elems.len() == patterns.len() => {
-                        for (sub, elem) in patterns.iter().zip(elems) {
-                            self.declare_pattern(sub, elem, scope, mutable, is_param);
+                        for (index, (sub, elem)) in patterns.iter().zip(elems).enumerate() {
+                            let child_origin = origin.clone().map(|mut place| {
+                                place.fields.push(format!("tuple.{index}"));
+                                place
+                            });
+                            self.declare_pattern_with_mode(
+                                sub,
+                                elem,
+                                scope,
+                                mutable,
+                                is_param,
+                                borrow_mode,
+                                child_origin,
+                            );
                         }
                     }
                     _ => {
@@ -977,8 +1021,20 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                         continue;
                     };
                     let fty = self.analyzer.model.types.subst(field_info.ty, &map);
+                    let child_origin = origin.clone().map(|mut place| {
+                        place.fields.push(field.name.clone());
+                        place
+                    });
                     match &field.pattern {
-                        Some(sub) => self.declare_pattern(sub, fty, scope, mutable, is_param),
+                        Some(sub) => self.declare_pattern_with_mode(
+                            sub,
+                            fty,
+                            scope,
+                            mutable,
+                            is_param,
+                            borrow_mode,
+                            child_origin,
+                        ),
                         None => {
                             // Shorthand: bind `field.name`.
                             let id = SymbolId(self.analyzer.model.symbols.symbols().len() as u32);
@@ -994,13 +1050,32 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                             if let Some(symbol) =
                                 self.analyzer.model.symbols.declare_binding(scope, symbol)
                             {
-                                self.analysis.local_types.insert(symbol, fty);
+                                let binds_borrow = borrow_mode.is_some()
+                                    && !crate::ownership::is_copy(self.analyzer, fty);
+                                let binding_ty = if let Some(mode) =
+                                    borrow_mode.filter(|_| binds_borrow)
+                                {
+                                    self.analyzer
+                                        .model
+                                        .types
+                                        .intern(Ty::Reference(mode, fty))
+                                } else {
+                                    fty
+                                };
+                                self.analysis.local_types.insert(symbol, binding_ty);
                                 self.analysis.mutable.insert(symbol, mutable);
                                 self.declared_at.insert(symbol, pattern.span);
                                 if let Some(frame) = self.closure_frames.last_mut() {
                                     frame.insert(symbol);
                                 }
                                 self.record_pattern_field_binding(pattern, &field.name, symbol);
+                                if binds_borrow
+                                    && let (Some(mode), Some(origin)) =
+                                        (borrow_mode, child_origin.clone())
+                                {
+                                    self.analysis.view_origins.insert(symbol, origin.clone());
+                                    self.record_borrow(origin, mode == RefMode::Mut, Some(symbol));
+                                }
                             } else {
                                 self.emit(
                                     codes::E0102,
@@ -1062,6 +1137,7 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     return;
                 };
                 let _ = args;
+                let variant_name = variant.name.clone();
                 if variant.tuple.len() != payload.len() {
                     self.emit(
                         codes::E0201,
@@ -1078,9 +1154,25 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                     );
                 } else {
                     let map = param_map_defs(&self.analyzer.model, def, &enum_args);
-                    for (sub, pty) in payload.iter().zip(variant.tuple.clone()) {
+                    for (index, (sub, pty)) in payload
+                        .iter()
+                        .zip(variant.tuple.clone())
+                        .enumerate()
+                    {
                         let pty = self.analyzer.model.types.subst(pty, &map);
-                        self.declare_pattern(sub, pty, scope, mutable, is_param);
+                        let child_origin = origin.clone().map(|mut place| {
+                            place.fields.push(format!("{variant_name}.{index}"));
+                            place
+                        });
+                        self.declare_pattern_with_mode(
+                            sub,
+                            pty,
+                            scope,
+                            mutable,
+                            is_param,
+                            borrow_mode,
+                            child_origin,
+                        );
                     }
                 }
             }
@@ -1088,7 +1180,15 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 // Declare bindings from the first alternative; check the rest
                 // for type compatibility without re-declaring.
                 if let Some(first) = alternatives.first() {
-                    self.declare_pattern(first, ty, scope, mutable, is_param);
+                    self.declare_pattern_with_mode(
+                        first,
+                        ty,
+                        scope,
+                        mutable,
+                        is_param,
+                        borrow_mode,
+                        origin,
+                    );
                 }
                 for alt in alternatives.iter().skip(1) {
                     self.check_pattern_refutable(alt, ty);
@@ -3961,10 +4061,13 @@ impl<'a, 'b> FnChecker<'a, 'b> {
         expected: Option<TyId>,
     ) -> TyId {
         let outer_diverged = self.diverged;
-        let state_before = self.moved_state();
         let scrut_raw = self.check_expr(scrutinee, None);
-        // Match scrutinees auto-deref through views (`borrow Maybe<I32>`).
+        // Keep the value type for pattern compatibility, but retain whether
+        // the expression reaches that value through a shared/exclusive view.
         let scrut_ty = auto_deref_ty(&mut self.analyzer.model.types, scrut_raw);
+        let borrow_mode = self.match_scrutinee_borrow_mode(scrutinee, scrut_raw);
+        let scrut_origin = self.expr_origin(scrutinee);
+        let state_before = self.moved_state();
 
         let mut result: Option<TyId> = None;
         let mut all_diverged = !arms.is_empty();
@@ -3992,14 +4095,56 @@ impl<'a, 'b> FnChecker<'a, 'b> {
                 .new_scope(Some(self.scope), ScopeKind::Pattern);
             let saved_scope = self.scope;
             self.scope = arm_scope;
-            self.declare_pattern(&arm.pattern, scrut_ty, arm_scope, false, false);
+            self.declare_pattern_with_mode(
+                &arm.pattern,
+                scrut_ty,
+                arm_scope,
+                false,
+                false,
+                borrow_mode,
+                scrut_origin.clone(),
+            );
             if self.pattern_is_irrefutable(&arm.pattern) && arm.guard.is_none() {
                 saw_irrefutable = true;
             }
+            let binds_owned_value = self
+                .pattern_binding_symbols(&arm.pattern)
+                .iter()
+                .any(|symbol| {
+                    self.analysis
+                        .local_types
+                        .get(symbol)
+                        .is_some_and(|ty| !crate::ownership::is_copy(self.analyzer, *ty))
+                });
+            let consumes_scrutinee = borrow_mode.is_none()
+                && (binds_owned_value
+                    || self.type_needs_drop(scrut_ty, &mut BTreeSet::new()));
             if let Some(guard) = &arm.guard {
+                // Guards inspect an owned match's bindings by borrow. Restore
+                // the consuming binding types before checking the arm body;
+                // MIR commits the moves only on the guard-success edge.
+                let borrowed_guard_bindings = if borrow_mode.is_none() {
+                    self.temporarily_borrow_pattern_bindings(
+                        &arm.pattern,
+                        RefMode::Borrow,
+                        scrut_origin.clone(),
+                    )
+                } else {
+                    Vec::new()
+                };
                 let gty = self.check_expr(guard, None);
+                self.restore_pattern_bindings(borrowed_guard_bindings);
                 let bool_ty = self.analyzer.model.types.intern(Ty::Bool);
                 self.unify(bool_ty, gty, guard.span, "guard");
+            }
+            if consumes_scrutinee
+                && let Some(place) = self.expr_place(scrutinee, AccessKind::Read)
+            {
+                // Pattern-owned payloads are committed only after a guard
+                // succeeds. A drop-free discriminant-only match keeps its
+                // owner available; a drop-needing owned scrutinee is consumed
+                // so each selected arm can discharge the remaining owner.
+                self.record_move(place, scrutinee.span);
             }
             let body_ty = self.check_expr(&arm.body, expected);
             if !self.diverged {
@@ -4038,6 +4183,205 @@ impl<'a, 'b> FnChecker<'a, 'b> {
             );
             self.analyzer.model.types.intern(Ty::Unit)
         })
+    }
+
+    /// Whether a concrete type has an owned destructor path in the typed
+    /// model. Generic/opaque types fail closed because their fields are not
+    /// available at this stage; MIR resolves the instantiated layout later.
+    fn type_needs_drop(&mut self, ty: TyId, visiting: &mut BTreeSet<TyId>) -> bool {
+        let resolved_id = self.analyzer.model.types.resolve(ty);
+        let resolved_ty = self.analyzer.model.types.deep_resolved(resolved_id);
+        if !visiting.insert(resolved_id) {
+            return true;
+        }
+        let result = match resolved_ty {
+            Ty::String | Ty::Closure(_, _, _) | Ty::Future(_) | Ty::Foreign(_) | Ty::Param(_) => {
+                true
+            }
+            Ty::Tuple(fields) => fields
+                .into_iter()
+                .any(|field| self.type_needs_drop(field, visiting)),
+            Ty::Array(inner, _) => self.type_needs_drop(inner, visiting),
+            Ty::Struct(def, args) | Ty::Enum(def, args) => {
+                let Some(info) = self.analyzer.model.defs.get(&def).cloned() else {
+                    visiting.remove(&resolved_id);
+                    return true;
+                };
+                let has_drop_impl = self.analyzer.model.impls.iter().any(|implementation| {
+                    implementation
+                        .trait_ref
+                        .as_ref()
+                        .is_some_and(|(trait_def, _)| *trait_def == crate::builtins::TRAIT_DROP)
+                        && matches!(
+                            self.analyzer.model.types.deep_resolved(implementation.self_ty),
+                            Ty::Struct(impl_def, _) | Ty::Enum(impl_def, _) if impl_def == def
+                        )
+                });
+                if has_drop_impl || info.opaque {
+                    true
+                } else {
+                    let substitutions = param_map(&self.analyzer.model, &info.generics, &args);
+                    let mut needs_drop = info.fields.iter().any(|field| {
+                        let field_ty = self.analyzer.model.types.subst(field.ty, &substitutions);
+                        self.type_needs_drop(field_ty, visiting)
+                    });
+                    if !needs_drop {
+                        needs_drop = info.variants.iter().any(|variant| {
+                            variant.tuple.iter().any(|field| {
+                                let field_ty =
+                                    self.analyzer.model.types.subst(*field, &substitutions);
+                                self.type_needs_drop(field_ty, visiting)
+                            }) || variant.record.iter().any(|field| {
+                                let field_ty =
+                                    self.analyzer.model.types.subst(field.ty, &substitutions);
+                                self.type_needs_drop(field_ty, visiting)
+                            })
+                        });
+                    }
+                    needs_drop
+                }
+            }
+            Ty::Infer(_) => true,
+            Ty::Bool
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::I128
+            | Ty::Isize
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::U128
+            | Ty::Usize
+            | Ty::F32
+            | Ty::F64
+            | Ty::Char
+            | Ty::Unit
+            | Ty::Never
+            | Ty::Str
+            | Ty::Slice(_)
+            | Ty::Reference(_, _)
+            | Ty::Pointer(_, _)
+            | Ty::Function(_, _) => false,
+        };
+        visiting.remove(&resolved_id);
+        result
+    }
+
+    fn match_scrutinee_borrow_mode(&self, expr: &Expr, ty: TyId) -> Option<RefMode> {
+        if let Ty::Reference(mode, _) = self.analyzer.model.types.deep_resolved(ty) {
+            return Some(mode);
+        }
+        let base = match &expr.kind {
+            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => Some(&**target),
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => Some(&**inner),
+            _ => None,
+        }?;
+        let base_ty = self
+            .analyzer
+            .model
+            .expr_types
+            .get(&(base.span.file, base.id))
+            .copied()?;
+        self.match_scrutinee_borrow_mode(base, base_ty)
+    }
+
+    fn pattern_binding_symbols(&self, pattern: &Pattern) -> Vec<SymbolId> {
+        let mut symbols = Vec::new();
+        self.collect_pattern_binding_symbols(pattern, &mut symbols);
+        symbols.sort();
+        symbols.dedup();
+        symbols
+    }
+
+    fn collect_pattern_binding_symbols(&self, pattern: &Pattern, out: &mut Vec<SymbolId>) {
+        let key = (pattern.span.file, pattern.span.start.0, pattern.span.end.0);
+        match &pattern.kind {
+            PatternKind::Binding { .. } => {
+                if let Some(symbol) = self.analyzer.model.pattern_bindings.get(&key) {
+                    out.push(*symbol);
+                }
+            }
+            PatternKind::Tuple(patterns) | PatternKind::Or(patterns) => {
+                if let Some(first) = patterns.first()
+                    && matches!(pattern.kind, PatternKind::Or(_))
+                {
+                    self.collect_pattern_binding_symbols(first, out);
+                } else {
+                    for sub in patterns {
+                        self.collect_pattern_binding_symbols(sub, out);
+                    }
+                }
+            }
+            PatternKind::Path { payload, .. } => {
+                for sub in payload {
+                    self.collect_pattern_binding_symbols(sub, out);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    if let Some(sub) = &field.pattern {
+                        self.collect_pattern_binding_symbols(sub, out);
+                    } else if let Some(symbol) = self
+                        .analyzer
+                        .model
+                        .pattern_field_bindings
+                        .get(&(key.0, key.1, key.2, field.name.clone()))
+                    {
+                        out.push(*symbol);
+                    }
+                }
+            }
+            PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Error => {}
+        }
+    }
+
+    fn temporarily_borrow_pattern_bindings(
+        &mut self,
+        pattern: &Pattern,
+        mode: RefMode,
+        origin: Option<Place>,
+    ) -> Vec<(SymbolId, TyId, Option<Place>)> {
+        let mut saved = Vec::new();
+        for symbol in self.pattern_binding_symbols(pattern) {
+            let Some(ty) = self.analysis.local_types.get(&symbol).copied() else {
+                continue;
+            };
+            if crate::ownership::is_copy(self.analyzer, ty) {
+                continue;
+            }
+            let borrowed_ty = self
+                .analyzer
+                .model
+                .types
+                .intern(Ty::Reference(mode, ty));
+            let previous_origin = self.analysis.view_origins.get(&symbol).cloned();
+            self.analysis.local_types.insert(symbol, borrowed_ty);
+            if let Some(origin) = origin.clone() {
+                self.analysis.view_origins.insert(symbol, origin);
+            }
+            saved.push((symbol, ty, previous_origin));
+        }
+        saved
+    }
+
+    fn restore_pattern_bindings(&mut self, saved: Vec<(SymbolId, TyId, Option<Place>)>) {
+        for (symbol, ty, previous_origin) in saved.into_iter().rev() {
+            self.analysis.local_types.insert(symbol, ty);
+            match previous_origin {
+                Some(origin) => {
+                    self.analysis.view_origins.insert(symbol, origin);
+                }
+                None => {
+                    self.analysis.view_origins.remove(&symbol);
+                }
+            }
+        }
     }
 
     fn pattern_is_irrefutable(&self, pattern: &Pattern) -> bool {
@@ -5084,13 +5428,54 @@ impl<'a, 'b> FnChecker<'a, 'b> {
     /// Origin of a (possibly view-typed) value rooted at a place.
     pub(crate) fn expr_origin(&mut self, expr: &Expr) -> Option<Place> {
         match &expr.kind {
-            ExprKind::Path(_)
-            | ExprKind::Field { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary {
-                op: UnaryOp::Deref, ..
-            } => self.expr_place(expr, AccessKind::Read),
+            ExprKind::Path(_) => {
+                if let Some(Res::Local(symbol)) = self
+                    .analyzer
+                    .model
+                    .resolutions
+                    .get(&(expr.span.file, expr.id))
+                    .cloned()
+                    && let Some(origin) = self.analysis.view_origins.get(&symbol)
+                {
+                    return Some(origin.clone());
+                }
+                self.expr_place(expr, AccessKind::Read)
+            }
+            ExprKind::Field { target, field } => {
+                if let Some(mut origin) = self.expr_origin(target) {
+                    origin.fields.push(field.clone());
+                    Some(origin)
+                } else {
+                    self.expr_place(expr, AccessKind::Read)
+                }
+            }
+            ExprKind::Index { target, .. } => {
+                if let Some(mut origin) = self.expr_origin(target) {
+                    origin.fields.push("[]".to_string());
+                    Some(origin)
+                } else {
+                    self.expr_place(expr, AccessKind::Read)
+                }
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                if let Some(mut origin) = self.expr_origin(inner) {
+                    origin.fields.push("*".to_string());
+                    Some(origin)
+                } else {
+                    self.expr_place(expr, AccessKind::Read)
+                }
+            }
             ExprKind::Try(inner) => self.expr_origin(inner),
+            ExprKind::Match { arms, .. } => {
+                let mut origins = arms
+                    .iter()
+                    .filter_map(|arm| self.expr_origin(&arm.body));
+                let first = origins.next()?;
+                origins.all(|origin| origin.root == first.root).then_some(first)
+            }
             ExprKind::Call { callee, .. } => match &callee.kind {
                 // Method call `x.f(..)`: view-returning methods root the
                 // result at the receiver place.

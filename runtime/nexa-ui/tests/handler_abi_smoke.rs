@@ -19,7 +19,7 @@
 //! existing `c_abi_smoke.rs` uses for the state reentrancy rules.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn find_cc() -> PathBuf {
@@ -41,7 +41,7 @@ fn find_cc() -> PathBuf {
 /// Builds the handler ABI driver, or returns `None` when this toolchain has no
 /// sanitizer runtime (the test then still runs without ASan/LSan rather than
 /// silently vanishing).
-fn build(dir: &PathBuf) -> (PathBuf, bool) {
+fn build(dir: &Path) -> (PathBuf, bool) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let core = manifest.join("../nxr-core");
     let bin = dir.join("nxr_ui_handlers");
@@ -88,7 +88,7 @@ fn build(dir: &PathBuf) -> (PathBuf, bool) {
     (bin, false)
 }
 
-fn run(bin: &PathBuf, sanitized: bool, args: &[&str]) -> Output {
+fn run(bin: &Path, sanitized: bool, args: &[&str]) -> Output {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     if sanitized {
@@ -231,9 +231,18 @@ fn handler_abi_stale_handles_panic_and_abort() {
     let ev = run(&bin, sanitized, &["--stale-call-with-drop"]);
     let ev_err = stderr(&ev);
     assert!(!ev.status.success(), "stale-call-with-drop succeeded");
+    assert_eq!(
+        ev_err.matches("EVENT_DROPPED").count(),
+        1,
+        "stale dispatch must drop the event exactly once before aborting\nstderr={ev_err}"
+    );
+    let dropped_at = ev_err.find("EVENT_DROPPED").expect("one event drop marker");
+    let panic_at = ev_err
+        .find("handler call after replace/drop (stale handle)")
+        .expect("stale-handle panic diagnostic");
     assert!(
-        ev_err.contains("EVENT_DROPPED"),
-        "the event payload was not dropped before the panic\nstderr={ev_err}"
+        dropped_at < panic_at,
+        "the event drop must precede the stale-handle panic\nstderr={ev_err}"
     );
     assert!(
         !ev_err.contains("ADAPTER_INVOKED") && !stdout(&ev).contains("ADAPTER_INVOKED"),

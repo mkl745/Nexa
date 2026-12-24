@@ -82,6 +82,16 @@ pub struct Item {
 }
 
 /// Declaration kinds in the Core grammar.
+// Hygiene F-04 (clippy::large_enum_variant): the payload variants (e.g.
+// `Component(ComponentDecl)`) dwarf the nullary variants. Boxing them
+// (`Component(Box<ComponentDecl>)`) is the preferred long-term fix but requires
+// coordinated `Box::new`/pattern edits at every construction and match site —
+// which live in the FROZEN nexa-parser / nexa-sema / nexa-hir crates
+// (~14 sites in parser, 6 in sema, 14 in hir, plus frozen tests). Under the
+// freeze (Rule 1) this documented allow is the sanctioned fallback; it changes
+// no AST semantics. Carry-over debt F-04b: box these payloads (ItemKind,
+// ComponentBody, ViewEntry, ViewNode) when the freeze lifts.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ItemKind {
     /// Function declaration.
@@ -859,6 +869,9 @@ pub struct ComponentDecl {
 }
 
 /// Body of a component: full braced body or `= view_node` short form.
+// Hygiene F-04: see the note on `ItemKind` — `Short(ViewNode)` is the large
+// variant; boxing needs frozen-crate edits (F-04b carry-over).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComponentBody {
     /// Full body with members and a trailing view.
@@ -962,6 +975,9 @@ pub struct ViewBlock {
 }
 
 /// A single entry inside a view block.
+// Hygiene F-04: see the note on `ItemKind` — `Node(ViewNode)` is the large
+// variant; boxing needs frozen-crate edits (F-04b carry-over).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ViewEntry {
     /// Let binding inside a view.
@@ -971,6 +987,9 @@ pub enum ViewEntry {
 }
 
 /// A node that can appear inside a view block.
+// Hygiene F-04: see the note on `ItemKind` — `For(ViewFor)` is the large
+// variant; boxing needs frozen-crate edits (F-04b carry-over).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ViewNode {
     /// Element instantiation: `Name(props) { children }`.
@@ -1084,6 +1103,9 @@ pub struct ViewMatchArm {
 
 /// Body of a view match arm.
 #[derive(Clone, Debug, Eq, PartialEq)]
+// Hygiene F-04: see the note on `ItemKind` — `Node(ViewNode)` is the large
+// variant (536 vs 40 bytes); boxing needs frozen-crate edits (F-04b carry-over).
+#[allow(clippy::large_enum_variant)]
 pub enum ViewArmBody {
     /// Braced view block.
     Block(ViewBlock),

@@ -39,6 +39,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
+    #[allow(unknown_lints)] // not every supported toolchain knows this lint (MSRV 1.97)
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     for chunk in padded.chunks_exact(64) {
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([

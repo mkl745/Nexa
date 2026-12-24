@@ -892,7 +892,7 @@ OQ-LAY-06 (scroll), OQ-LAY-07 (wrapping/BiDi), OQ-LAY-08 (intrinsic sizes), OQ-U
 | ⑦ `SemanticsTree`, labels, roles, focus order | **Unblocked** (provisional vocabulary) | OQ-RND-08/OQ-RND-03 for normative vocabularies |
 | `DrawText`, real glyphs, real paint values | **Deferred to 9E-impl** (OQ-LAY-02 and OQ-RND-01/06 are now resolved; only implementation remains) | 9E-impl; OQ-TXT-01 (9C measurement log), OQ-TXT-02 (shaper delivery) |
 | Scroll interaction | **Deferred** | OQ-LAY-06/OQ-RND-07 |
-| Android host presentation | **Deferred** | 9G, and Exp 9A (ADR-0014/OQ-3) |
+| Android host presentation | **Deferred** | 9G verified build/run (OQ-3 closed 2026-12-19); the on-screen host presentation itself remains unimplemented (Phase 10 scope); Exp 9A measurements (ADR-0014/OQ-3) unexecuted |
 
 No implementation is part of this design. The report in
 `reports/PHASE_09_9D_DESIGN_REPORT.md` records the baseline, the decisions, the open

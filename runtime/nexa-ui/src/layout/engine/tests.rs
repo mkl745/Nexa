@@ -1,8 +1,5 @@
 use super::*;
-use crate::layout::{
-    ConstrainedLayoutOutput, LatinTableMetrics, LayoutOutput, MeasuredText, NodeIdFrame,
-    TextDirection,
-};
+use crate::layout::{LatinTableMetrics, LayoutOutput, NodeIdFrame, TextDirection};
 
 fn lu(dp: i32) -> Lu {
     Lu::from_raw(dp * 64)
@@ -1393,7 +1390,9 @@ fn text_measurement_log_agrees_with_arranged_frames() {
         ],
     );
     let mut measurements = measurements;
-    measurements.set_intrinsic_size(id(3), Size::new(lu(10), lu(4)));
+    measurements
+        .set_intrinsic_size(id(3), Size::new(lu(10), lu(4)))
+        .unwrap();
 
     // Roomy viewport: nothing is clamped, so every frame is exactly its logged measurement.
     let output = full_layout_with_log(&tree, 30, 60, Direction::Ltr, &metrics, &measurements);
@@ -1513,7 +1512,9 @@ fn text_measurement_log_is_empty_without_text() {
         ],
     );
     let mut measurements = measurements;
-    measurements.set_intrinsic_size(id(3), Size::new(lu(8), lu(8)));
+    measurements
+        .set_intrinsic_size(id(3), Size::new(lu(8), lu(8)))
+        .unwrap();
 
     let output = full_layout_with_log(&tree, 20, 20, Direction::Ltr, &metrics, &measurements);
     assert!(output.text.is_empty());

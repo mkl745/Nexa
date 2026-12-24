@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
 use nexa_codegen::{
-    discover_toolchain, ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile,
-    TargetSpec,
+    ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile, TargetSpec,
+    discover_toolchain,
 };
 use nexa_codegen_c::emit_c11;
 use nexa_hir::{lower_to_hir, verify_hir};
-use nexa_mir::{compile_hir_to_verified_mir, OptLevel};
+use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
 use nexa_parser::parse;
 use nexa_sema::analyze_full;
 use nexa_sema::model::SourceUnit;
