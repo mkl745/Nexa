@@ -1,0 +1,232 @@
+//! Stateful read-only Agent API server over stdio NDJSON JSON-RPC 2.0
+//! (`AGENT_API.md` §2.1, §2.3, §2.4).
+
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use crate::budget::TruncationMeta;
+use crate::error::AgentError;
+use crate::json::{Json, MAX_REQUEST_LINE_BYTES};
+use crate::protocol::{
+    CAPABILITIES_SCHEMA_V1, ParsedLine, SnapshotMeta, build_capabilities_payload,
+    build_envelope_response, build_error_response, is_mutating_method, parse_request_bytes,
+};
+use crate::security::WorkspaceBoundary;
+
+/// Configuration for `nexa agent serve`.
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// Workspace root directory (canonicalized on startup).
+    pub workspace_root: PathBuf,
+    /// Whether `--allow-writes` was requested (mutating operations remain
+    /// unavailable in 11B and fail deterministically).
+    pub allow_writes: bool,
+    /// Whether `--offline` mode is active (defaults to `true`).
+    pub offline: bool,
+}
+
+impl ServerConfig {
+    /// Creates a default read-only offline configuration rooted at `workspace_root`.
+    #[must_use]
+    pub fn read_only(workspace_root: impl Into<PathBuf>) -> Self {
+        Self {
+            workspace_root: workspace_root.into(),
+            allow_writes: false,
+            offline: true,
+        }
+    }
+}
+
+/// Result returned by a method handler inside `AgentServer`.
+#[derive(Clone, Debug)]
+pub struct MethodOutput {
+    /// Canonical response payload schema (`nexa.agent.<kind>/v1`).
+    pub schema: &'static str,
+    /// Response `data` JSON object.
+    pub data: Json,
+    /// Snapshot metadata for the envelope.
+    pub snapshot: SnapshotMeta,
+    /// Optional truncation/pagination metadata.
+    pub truncation: Option<TruncationMeta>,
+}
+
+/// Read-only Agent API session server bound to one canonical workspace root.
+#[derive(Debug)]
+pub struct AgentServer {
+    config: ServerConfig,
+    boundary: WorkspaceBoundary,
+}
+
+impl AgentServer {
+    /// Constructs a new `AgentServer`, canonicalizing and validating
+    /// `config.workspace_root`.
+    pub fn new(config: ServerConfig) -> Result<Self, AgentError> {
+        let boundary = WorkspaceBoundary::new(&config.workspace_root)?;
+        Ok(Self { config, boundary })
+    }
+
+    /// Borrows the active server configuration.
+    #[must_use]
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// Borrows the canonical workspace boundary.
+    #[must_use]
+    pub fn boundary(&self) -> &WorkspaceBoundary {
+        &self.boundary
+    }
+
+    /// Computes the deterministic snapshot metadata for lightweight calls such
+    /// as `agent/capabilities`.
+    #[must_use]
+    pub fn current_snapshot(&self, extra_key: &str) -> SnapshotMeta {
+        let ws_digest = crate::workspace::compute_lightweight_workspace_digest(&self.boundary);
+        let fp = nexa_codegen::sha256::hex(format!("{ws_digest}:{extra_key}").as_bytes());
+        SnapshotMeta {
+            workspace_digest: format!("sha256:{ws_digest}"),
+            input_fingerprint: format!("sha256:{fp}"),
+        }
+    }
+
+    /// Processes a single raw NDJSON line (without trailing `\n`).
+    ///
+    /// Returns `Some(canonical_json_line)` for requests and framing errors, and
+    /// `None` for blank lines or JSON-RPC 2.0 notifications.
+    #[must_use]
+    pub fn handle_line_bytes(&self, line: &[u8]) -> Option<String> {
+        match parse_request_bytes(line) {
+            ParsedLine::Notification => None,
+            ParsedLine::Error { id, error } => {
+                Some(build_error_response(id, &error).to_canonical_string())
+            }
+            ParsedLine::Request(req) => {
+                let id = req.id.unwrap_or(Json::Null);
+                let response = match self.dispatch(&req.method, &req.params) {
+                    Ok(out) => build_envelope_response(
+                        id,
+                        out.schema,
+                        ".",
+                        &out.snapshot,
+                        out.data,
+                        out.truncation.as_ref(),
+                    ),
+                    Err(err) => build_error_response(id, &err),
+                };
+                Some(response.to_canonical_string())
+            }
+        }
+    }
+
+    /// Dispatches a validated method call to its read-only handler.
+    pub fn dispatch(
+        &self,
+        method: &str,
+        _params: &BTreeMap<String, Json>,
+    ) -> Result<MethodOutput, AgentError> {
+        // Enforce deterministic write-gate BEFORE anything else (`AGENT_API.md` §2.4).
+        if is_mutating_method(method) {
+            if !self.config.allow_writes {
+                return Err(AgentError::writes_disabled(method));
+            }
+            return Err(AgentError::unsupported_capability(format!(
+                "mutating method `{method}` is deferred beyond Phase 11B (W3/W4 write operations are not enabled yet)"
+            ))
+            .with_details(Json::object([
+                ("method", Json::str(method)),
+                ("implemented_in", Json::str("11C/11D")),
+            ])));
+        }
+
+        match method {
+            "agent/capabilities" => {
+                let data =
+                    build_capabilities_payload(self.config.allow_writes, self.config.offline);
+                let snapshot = self.current_snapshot("agent/capabilities");
+                Ok(MethodOutput {
+                    schema: CAPABILITIES_SCHEMA_V1,
+                    data,
+                    snapshot,
+                    truncation: None,
+                })
+            }
+            // Remaining 15 read-only handlers wired in Steps 2–4.
+            _ => Err(AgentError::new(
+                crate::error::ErrorCode::MethodNotFound,
+                format!("method `{method}` is not supported by this Agent API server"),
+            )
+            .with_hint("call agent/capabilities to list supported methods")),
+        }
+    }
+
+    /// Serves NDJSON JSON-RPC 2.0 requests over arbitrary reader/writer streams
+    /// until EOF (`AGENT_API.md` §2.1).
+    ///
+    /// Never binds a TCP socket; enforces the `1 MiB` per-line cap without
+    /// unbounded allocation; writes ONLY canonical JSON-RPC lines to `writer`.
+    pub fn serve_streams<R: BufRead, W: Write>(
+        &mut self,
+        reader: &mut R,
+        writer: &mut W,
+    ) -> io::Result<()> {
+        let mut buf = Vec::with_capacity(4096);
+        loop {
+            buf.clear();
+            // Read bounded up to MAX_REQUEST_LINE_BYTES + 2 (room for \r\n).
+            let mut overflowed = false;
+            let mut total_raw_bytes = 0usize;
+            let max_read = MAX_REQUEST_LINE_BYTES + 2;
+
+            loop {
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    break;
+                }
+                if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+                    let take = nl_pos + 1;
+                    let content_len = if nl_pos > 0 && chunk[nl_pos - 1] == b'\r' {
+                        nl_pos - 1
+                    } else {
+                        nl_pos
+                    };
+                    total_raw_bytes = total_raw_bytes.saturating_add(content_len);
+                    if !overflowed && total_raw_bytes <= MAX_REQUEST_LINE_BYTES {
+                        buf.extend_from_slice(&chunk[..nl_pos]);
+                    } else {
+                        overflowed = true;
+                    }
+                    reader.consume(take);
+                    break;
+                } else {
+                    total_raw_bytes = total_raw_bytes.saturating_add(chunk.len());
+                    if !overflowed && buf.len() + chunk.len() <= max_read {
+                        buf.extend_from_slice(chunk);
+                    } else {
+                        overflowed = true;
+                    }
+                    let n = chunk.len();
+                    reader.consume(n);
+                }
+            }
+
+            if buf.is_empty() && !overflowed {
+                break;
+            }
+
+            let response_line = if overflowed {
+                let err = AgentError::payload_too_large(total_raw_bytes, MAX_REQUEST_LINE_BYTES);
+                Some(build_error_response(Json::Null, &err).to_canonical_string())
+            } else {
+                self.handle_line_bytes(&buf)
+            };
+
+            if let Some(line) = response_line {
+                writer.write_all(line.as_bytes())?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+}

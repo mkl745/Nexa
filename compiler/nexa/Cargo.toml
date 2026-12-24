@@ -28,6 +28,7 @@ nexa-nidl.workspace = true
 nexa-cbind.workspace = true
 nexa-adapter.workspace = true
 nexa-preview.workspace = true
+nexa-agent.workspace = true
 nexa-http.workspace = true
 nexa-ui.workspace = true
 

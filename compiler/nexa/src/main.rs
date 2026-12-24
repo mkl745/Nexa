@@ -212,6 +212,7 @@ fn main() -> ExitCode {
                 _ => unreachable!(),
             }
         }
+        "agent" => cmd_agent(&raw[1..]),
         other => {
             eprintln!("nexa: unknown command `{other}`");
             print_help();
@@ -2101,10 +2102,109 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `nexa agent serve [--root <dir>] [--allow-writes] [--offline]` — start the
+/// read-only JSON-RPC 2.0 Agent API server over stdin/stdout NDJSON
+/// (`AGENT_API.md` §2.1). Logs go strictly to stderr; stdout carries only
+/// canonical JSON-RPC 2.0 responses; no TCP socket is bound.
+fn cmd_agent(args: &[String]) -> ExitCode {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        eprintln!(
+            "USAGE:\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline]\n\nOPTIONS:\n  --root <dir>      Workspace root directory (default: current directory)\n  --allow-writes    Request write mode (mutating calls remain gated in Phase 11B)\n  --offline         Force offline operation (default: enabled)\n  -h, --help        Show this help message"
+        );
+        return if args.is_empty() {
+            ExitCode::from(2)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+    if args[0] != "serve" {
+        eprintln!(
+            "nexa: unknown `agent` subcommand `{}` (expected `serve`)",
+            args[0]
+        );
+        return ExitCode::from(2);
+    }
+    let mut root: Option<PathBuf> = None;
+    let mut allow_writes = false;
+    let mut offline = true;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            eprintln!("USAGE:\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline]");
+            return ExitCode::SUCCESS;
+        } else if arg == "--allow-writes" {
+            allow_writes = true;
+            i += 1;
+        } else if arg == "--offline" {
+            offline = true;
+            i += 1;
+        } else if arg == "--root" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            };
+            root = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--root=") {
+            if val.is_empty() {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            }
+            root = Some(PathBuf::from(val));
+            i += 1;
+        } else {
+            eprintln!("nexa: unknown option `{arg}` for `nexa agent serve`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let workspace_root = match root {
+        Some(p) => p,
+        None => match env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                eprintln!("nexa: cannot determine current directory: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let config = nexa_agent::ServerConfig {
+        workspace_root,
+        allow_writes,
+        offline,
+    };
+    let mut server = match nexa_agent::AgentServer::new(config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nexa: agent serve: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    eprintln!(
+        "nexa agent serve: listening on stdio JSON-RPC 2.0 (mode={}, root={})",
+        if allow_writes {
+            "read_only_gated"
+        } else {
+            "read_only"
+        },
+        server.boundary().root().display()
+    );
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    if let Err(e) = server.serve_streams(&mut reader, &mut writer) {
+        eprintln!("nexa: agent serve io error: {e}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
 fn print_help() {
     eprintln!(
         "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)
-  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (read-only JSON-RPC 2.0 over stdio)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
   --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
                                     desktop) or WIDTHxHEIGHT dp (default phone)
   --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|

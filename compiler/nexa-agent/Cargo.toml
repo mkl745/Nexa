@@ -1,0 +1,26 @@
+[package]
+name = "nexa-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Nexa read-only Agent API (JSON-RPC 2.0 over stdio) and context-efficient queries (Phase 11 W1+W2)"
+
+[dependencies]
+nexa-source.workspace = true
+nexa-diag.workspace = true
+nexa-token.workspace = true
+nexa-lexer.workspace = true
+nexa-ast.workspace = true
+nexa-parser.workspace = true
+nexa-sema.workspace = true
+nexa-codegen.workspace = true
+nexa-build.workspace = true
+nexa-ui.workspace = true
+nexa-http.workspace = true
+nexa-preview.workspace = true
+nexa-adapter.workspace = true
+nexa-nidl.workspace = true
+
+[lints]
+workspace = true

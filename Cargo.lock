@@ -30,6 +30,7 @@ name = "nexa"
 version = "0.1.0"
 dependencies = [
  "nexa-adapter",
+ "nexa-agent",
  "nexa-ast",
  "nexa-build",
  "nexa-cbind",
@@ -59,6 +60,26 @@ dependencies = [
  "nexa-ffi",
  "nexa-nidl",
  "nexa-source",
+]
+
+[[package]]
+name = "nexa-agent"
+version = "0.1.0"
+dependencies = [
+ "nexa-adapter",
+ "nexa-ast",
+ "nexa-build",
+ "nexa-codegen",
+ "nexa-diag",
+ "nexa-http",
+ "nexa-lexer",
+ "nexa-nidl",
+ "nexa-parser",
+ "nexa-preview",
+ "nexa-sema",
+ "nexa-source",
+ "nexa-token",
+ "nexa-ui",
 ]
 
 [[package]]

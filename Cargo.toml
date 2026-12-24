@@ -18,6 +18,7 @@ members = [
     "compiler/nexa-cbind",
     "compiler/nexa-adapter",
     "compiler/nexa-build",
+    "compiler/nexa-agent",
     "compiler/nexa",
     "runtime/nexa-runtime-core",
     "runtime/nexa-async",
@@ -65,6 +66,7 @@ nexa-nidl = { path = "compiler/nexa-nidl" }
 nexa-cbind = { path = "compiler/nexa-cbind" }
 nexa-adapter = { path = "compiler/nexa-adapter" }
 nexa-build = { path = "compiler/nexa-build" }
+nexa-agent = { path = "compiler/nexa-agent" }
 nexa-runtime-core = { path = "runtime/nexa-runtime-core" }
 nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }
