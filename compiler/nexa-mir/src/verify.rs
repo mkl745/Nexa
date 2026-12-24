@@ -1959,18 +1959,19 @@ fn step_stmt(
             }
             let path_valid =
                 check_remainder_drop_access(place, stmt.span, state, diags.as_deref_mut());
-            if place_has_variant_field(place) && !projected_move_is_supported(place) {
-                if let Some(d) = diags.as_mut() {
-                    d.push(Diagnostic::error(
-                        E_MIR_UNSUPPORTED,
-                        Stage::Mir,
-                        stmt.span,
-                        format!(
-                            "drop of unsupported projected place `{}`; P0.1 supports only statically selected enum payload paths",
-                            format_place_for_diag(place)
-                        ),
-                    ));
-                }
+            if place_has_variant_field(place)
+                && !projected_move_is_supported(place)
+                && let Some(d) = diags.as_mut()
+            {
+                d.push(Diagnostic::error(
+                    E_MIR_UNSUPPORTED,
+                    Stage::Mir,
+                    stmt.span,
+                    format!(
+                        "drop of unsupported projected place `{}`; P0.1 supports only statically selected enum payload paths",
+                        format_place_for_diag(place)
+                    ),
+                ));
             }
             match state.init[i] {
                 InitState::Init => {}
@@ -2172,32 +2173,22 @@ fn step_stmt(
                             ),
                         ));
                     }
-                } else if !replacement_is_authorized {
-                    if let Some(d) = diags.as_mut() {
-                        d.push(Diagnostic::error(
-                            E_MIR_OWNERSHIP,
-                            Stage::Mir,
-                            stmt.span,
-                            format!(
-                                "reassignment of initialized drop-bearing place `{}` requires an immediately preceding drop",
-                                format_place_for_diag(place)
-                            ),
-                        ));
-                    }
+                } else if !replacement_is_authorized && let Some(d) = diags.as_mut() {
+                    d.push(Diagnostic::error(
+                        E_MIR_OWNERSHIP,
+                        Stage::Mir,
+                        stmt.span,
+                        format!(
+                            "reassignment of initialized drop-bearing place `{}` requires an immediately preceding drop",
+                            format_place_for_diag(place)
+                        ),
+                    ));
                 }
             }
             state.pending_reassignment_drops.clear();
 
             // Now apply LHS write.
-            step_write_place(
-                types,
-                f,
-                place,
-                stmt.span,
-                new_origin,
-                state,
-                diags.as_deref_mut(),
-            );
+            step_write_place(types, f, place, stmt.span, new_origin, state, diags);
             if place.is_local()
                 && let Some(source) = new_discriminant_source
             {

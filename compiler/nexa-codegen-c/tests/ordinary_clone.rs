@@ -816,13 +816,13 @@ pub fn clone_handler(take source: Handler<I32>) -> Handler<I32> {
                 _ => None,
             })
             .collect();
-        let found = operations
-            .iter()
-            .any(|operation| match (expected, operation) {
-                ("SharedClone", RuntimeOp::SharedClone(_)) => true,
-                ("UiHandlerClone", RuntimeOp::UiHandlerClone) => true,
-                _ => false,
-            });
+        let found = operations.iter().any(|operation| {
+            matches!(
+                (expected, operation),
+                ("SharedClone", RuntimeOp::SharedClone(_))
+                    | ("UiHandlerClone", RuntimeOp::UiHandlerClone)
+            )
+        });
         assert!(
             found,
             "{source_name} must keep its {expected} operation; saw {operations:?}"

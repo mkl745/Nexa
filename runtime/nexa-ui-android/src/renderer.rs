@@ -196,12 +196,14 @@ impl<'a> AndroidCanvasRenderer<'a> {
     }
 
     /// The validated operations in canonical display-list order.
+    #[cfg(test)]
     #[must_use]
     pub fn operations(&self) -> &[CanvasOp] {
         &self.ops
     }
 
     /// Summary counters for verification and capture metadata.
+    #[cfg(test)]
     #[must_use]
     pub const fn counts(&self) -> CanvasCounts {
         self.counts
