@@ -20,6 +20,7 @@ fn decode_status(code: I32) -> Status {
 }
 
 /// A 2D point. Layout is fixed by `repr(C)` rules and checked at compile time on the C side by generated `_Static_assert`s.
+#[derive(Copy)]
 #[repr(C)]
 pub struct Point {
     pub x: F32,
@@ -27,6 +28,7 @@ pub struct Point {
 }
 
 /// Running statistics kept by the library.
+#[derive(Copy)]
 #[repr(C)]
 pub struct Stats {
     pub calls: U64,

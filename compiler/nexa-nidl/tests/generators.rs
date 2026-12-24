@@ -91,6 +91,21 @@ fn c_header_states_the_abi_contract() {
 }
 
 #[test]
+fn nexa_target_derives_copy_for_nidl_value_records() {
+    let files = generate(Target::Nexa, None);
+    let source = &files[0].contents;
+
+    assert!(
+        source.contains("#[derive(Copy)]\n#[repr(C)]\npub struct Point {"),
+        "a C-by-value record with Copy fields must be copyable in Nexa:\n{source}"
+    );
+    assert!(
+        source.contains("#[derive(Copy)]\n#[repr(C)]\npub struct Stats {"),
+        "a second scalar-only NIDL record must also be copyable:\n{source}"
+    );
+}
+
+#[test]
 fn nexa_target_omits_callback_registration_and_says_so() {
     let (contract, plan) = load();
     let (files, diags) =
