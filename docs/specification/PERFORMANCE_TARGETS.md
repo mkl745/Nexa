@@ -1,7 +1,7 @@
 # Performance & Resource Targets
 
-> **Document Status:** Phase 01 Provisional Baseline (2026-12-16)  
-> **CRITICAL HONESTY STATEMENT:** **No Nexa compiler, runtime, UI engine, or backend exists yet.** Every Nexa target range below is a **provisional engineering budget (Estimate)** to be validated and revised once runnable implementations exist. **Zero fabricated Nexa benchmark results appear in this document.**
+> **Document Status:** Phase 01 provisional targets, with implementation status re-evaluated for Phase 10.5j (2026-12-19).
+> **Historical status correction:** The original 2026-12-16 statement that no Nexa compiler, runtime, UI engine, or backend existed is obsolete. Nexa now has scoped compiler, backend, UI/runtime, and Android rendering implementations; their maturity and support boundaries remain partial and are recorded in the phase reports. Phase 09 and Phase 10.5j reports contain the available host-only UI measurements and Android CI correctness evidence. The target ranges in this document remain **provisional estimates**, not measured pass/fail thresholds, and the Phase 10.5j host results do not establish Android-device, Flutter, or Kotlin performance. No measurement in this document is fabricated.
 
 ---
 
@@ -39,7 +39,10 @@ All future Nexa measurements MUST record which hardware profile produced them:
 
 ## 3. Benchmark Methodology
 
-When benchmarking begins (Phase 5+), every published number MUST obey:
+Phase 10.5j adds a scoped headless UI/runtime harness; it does not make
+all target rows measurable or validate/revise the provisional ranges.
+Every published measurement—new or historical—MUST state its scope and
+obey the following methodology:
 
 1. **Reproducible Harness:** Fixed Git commit SHA, compiler flags, backend (`c`/`cranelift`/`llvm`), OS/kernel, CPU governor, RAM, and disk type recorded in JSON artifact header.
 2. **Warm-up & Trials:** Minimum **5 discarded warm-up runs** followed by **≥30 measured runs** (or ≥10s steady-state for throughput). Report **median, p95, p99, IQR, and min/max** — never cherry-picked single best runs.
