@@ -103,7 +103,8 @@ impl AgentServer {
             }
             ParsedLine::Request(req) => {
                 let id = req.id.unwrap_or(Json::Null);
-                let response = match self.dispatch(&req.method, &req.params) {
+                let response = match self.dispatch_with_budget(&req.method, &req.params, req.budget)
+                {
                     Ok(out) => build_envelope_response(
                         id,
                         out.schema,
@@ -119,11 +120,22 @@ impl AgentServer {
         }
     }
 
-    /// Dispatches a validated method call to its read-only handler.
+    /// Dispatches a validated method call to its read-only handler using params' budget.
     pub fn dispatch(
         &self,
         method: &str,
-        _params: &BTreeMap<String, Json>,
+        params: &BTreeMap<String, Json>,
+    ) -> Result<MethodOutput, AgentError> {
+        let budget = crate::protocol::parse_budget(params)?;
+        self.dispatch_with_budget(method, params, budget)
+    }
+
+    /// Dispatches a validated method call with an already-parsed budget.
+    pub fn dispatch_with_budget(
+        &self,
+        method: &str,
+        params: &BTreeMap<String, Json>,
+        budget: crate::budget::Budget,
     ) -> Result<MethodOutput, AgentError> {
         // Enforce deterministic write-gate BEFORE anything else (`AGENT_API.md` §2.4).
         if is_mutating_method(method) {
@@ -151,7 +163,17 @@ impl AgentServer {
                     truncation: None,
                 })
             }
-            // Remaining 15 read-only handlers wired in Steps 2–4.
+            "project/discover" => {
+                crate::query::handle_project_discover(&self.boundary, params, budget)
+            }
+            "project/symbols" => {
+                crate::query::handle_project_symbols(&self.boundary, params, budget)
+            }
+            "symbol/summary" => crate::query::handle_symbol_summary(&self.boundary, params, budget),
+            "symbol/inspect" => crate::query::handle_symbol_inspect(&self.boundary, params, budget),
+            "type/inspect" => crate::query::handle_type_inspect(&self.boundary, params, budget),
+            "source/range" => crate::query::handle_source_range(&self.boundary, params, budget),
+            // Remaining read-only handlers wired in Steps 3–4.
             _ => Err(AgentError::new(
                 crate::error::ErrorCode::MethodNotFound,
                 format!("method `{method}` is not supported by this Agent API server"),

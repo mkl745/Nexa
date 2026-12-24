@@ -15,6 +15,7 @@ pub mod budget;
 pub mod error;
 pub mod json;
 pub mod protocol;
+pub mod query;
 pub mod security;
 pub mod server;
 pub mod workspace;
