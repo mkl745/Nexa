@@ -299,7 +299,10 @@ fn main() -> () {}
 "#;
     let (diagnostics, sources) = analyze_source(source);
     assert!(
-        diagnostics.as_slice().iter().any(|diagnostic| diagnostic.code == "E0201"),
+        diagnostics
+            .as_slice()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "E0201"),
         "expected an ownership type mismatch, got:\n{}",
         diagnostics
             .as_slice()
@@ -323,7 +326,10 @@ fn main() -> () {}
 "#;
     let (diagnostics, sources) = analyze_source(source);
     assert!(
-        diagnostics.as_slice().iter().any(|diagnostic| diagnostic.code == "E0201"),
+        diagnostics
+            .as_slice()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "E0201"),
         "expected an ownership type mismatch, got:\n{}",
         diagnostics
             .as_slice()
