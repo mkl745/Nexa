@@ -1,0 +1,2297 @@
+{
+  "artifact_sizes": {
+    "benchmark_executable": {
+      "filename": "nexa-ui-perf",
+      "is_product_apk": false,
+      "size_bytes": 2753424
+    },
+    "nexa_ui_rlib": {
+      "filename": "libnexa_ui-5ee0af41cacf6c98.rlib",
+      "is_android_shared_library": false,
+      "size_bytes": 4914142
+    }
+  },
+  "frames": {
+    "discarded_warmup_iterations_per_operation": 5,
+    "iterations_per_operation_per_process": 100,
+    "measured_process_repetitions": 30,
+    "metrics": {
+      "operations": {
+        "build_scene": {
+          "count": 30,
+          "iqr_nearest_rank": 245.67999999999984,
+          "max": 5427.75,
+          "median": 3613.28,
+          "min": 3395.42,
+          "p95_nearest_rank": 4360.95,
+          "p99_nearest_rank": 5427.75,
+          "unit": "ns/op"
+        },
+        "build_semantics": {
+          "count": 30,
+          "iqr_nearest_rank": 45.600000000000136,
+          "max": 1669.95,
+          "median": 1356.22,
+          "min": 1335.25,
+          "p95_nearest_rank": 1506.09,
+          "p99_nearest_rank": 1669.95,
+          "unit": "ns/op"
+        },
+        "emit_display_list": {
+          "count": 30,
+          "iqr_nearest_rank": 50.700000000000045,
+          "max": 2218.88,
+          "median": 1550.955,
+          "min": 1514.96,
+          "p95_nearest_rank": 1782.02,
+          "p99_nearest_rank": 2218.88,
+          "unit": "ns/op"
+        },
+        "headless_frame_pipeline": {
+          "count": 30,
+          "iqr_nearest_rank": 711.3600000000006,
+          "max": 22828.63,
+          "median": 16019.73,
+          "min": 15323.02,
+          "p95_nearest_rank": 17396.68,
+          "p99_nearest_rank": 22828.63,
+          "unit": "ns/op"
+        },
+        "layout_committed": {
+          "count": 30,
+          "iqr_nearest_rank": 552.25,
+          "max": 15806.73,
+          "median": 8233.95,
+          "min": 7922.38,
+          "p95_nearest_rank": 9830.42,
+          "p99_nearest_rank": 15806.73,
+          "unit": "ns/op"
+        },
+        "schedule_compute": {
+          "count": 30,
+          "iqr_nearest_rank": 235.23000000000002,
+          "max": 2716.82,
+          "median": 1746.76,
+          "min": 1663.34,
+          "p95_nearest_rank": 2536.54,
+          "p99_nearest_rank": 2716.82,
+          "unit": "ns/op"
+        },
+        "screen_tree_build": {
+          "count": 30,
+          "iqr_nearest_rank": 279.4499999999998,
+          "max": 6237.19,
+          "median": 4979.93,
+          "min": 4708.96,
+          "p95_nearest_rank": 5663.83,
+          "p99_nearest_rank": 6237.19,
+          "unit": "ns/op"
+        },
+        "state_write_and_schedule_execute": {
+          "count": 30,
+          "iqr_nearest_rank": 1231.9000000000015,
+          "max": 78179.02,
+          "median": 60421.54,
+          "min": 59092.96,
+          "p95_nearest_rank": 65801.4,
+          "p99_nearest_rank": 78179.02,
+          "unit": "ns/op"
+        }
+      },
+      "peak_rss": {
+        "count": 30,
+        "iqr_nearest_rank": 64.0,
+        "max": 12108.0,
+        "median": 12022.0,
+        "min": 11996.0,
+        "p95_nearest_rank": 12100.0,
+        "p99_nearest_rank": 12108.0,
+        "unit": "KiB"
+      },
+      "process_wall": {
+        "count": 30,
+        "iqr_nearest_rank": 394047.0,
+        "max": 20650837.0,
+        "median": 17946827.0,
+        "min": 17535190.0,
+        "p95_nearest_rank": 19206270.0,
+        "p99_nearest_rank": 20650837.0,
+        "unit": "ns"
+      }
+    },
+    "raw_runs": [
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 346164
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 140476
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 177600
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1558312
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 828665
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 172491
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 500486
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6092463
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11996,
+        "process_wall_ns": 17640165,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 840153,
+          "main_to_first_frame": 4449050,
+          "screen_tree_build": 9442,
+          "text_pipeline_init": 3592619
+        },
+        "user_cpu_s": 0.017179
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 361476
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134227
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 161014
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1739668
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 793484
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 184474
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 518369
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5996045
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11996,
+        "process_wall_ns": 17675870,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 893237,
+          "main_to_first_frame": 4433671,
+          "screen_tree_build": 5863,
+          "text_pipeline_init": 3527530
+        },
+        "user_cpu_s": 0.017321
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 361180
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 133525
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 155502
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1616913
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 823176
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 253654
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 473692
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6100991
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11996,
+        "process_wall_ns": 17803122,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 1023230,
+          "main_to_first_frame": 4521239,
+          "screen_tree_build": 8994,
+          "text_pipeline_init": 3480879
+        },
+        "user_cpu_s": 0.017515
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 350154
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134400
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 171183
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1576641
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 820754
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 206782
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 470896
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5937811
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11996,
+        "process_wall_ns": 17613029,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 879971,
+          "main_to_first_frame": 4401278,
+          "screen_tree_build": 8053,
+          "text_pipeline_init": 3507401
+        },
+        "user_cpu_s": 0.017269
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 344901
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 150609
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 158766
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1539608
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 913078
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 169566
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 504378
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6045490
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12000,
+        "process_wall_ns": 17776470,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 927596,
+          "main_to_first_frame": 4496243,
+          "screen_tree_build": 9735,
+          "text_pipeline_init": 3553123
+        },
+        "user_cpu_s": 0.01739
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 369579
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134599
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153463
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1658155
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 814866
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 206140
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 476433
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5976148
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12000,
+        "process_wall_ns": 18225346,
+        "system_cpu_s": 0.003571,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 1107015,
+          "main_to_first_frame": 4685740,
+          "screen_tree_build": 6031,
+          "text_pipeline_init": 3563190
+        },
+        "user_cpu_s": 0.014287
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 345255
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134035
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 178202
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1532302
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 863828
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167783
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 472297
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5946351
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12000,
+        "process_wall_ns": 17535190,
+        "system_cpu_s": 0.004306,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 930554,
+          "main_to_first_frame": 4446127,
+          "screen_tree_build": 7685,
+          "text_pipeline_init": 3502503
+        },
+        "user_cpu_s": 0.01292
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 350462
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 150412
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 152454
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1577384
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 818479
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167112
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 566383
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6050800
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12004,
+        "process_wall_ns": 17880108,
+        "system_cpu_s": 0.003508,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 935888,
+          "main_to_first_frame": 4582201,
+          "screen_tree_build": 9749,
+          "text_pipeline_init": 3630664
+        },
+        "user_cpu_s": 0.014032
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 371989
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 143569
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154065
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1589847
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 823614
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167750
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 502973
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6243612
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12004,
+        "process_wall_ns": 18161267,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 1016507,
+          "main_to_first_frame": 4647797,
+          "screen_tree_build": 7528,
+          "text_pipeline_init": 3618418
+        },
+        "user_cpu_s": 0.01787
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 373729
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 133837
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 155898
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1644874
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 811186
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 213268
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 475071
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6075573
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12004,
+        "process_wall_ns": 18069876,
+        "system_cpu_s": 0.003545,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 880621,
+          "main_to_first_frame": 4507494,
+          "screen_tree_build": 10138,
+          "text_pipeline_init": 3590097
+        },
+        "user_cpu_s": 0.014183
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 386780
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134670
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153771
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1593959
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 809404
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 186799
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 475982
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5977801
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12008,
+        "process_wall_ns": 17933416,
+        "system_cpu_s": 0.004398,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 896577,
+          "main_to_first_frame": 4564493,
+          "screen_tree_build": 6622,
+          "text_pipeline_init": 3653668
+        },
+        "user_cpu_s": 0.013195
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 363033
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 139178
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153523
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1715500
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 811074
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 191859
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 523343
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5909296
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12012,
+        "process_wall_ns": 17878989,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 889305,
+          "main_to_first_frame": 4426170,
+          "screen_tree_build": 8088,
+          "text_pipeline_init": 3523056
+        },
+        "user_cpu_s": 0.017474
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 366314
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134718
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 152120
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1583953
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 801093
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 191092
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 475264
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5989517
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12016,
+        "process_wall_ns": 17761082,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 1005240,
+          "main_to_first_frame": 4559205,
+          "screen_tree_build": 11387,
+          "text_pipeline_init": 3535764
+        },
+        "user_cpu_s": 0.01746
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 542775
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 138489
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 221888
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1647777
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 1580673
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 168817
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 490808
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 7817902
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12020,
+        "process_wall_ns": 20650837,
+        "system_cpu_s": 0.006742,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 881107,
+          "main_to_first_frame": 4481132,
+          "screen_tree_build": 6231,
+          "text_pipeline_init": 3588051
+        },
+        "user_cpu_s": 0.013547
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 436095
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 138318
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 155809
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1573169
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 820354
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 186738
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 471533
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6081903
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12020,
+        "process_wall_ns": 18135560,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 886355,
+          "main_to_first_frame": 4522002,
+          "screen_tree_build": 6595,
+          "text_pipeline_init": 3620171
+        },
+        "user_cpu_s": 0.017755
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 363376
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 133784
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 157292
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1660377
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 792238
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 182712
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 477718
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6067568
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12024,
+        "process_wall_ns": 18097192,
+        "system_cpu_s": 0.003551,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 891512,
+          "main_to_first_frame": 4468273,
+          "screen_tree_build": 8627,
+          "text_pipeline_init": 3561650
+        },
+        "user_cpu_s": 0.014207
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 344783
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 133994
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 151496
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1557084
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 870091
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 185301
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 482007
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6135250
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12028,
+        "process_wall_ns": 17960238,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 881204,
+          "main_to_first_frame": 4520954,
+          "screen_tree_build": 6027,
+          "text_pipeline_init": 3625179
+        },
+        "user_cpu_s": 0.01762
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 346228
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 138644
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154454
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1618094
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 867102
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167808
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 499139
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6206265
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12028,
+        "process_wall_ns": 18102145,
+        "system_cpu_s": 0.0035499999999999998,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 913139,
+          "main_to_first_frame": 4538421,
+          "screen_tree_build": 8224,
+          "text_pipeline_init": 3611220
+        },
+        "user_cpu_s": 0.014201
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 343093
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 135523
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154655
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1614235
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 983042
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167850
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 497924
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5934066
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12036,
+        "process_wall_ns": 17767220,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 968987,
+          "main_to_first_frame": 4536261,
+          "screen_tree_build": 5831,
+          "text_pipeline_init": 3554459
+        },
+        "user_cpu_s": 0.017425
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 340041
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 139077
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154689
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1605329
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 830033
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 166334
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 498565
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6011860
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12108,
+        "process_wall_ns": 18120609,
+        "system_cpu_s": 0.003558,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 885251,
+          "main_to_first_frame": 4480926,
+          "screen_tree_build": 8534,
+          "text_pipeline_init": 3580831
+        },
+        "user_cpu_s": 0.014232
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 364936
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 166995
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 160156
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1618864
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 886736
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 176861
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 623719
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6580140
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12044,
+        "process_wall_ns": 18858834,
+        "system_cpu_s": 0.003682,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 925053,
+          "main_to_first_frame": 4474713,
+          "screen_tree_build": 11150,
+          "text_pipeline_init": 3529955
+        },
+        "user_cpu_s": 0.014700999999999999
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 361841
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 136342
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153696
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1571168
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 850637
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 168866
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 482491
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6193134
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12048,
+        "process_wall_ns": 18169956,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 892755,
+          "main_to_first_frame": 4465157,
+          "screen_tree_build": 6546,
+          "text_pipeline_init": 3555316
+        },
+        "user_cpu_s": 0.017831
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 364651
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134022
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153219
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 2282863
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 813517
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 172464
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 510301
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6018797
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12060,
+        "process_wall_ns": 18997280,
+        "system_cpu_s": 0.00746,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 906034,
+          "main_to_first_frame": 4473048,
+          "screen_tree_build": 8480,
+          "text_pipeline_init": 3551786
+        },
+        "user_cpu_s": 0.01119
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 344533
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 136773
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154113
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1630066
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 834442
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 193478
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 476583
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6212023
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12068,
+        "process_wall_ns": 19206270,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 908566,
+          "main_to_first_frame": 5172295,
+          "screen_tree_build": 14871,
+          "text_pipeline_init": 4241642
+        },
+        "user_cpu_s": 0.018805
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 386645
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134656
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 159646
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1584417
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 902797
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 169193
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 498062
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5940632
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12068,
+        "process_wall_ns": 18010509,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 931184,
+          "main_to_first_frame": 4580843,
+          "screen_tree_build": 8957,
+          "text_pipeline_init": 3633982
+        },
+        "user_cpu_s": 0.017526
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 339542
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 137149
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 156557
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1692460
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 822488
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 167234
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 509382
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6005968
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12084,
+        "process_wall_ns": 17919661,
+        "system_cpu_s": 0.003503,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 875147,
+          "main_to_first_frame": 4450765,
+          "screen_tree_build": 7761,
+          "text_pipeline_init": 3560170
+        },
+        "user_cpu_s": 0.014015
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 369469
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 134084
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 157107
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1553722
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 870306
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 168336
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 503996
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5940363
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12084,
+        "process_wall_ns": 17735681,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 937028,
+          "main_to_first_frame": 4514244,
+          "screen_tree_build": 6115,
+          "text_pipeline_init": 3565653
+        },
+        "user_cpu_s": 0.017396
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 341433
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 133787
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 157474
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1598617
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 817470
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 169494
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 501173
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6051216
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12088,
+        "process_wall_ns": 17734497,
+        "system_cpu_s": 0.003472,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 850381,
+          "main_to_first_frame": 4423714,
+          "screen_tree_build": 5649,
+          "text_pipeline_init": 3562413
+        },
+        "user_cpu_s": 0.013864
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 346497
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 135721
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 154563
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1596680
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 900485
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 271682
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 516098
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 6038818
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12096,
+        "process_wall_ns": 17855128,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 878883,
+          "main_to_first_frame": 4420015,
+          "screen_tree_build": 9688,
+          "text_pipeline_init": 3524241
+        },
+        "user_cpu_s": 0.017511
+      },
+      {
+        "benchmarks": {
+          "build_scene": {
+            "iterations": 100,
+            "total_ns": 341691
+          },
+          "build_semantics": {
+            "iterations": 100,
+            "total_ns": 137417
+          },
+          "emit_display_list": {
+            "iterations": 100,
+            "total_ns": 153019
+          },
+          "headless_frame_pipeline": {
+            "iterations": 100,
+            "total_ns": 1701748
+          },
+          "layout_committed": {
+            "iterations": 100,
+            "total_ns": 818881
+          },
+          "schedule_compute": {
+            "iterations": 100,
+            "total_ns": 200169
+          },
+          "screen_tree_build": {
+            "iterations": 100,
+            "total_ns": 496970
+          },
+          "state_write_and_schedule_execute": {
+            "iterations": 100,
+            "total_ns": 5992925
+          }
+        },
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 12100,
+        "process_wall_ns": 18177020,
+        "system_cpu_s": 0.003558,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 879955,
+          "main_to_first_frame": 4455401,
+          "screen_tree_build": 5594,
+          "text_pipeline_init": 3562651
+        },
+        "user_cpu_s": 0.014251999999999999
+      }
+    ]
+  },
+  "measured_at_utc": "2026-12-24T13:24:03.830581+00:00",
+  "measurement_method": {
+    "frame_iterations_per_operation": 100,
+    "frame_warmup_iterations_per_operation": 5,
+    "frames_warmup_policy": "5 discarded operations per operation per process, then 100 measured operations per operation per process",
+    "in_process_timer": "std::time::Instant; total nanoseconds divided by iterations",
+    "peak_memory": "Linux os.wait4 ru_maxrss per child, KiB",
+    "process_repetitions_per_mode": 30,
+    "process_timer": "Python time.perf_counter_ns from immediately before fork until child exit/output EOF",
+    "startup_cache_policy": "fresh process per sample; no page-cache clearing; 5 discarded startup probes before measured probes",
+    "startup_warmup_processes": 5,
+    "summary_quantiles": "median is the arithmetic median (midpoint for even N); p25/p75/p95/p99 use nearest rank; IQR = nearest-rank p75 - p25"
+  },
+  "methodology_minimum_met": true,
+  "schema": "nexa.phase10_5j.measurements/v1",
+  "source": {
+    "git_revision": "bbee0aa38163007b2d73f2f269cbba72e242eeff",
+    "worktree_dirty_before_result_write": false
+  },
+  "startup": {
+    "discarded_warmup_processes": 5,
+    "measured_process_repetitions": 30,
+    "metrics": {
+      "initial_frame_layout_scene_display_list_semantics": {
+        "count": 30,
+        "iqr_nearest_rank": 49974.0,
+        "max": 1020923.0,
+        "median": 871424.5,
+        "min": 855536.0,
+        "p95_nearest_rank": 968297.0,
+        "p99_nearest_rank": 1020923.0,
+        "unit": "ns"
+      },
+      "main_to_first_frame": {
+        "count": 30,
+        "iqr_nearest_rank": 136526.0,
+        "max": 5542148.0,
+        "median": 4421000.5,
+        "min": 4362697.0,
+        "p95_nearest_rank": 5122824.0,
+        "p99_nearest_rank": 5542148.0,
+        "unit": "ns"
+      },
+      "peak_rss": {
+        "count": 30,
+        "iqr_nearest_rank": 44.0,
+        "max": 11980.0,
+        "median": 11936.0,
+        "min": 11884.0,
+        "p95_nearest_rank": 11980.0,
+        "p99_nearest_rank": 11980.0,
+        "unit": "KiB"
+      },
+      "process_wall": {
+        "count": 30,
+        "iqr_nearest_rank": 164719.0,
+        "max": 7845496.0,
+        "median": 6916369.5,
+        "min": 6764250.0,
+        "p95_nearest_rank": 7409922.0,
+        "p99_nearest_rank": 7845496.0,
+        "unit": "ns"
+      },
+      "screen_tree_build": {
+        "count": 30,
+        "iqr_nearest_rank": 3505.0,
+        "max": 13743.0,
+        "median": 7346.0,
+        "min": 5521.0,
+        "p95_nearest_rank": 12194.0,
+        "p99_nearest_rank": 13743.0,
+        "unit": "ns"
+      },
+      "text_pipeline_init": {
+        "count": 30,
+        "iqr_nearest_rank": 92343.0,
+        "max": 4562793.0,
+        "median": 3534865.5,
+        "min": 3445315.0,
+        "p95_nearest_rank": 4186571.0,
+        "p99_nearest_rank": 4562793.0,
+        "unit": "ns"
+      }
+    },
+    "raw_runs": [
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11884,
+        "process_wall_ns": 7057858,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 891892,
+          "main_to_first_frame": 4491746,
+          "screen_tree_build": 5939,
+          "text_pipeline_init": 3586483
+        },
+        "user_cpu_s": 0.006722
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11892,
+        "process_wall_ns": 6971855,
+        "system_cpu_s": 0.003391,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 913194,
+          "main_to_first_frame": 4526951,
+          "screen_tree_build": 6428,
+          "text_pipeline_init": 3600238
+        },
+        "user_cpu_s": 0.003391
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11892,
+        "process_wall_ns": 6997990,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 876264,
+          "main_to_first_frame": 4544737,
+          "screen_tree_build": 6144,
+          "text_pipeline_init": 3657351
+        },
+        "user_cpu_s": 0.006796
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11892,
+        "process_wall_ns": 6854011,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 860245,
+          "main_to_first_frame": 4490408,
+          "screen_tree_build": 9879,
+          "text_pipeline_init": 3608426
+        },
+        "user_cpu_s": 0.006601999999999999
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11900,
+        "process_wall_ns": 6914962,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 902190,
+          "main_to_first_frame": 4455742,
+          "screen_tree_build": 9272,
+          "text_pipeline_init": 3535848
+        },
+        "user_cpu_s": 0.006699
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11900,
+        "process_wall_ns": 7048140,
+        "system_cpu_s": 0.003378,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 1020923,
+          "main_to_first_frame": 4665362,
+          "screen_tree_build": 7550,
+          "text_pipeline_init": 3631138
+        },
+        "user_cpu_s": 0.003378
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11908,
+        "process_wall_ns": 6910970,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 878853,
+          "main_to_first_frame": 4405358,
+          "screen_tree_build": 9453,
+          "text_pipeline_init": 3508967
+        },
+        "user_cpu_s": 0.0066879999999999995
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11912,
+        "process_wall_ns": 6809149,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 870938,
+          "main_to_first_frame": 4387779,
+          "screen_tree_build": 5887,
+          "text_pipeline_init": 3506155
+        },
+        "user_cpu_s": 0.006584
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11912,
+        "process_wall_ns": 6983883,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 936989,
+          "main_to_first_frame": 4544665,
+          "screen_tree_build": 5747,
+          "text_pipeline_init": 3594640
+        },
+        "user_cpu_s": 0.006769
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11912,
+        "process_wall_ns": 6917777,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 920991,
+          "main_to_first_frame": 4414783,
+          "screen_tree_build": 5521,
+          "text_pipeline_init": 3482550
+        },
+        "user_cpu_s": 0.006712
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11924,
+        "process_wall_ns": 6845062,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 863589,
+          "main_to_first_frame": 4473339,
+          "screen_tree_build": 5531,
+          "text_pipeline_init": 3598957
+        },
+        "user_cpu_s": 0.006626
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11924,
+        "process_wall_ns": 6874609,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 855536,
+          "main_to_first_frame": 4410474,
+          "screen_tree_build": 9234,
+          "text_pipeline_init": 3538175
+        },
+        "user_cpu_s": 0.0066809999999999994
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11924,
+        "process_wall_ns": 6771704,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 861539,
+          "main_to_first_frame": 4381394,
+          "screen_tree_build": 5696,
+          "text_pipeline_init": 3509675
+        },
+        "user_cpu_s": 0.0065639999999999995
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11928,
+        "process_wall_ns": 7409922,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 923150,
+          "main_to_first_frame": 5122824,
+          "screen_tree_build": 7357,
+          "text_pipeline_init": 4186571
+        },
+        "user_cpu_s": 0.007233
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11936,
+        "process_wall_ns": 7845496,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 968297,
+          "main_to_first_frame": 5542148,
+          "screen_tree_build": 6015,
+          "text_pipeline_init": 4562793
+        },
+        "user_cpu_s": 0.007653
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11936,
+        "process_wall_ns": 7243047,
+        "system_cpu_s": 0.0034939999999999997,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 866543,
+          "main_to_first_frame": 4617199,
+          "screen_tree_build": 7335,
+          "text_pipeline_init": 3737570
+        },
+        "user_cpu_s": 0.0034939999999999997
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11940,
+        "process_wall_ns": 6845065,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 868801,
+          "main_to_first_frame": 4393864,
+          "screen_tree_build": 12194,
+          "text_pipeline_init": 3507526
+        },
+        "user_cpu_s": 0.006624
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11940,
+        "process_wall_ns": 6823310,
+        "system_cpu_s": 0.0033049999999999998,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 891737,
+          "main_to_first_frame": 4438138,
+          "screen_tree_build": 7462,
+          "text_pipeline_init": 3533883
+        },
+        "user_cpu_s": 0.0033049999999999998
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11944,
+        "process_wall_ns": 6812110,
+        "system_cpu_s": 0.003284,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 922565,
+          "main_to_first_frame": 4378289,
+          "screen_tree_build": 5829,
+          "text_pipeline_init": 3445315
+        },
+        "user_cpu_s": 0.003284
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11948,
+        "process_wall_ns": 6894632,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 869785,
+          "main_to_first_frame": 4373038,
+          "screen_tree_build": 5814,
+          "text_pipeline_init": 3492503
+        },
+        "user_cpu_s": 0.006572
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11952,
+        "process_wall_ns": 7001090,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 868276,
+          "main_to_first_frame": 4410279,
+          "screen_tree_build": 9611,
+          "text_pipeline_init": 3522985
+        },
+        "user_cpu_s": 0.006565
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11952,
+        "process_wall_ns": 6975748,
+        "system_cpu_s": 0.003284,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 863220,
+          "main_to_first_frame": 4387835,
+          "screen_tree_build": 13743,
+          "text_pipeline_init": 3504339
+        },
+        "user_cpu_s": 0.003284
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11956,
+        "process_wall_ns": 7021407,
+        "system_cpu_s": 0.006637,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 929046,
+          "main_to_first_frame": 4504275,
+          "screen_tree_build": 9996,
+          "text_pipeline_init": 3557861
+        },
+        "user_cpu_s": 0.0
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11964,
+        "process_wall_ns": 7015748,
+        "system_cpu_s": 0.003315,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 862509,
+          "main_to_first_frame": 4387681,
+          "screen_tree_build": 8837,
+          "text_pipeline_init": 3509625
+        },
+        "user_cpu_s": 0.003315
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11972,
+        "process_wall_ns": 7028863,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 861595,
+          "main_to_first_frame": 4559330,
+          "screen_tree_build": 5874,
+          "text_pipeline_init": 3685131
+        },
+        "user_cpu_s": 0.006633
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11972,
+        "process_wall_ns": 6894251,
+        "system_cpu_s": 0.003232,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 862718,
+          "main_to_first_frame": 4362697,
+          "screen_tree_build": 5911,
+          "text_pipeline_init": 3488991
+        },
+        "user_cpu_s": 0.003254
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11972,
+        "process_wall_ns": 6934983,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 857681,
+          "main_to_first_frame": 4391780,
+          "screen_tree_build": 9210,
+          "text_pipeline_init": 3517911
+        },
+        "user_cpu_s": 0.00654
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11980,
+        "process_wall_ns": 6851029,
+        "system_cpu_s": 0.003244,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 871911,
+          "main_to_first_frame": 4390425,
+          "screen_tree_build": 5766,
+          "text_pipeline_init": 3507895
+        },
+        "user_cpu_s": 0.003244
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11980,
+        "process_wall_ns": 6764250,
+        "system_cpu_s": 0.0,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 872229,
+          "main_to_first_frame": 4405915,
+          "screen_tree_build": 9379,
+          "text_pipeline_init": 3517382
+        },
+        "user_cpu_s": 0.00641
+      },
+      {
+        "outputs": {
+          "display_list_commands": 13,
+          "schedule_child_nodes": 33,
+          "semantic_root_children": 12
+        },
+        "peak_rss_kib": 11980,
+        "process_wall_ns": 6871225,
+        "system_cpu_s": 0.0032559999999999998,
+        "timings_ns": {
+          "initial_frame_layout_scene_display_list_semantics": 867336,
+          "main_to_first_frame": 4427218,
+          "screen_tree_build": 9645,
+          "text_pipeline_init": 3542692
+        },
+        "user_cpu_s": 0.0032559999999999998
+      }
+    ]
+  },
+  "system": {
+    "cgroup_cpu_max": null,
+    "cgroup_memory_max": null,
+    "cpu_governor": null,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "kernel": "6.1.158+",
+    "logical_cpus": 2,
+    "machine": "x86_64",
+    "memory_total_kib": 4034452,
+    "os_name": "Debian GNU/Linux 12 (bookworm)",
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "workspace_filesystem": {
+      "device": "/dev/root",
+      "mount_or_path": "/",
+      "type": "ext4"
+    }
+  },
+  "toolchain": {
+    "build_command": "cargo build --offline --locked --release -p nexa-ui --bin nexa-ui-perf",
+    "build_profile": "Cargo release defaults (--release)",
+    "cargo": "cargo 1.97.0 (c980f4866 2026-06-30)",
+    "python": "3.11.2 (main, Apr  8 2026, 01:58:00) [GCC 12.2.0]",
+    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "rustc_verbose": "rustc 1.97.0 (2d8144b78 2026-07-07)\nbinary: rustc\ncommit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3\ncommit-date: 2026-07-07\nhost: x86_64-unknown-linux-gnu\nrelease: 1.97.0\nLLVM version: 22.1.6",
+    "rustflags": ""
+  },
+  "workload": {
+    "scheduler": {
+      "components": 33,
+      "description": "one root component, 32 child components, shared root-owned u64 State read by root and every child",
+      "expected_top_level_schedule_entries": 1,
+      "shared_state_readers": 33
+    },
+    "ui_screen": {
+      "description": "one Column; ten Text list rows; one Button; one TextField",
+      "direction": "LTR",
+      "screen_children": 12,
+      "screen_nodes": 13,
+      "text_scale": "FontScale::One",
+      "viewport_dp": [
+        360,
+        640
+      ]
+    }
+  }
+}
