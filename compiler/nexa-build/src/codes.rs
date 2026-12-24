@@ -64,5 +64,9 @@ pub const E0830: &str = "E0830";
 pub const E0831: &str = "E0831";
 /// Build cache / CAS I/O error.
 pub const E0832: &str = "E0832";
+/// Non-`COMPLETE` partial build (`DEGRADED`, `PREVIEW_ONLY`, `FAILED`) refused for release or production emission (`RECOVERY_ENGINE.md §5`).
+pub const E0850: &str = "E0850";
+/// Production CAS write refused for non-`COMPLETE` build state (`RECOVERY_ENGINE.md §5.2`).
+pub const E0851: &str = "E0851";
 /// Package dependency cycle (shared code with the module/name family).
 pub const E0120: &str = "E0120";

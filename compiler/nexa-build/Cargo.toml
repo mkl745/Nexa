@@ -16,6 +16,7 @@ nexa-hir.workspace = true
 nexa-mir.workspace = true
 nexa-codegen.workspace = true
 nexa-codegen-c.workspace = true
+nexa-http.workspace = true
 
 [lints]
 workspace = true

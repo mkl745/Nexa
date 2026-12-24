@@ -67,4 +67,25 @@
 - **Verification:**
   - Rust `1.97.0`: `cargo test --offline --locked -p nexa-recovery --lib --tests` -> **14 passed / 0 failed**; `cargo clippy --offline --locked -p nexa-recovery --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-recovery -- --check` -> **clean**.
   - Rust `1.100.1`: `cargo test --offline --locked -p nexa-recovery` -> **14 passed / 0 failed (incl. doctests)**.
-- **Commit:** *(recorded in Step 2 commit)*.
+- **Commit:** `b248a3c` (`feat(nexa-recovery): Step 2 - Stage A T1 syntax recovery & Stage B advisory T2 / hard-blocked T3`).
+
+---
+
+### Step 3 — Stage C Failure Isolation & Stage D Closed 4-State Partial Build Model (`nexa.nacr.build_state/v1`)
+
+- **Code delivered:**
+  - `compiler/nexa-build/src/codes.rs`: allocated free non-colliding build diagnostic codes `E0850` (non-`COMPLETE` partial build refused for release/production emission) and `E0851` (production CAS write refused for non-`COMPLETE` build state) without colliding with `E0801–E0849`.
+  - `compiler/nexa-build/src/recovery_state.rs` (**Stage D**):
+    - Closed 4-state enum `BuildState` (`COMPLETE | DEGRADED | PREVIEW_ONLY | FAILED`) with strict parsing (`parse`), `release_eligible() == (self == Complete)`, `may_write_production_cas() == (self == Complete)`, `may_emit_production_artifact() == (self == Complete)`, and `build_exit_code()` (`0` iff `Complete`, `1` otherwise).
+    - `BuildStateReport` (`nexa.nacr.build_state/v1`) enforcing `release_eligible == (build_state == COMPLETE)` and `provenance_incomplete == (build_state != COMPLETE)`, with deterministic JSON serialization & strict anti-misrepresentation-validated `from_json`.
+    - Hard release & CAS guards: `assert_release_eligible` (`E0850`), `assert_production_cas_write_allowed` (`E0851`), `GuardedCas` (refuses production CAS mutation for `DEGRADED`/`PREVIEW_ONLY`/`FAILED`), `isolated_system_options` (`no_cache = true`), `write_partial_manifest` (atomically writes strictly under `.nexa/partial/manifest.json` and refuses `COMPLETE` with `E0850`), `read_partial_manifest`, and `clean_partial_dir`.
+  - `.gitignore`: added `.nexa/partial/` (isolated generated partial metadata; `OQ-REC-01` for `.nexa/agent-tx/` intentionally left OPEN).
+  - `compiler/nexa-recovery/src/isolation.rs` (**Stage C**):
+    - **Package DAG isolation (`isolate_package_dag`):** deterministic topological isolation across independent workspace packages; preserves all failed-package diagnostics verbatim, blocks cascading false soundness by marking dependents `SkippedDueToFailedDependency` with explicit `skipped_due_to`, completes independent error-free packages, detects cycles (`E0120`).
+    - **Module/File DAG isolation (`isolate_source_files`):** `--keep-going` intra-package module/file isolation over frozen `nexa-parser` + `nexa-sema` public APIs (`OQ-REC-02` remains explicitly OPEN); preserves failed diagnostics verbatim, explicitly reports `skipped_due_to` blast radii, completes independent healthy files.
+    - **UI Component transitive-closure isolation (`isolate_ui_components`, `extract_previewable_component_source`):** `--allow-partial` component isolation computing each component's transitive call/type dependency closure across components & helpers; healthy independent components are marked `previewable: true`, broken components retain verbatim diagnostics, dependents of broken components/helpers are marked `skipped_due_to` and never falsely previewed; root component failure yields `FAILED`, partial healthy preview yields `PREVIEW_ONLY` with `provenance_incomplete: true` and `STATIC ANALYSIS` badge (`ADR-0031`).
+- **Tests added:** `compiler/nexa-build/src/recovery_state.rs` unit tests (closed 4-state enum, anti-misrepresentation JSON tampering rejection, CAS isolation, `.nexa/partial/manifest.json` lifecycle & clean) + `compiler/nexa-recovery/tests/stage_c_d_isolation.rs` (4 integration & negative tests: package DAG isolation, `--keep-going` module isolation & false-soundness prevention, UI component partial preview & closure extraction, broken root returns `FAILED`).
+- **Verification:**
+  - Rust `1.97.0`: `cargo test --offline --locked -p nexa-build -p nexa-recovery --lib --tests` -> **53 passed / 0 failed** (`nexa-build`: 38, `nexa-recovery`: 15); `cargo clippy --offline --locked -p nexa-build -p nexa-recovery --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-build -p nexa-recovery -- --check` -> **clean**.
+  - Rust `1.100.1`: `cargo test --offline --locked -p nexa-build -p nexa-recovery` -> **53 passed / 0 failed (incl. doctests)**.
+- **Commit:** *(recorded in Step 3 commit)*.

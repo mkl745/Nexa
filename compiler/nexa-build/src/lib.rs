@@ -16,6 +16,7 @@ pub mod harness;
 pub mod lockfile;
 pub mod manifest;
 pub mod pipeline;
+pub mod recovery_state;
 pub mod sdk;
 pub mod system;
 pub mod templates;
@@ -34,6 +35,12 @@ pub use manifest::{
     BuildError, Dependency, Manifest, RuntimeProfile, TargetDecl, find_manifest, parse_manifest,
 };
 pub use pipeline::{CompileFailure, CompileSettings, CompileSuccess, EmitRequest, compile_target};
+pub use recovery_state::{
+    BUILD_STATE_SCHEMA_V1, BuildState, BuildStateReport, DiagnosticSummary, GuardedCas,
+    PARTIAL_DIR_REL, PARTIAL_MANIFEST_REL, assert_production_cas_write_allowed,
+    assert_release_eligible, clean_partial_dir, isolated_system_options, read_partial_manifest,
+    write_partial_manifest,
+};
 pub use system::{
     BuiltArtifact, CacheStatus, LockStatus, Project, System, SystemOptions, artifact_file_name,
     cache_key, load_project, sync_lockfile,

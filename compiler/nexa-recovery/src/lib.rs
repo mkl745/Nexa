@@ -23,6 +23,7 @@
 
 pub mod audit;
 pub mod codes;
+pub mod isolation;
 pub mod json_util;
 pub mod semantic;
 pub mod syntax;
@@ -31,6 +32,12 @@ pub mod tx;
 pub use audit::{
     AUDIT_SCHEMA_V1, AuditRecordV1, DiagBrief, FileChange, InverseOperation, RecoveryStage,
     RollbackState, TestOutcomeSummary, UserApprovalStatus, unified_diff,
+};
+pub use isolation::{
+    ComponentCheckOutcome, ComponentIsolationReport, FileCheckOutcome, IsolationStatus,
+    ModuleIsolationReport, PackageCheckOutcome, PackageIsolationReport, PackageUnitSpec,
+    SourceFileSpec, UnitDiagnostic, extract_previewable_component_source, isolate_package_dag,
+    isolate_source_files, isolate_ui_components,
 };
 pub use semantic::{
     SemanticAnalysis, SemanticSuggestion, analyze_semantic_suggestions, apply_semantic_suggestion,
