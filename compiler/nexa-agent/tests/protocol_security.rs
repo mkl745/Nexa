@@ -89,10 +89,19 @@ fn capabilities_returns_normative_envelope_and_sorted_methods() {
         .iter()
         .filter_map(Json::as_str)
         .collect();
-    assert_eq!(methods.len(), 16);
+    assert_eq!(methods.len(), 17);
     let mut sorted = methods.clone();
     sorted.sort();
     assert_eq!(methods, sorted, "methods must be lexicographically sorted");
+    assert!(methods.contains(&"symbols/api_view"));
+    assert_eq!(
+        data.get("context_operations")
+            .and_then(Json::as_array)
+            .unwrap()
+            .len(),
+        7
+    );
+    assert!(data.get("schemas").and_then(Json::as_array).unwrap().len() >= 18);
     assert!(
         data.get("open_boundaries")
             .and_then(Json::as_array)

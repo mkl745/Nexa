@@ -323,43 +323,75 @@ fn redact_pem_blocks(input: &str) -> String {
 
 fn redact_sensitive_assignments(input: &str) -> String {
     const SENSITIVE_KEYS: &[&str] = &[
-        "API_KEY",
-        "API_SECRET",
+        "AWS_SECRET_ACCESS_KEY",
+        "PRIVATE_KEY",
         "SECRET_KEY",
         "ACCESS_TOKEN",
         "AUTH_TOKEN",
-        "PRIVATE_KEY",
+        "API_SECRET",
+        "CLIENT_SECRET",
+        "BEARER_TOKEN",
+        "API_KEY",
+        "APIKEY",
         "PASSWORD",
         "PASSWD",
-        "AWS_SECRET_ACCESS_KEY",
     ];
     let mut out = String::with_capacity(input.len());
-    for (idx, line) in input.split_inclusive('\n').enumerate() {
-        let _ = idx;
-        let trimmed = line.trim_start();
-        let upper = trimmed.to_ascii_uppercase();
+    for line in input.split_inclusive('\n') {
+        let (body, ending) = if let Some(b) = line.strip_suffix("\r\n") {
+            (b, "\r\n")
+        } else if let Some(b) = line.strip_suffix('\n') {
+            (b, "\n")
+        } else {
+            (line, "")
+        };
+        let upper = body.to_ascii_uppercase();
         let mut replaced = false;
-        for key in SENSITIVE_KEYS {
-            if let Some(rest) = upper.strip_prefix(key) {
-                let rest_trimmed = rest.trim_start();
-                if rest_trimmed.starts_with('=') || rest_trimmed.starts_with(':') {
-                    let leading_ws_len = line.len() - trimmed.len();
-                    let leading_ws = &line[..leading_ws_len];
-                    let ending = if line.ends_with("\r\n") {
-                        "\r\n"
-                    } else if line.ends_with('\n') {
-                        "\n"
-                    } else {
-                        ""
-                    };
-                    out.push_str(leading_ws);
-                    out.push_str(&trimmed[..key.len()]);
-                    out.push('=');
-                    out.push_str(REDACTED_PLACEHOLDER);
-                    out.push_str(ending);
-                    replaced = true;
-                    break;
+        // Scan for sensitive identifier keys at token boundaries anywhere on the line
+        // (covers `.env` lines like `API_KEY=...`, code like `pub const api_key = "..."`,
+        // and JSON/YAML like `"password": "..."`).
+        let bytes = upper.as_bytes();
+        'line_scan: for key in SENSITIVE_KEYS {
+            let mut search_from = 0usize;
+            while let Some(rel) = upper[search_from..].find(key) {
+                let pos = search_from + rel;
+                let end = pos + key.len();
+                let left_ok =
+                    pos == 0 || !matches!(bytes[pos - 1], b'A'..=b'Z' | b'0'..=b'9' | b'_');
+                let mut after = end;
+                if after < bytes.len() && bytes[after] == b'"' {
+                    after += 1;
                 }
+                let right_ident_ok = after == bytes.len()
+                    || !matches!(bytes[after], b'A'..=b'Z' | b'0'..=b'9' | b'_');
+                if left_ok && right_ident_ok {
+                    let rest = body[after..].trim_start();
+                    if rest.starts_with('=') || rest.starts_with(':') {
+                        let eq_pos = after + (body[after..].len() - rest.len());
+                        let sep = &body[eq_pos..=eq_pos];
+                        let val_after = &body[eq_pos + 1..];
+                        // Preserve trailing comma or semicolon in code/JSON.
+                        let tail = val_after.trim_end();
+                        let suffix = if let Some(stripped) = tail.strip_suffix(',') {
+                            let _ = stripped;
+                            ","
+                        } else if let Some(stripped) = tail.strip_suffix(';') {
+                            let _ = stripped;
+                            ";"
+                        } else {
+                            ""
+                        };
+                        out.push_str(&body[..=eq_pos]);
+                        let _ = sep;
+                        out.push(' ');
+                        out.push_str(REDACTED_PLACEHOLDER);
+                        out.push_str(suffix);
+                        out.push_str(ending);
+                        replaced = true;
+                        break 'line_scan;
+                    }
+                }
+                search_from = end;
             }
         }
         if !replaced {
@@ -407,11 +439,12 @@ mod tests {
         assert!(redacted.contains(REDACTED_PLACEHOLDER), "{redacted}");
         assert!(!redacted.contains("sk-live-super-secret"), "{redacted}");
 
-        let env = "API_KEY=secret123\nPASSWORD: hunter2\nNORMAL=ok\n";
+        let env = "API_KEY=secret123\nPASSWORD: hunter2\npub const api_key = \"sk-secret-123456\"\nNORMAL=ok\n";
         let redacted_env = redact_secrets_text(env);
-        assert!(!redacted_env.contains("secret123"));
-        assert!(!redacted_env.contains("hunter2"));
-        assert!(redacted_env.contains("NORMAL=ok"));
+        assert!(!redacted_env.contains("secret123"), "{redacted_env}");
+        assert!(!redacted_env.contains("hunter2"), "{redacted_env}");
+        assert!(!redacted_env.contains("sk-secret-123456"), "{redacted_env}");
+        assert!(redacted_env.contains("NORMAL=ok"), "{redacted_env}");
 
         let pem =
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";

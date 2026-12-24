@@ -694,3 +694,30 @@ pipeline (`docs/ui/SVG_PREVIEW.md` §8). Documented limitations:
   carried on every artifact.
 - The same 10B limitation set applies (keyed `view for` E0913 unlowerable —
   respected, not worked around; mock/fixture/inspector OPEN items unchanged).
+
+## Phase 11B read-only Agent API & Context-Efficient Operations
+
+`nexa agent serve` and `compiler/nexa-agent` implement the Phase 11B read-only
+JSON-RPC 2.0 stdio server (`docs/tooling/AGENT_API.md`). Documented limitations
+and boundaries:
+
+- **Read-only in 11B; write/refactor/patch operations remain deferred to 11C/11D.**
+  All mutating methods (`edit/refactor`, `patch/preview`, `patch/apply`,
+  `patch/rollback`) fail deterministically with `AGT_WRITES_DISABLED` (`-32003`)
+  in default `read_only` mode and `AGT_UNSUPPORTED_CAPABILITY` (`-32011`) when
+  `--allow-writes` is passed in 11B. `build/incremental` with `repair: "syntax"`
+  also fails with `AGT_WRITES_DISABLED`.
+- **Strictly stdio JSON-RPC 2.0; no TCP listener or Unix domain socket.**
+  No network port is opened; shared warm LSP/Agent socket transport remains OPEN
+  under `OQ-AGT-01`.
+- **Frozen front end untouched; diagnostics & overlays consume public AST/sema
+  APIs only.** `compiler/nexa-parser`, `compiler/nexa-sema`, and
+  `compiler/nexa-hir` remain completely unmodified.
+- **Preview requests remain read-only and deterministic.** `preview/request`
+  reuses `nexa-preview` SVG sanitization and redacted `nexa.ui.state-inspector/v1`
+  with mandatory `SIMULATED PREVIEW` / `STATIC ANALYSIS` badges; `OQ-UI-22`,
+  `OQ-UI-23`, and `OQ-PRV-01..04` remain explicitly OPEN.
+- **No git-revision diffing in `symbols/changed`.** In 11B, `symbols/changed`
+  compares explicit `baseline_files` or an in-session `baseline_digest` cached in
+  the bounded per-server `baseline_cache` (up to 32 snapshots); git-revision and
+  `.nexa/agent-tx/` baseline resolution land in Phase 11C/11D.

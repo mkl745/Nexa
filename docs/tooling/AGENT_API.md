@@ -1,9 +1,9 @@
 # Nexa Agent API & Context-Efficient Operations (Phase 11 — Workstreams 1 & 2, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative contract for future Phase 11 implementation sub-milestones (11B, 11D, 11F). **No Agent API server or endpoint is implemented in this session.**
+> **Document Status:** Phase 11A design (2026-12-24) + **Phase 11B read-only implementation delivered** (`compiler/nexa-agent` + `nexa agent serve` over `stdio` NDJSON JSON-RPC 2.0; all 17 read-only methods, all 7 context-efficient operations, all 20 `nexa.agent.*/v1` schema identifiers, strict RFC 8259 framing, security boundary, and budget truncation). **Write/refactor/patch operations (`edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`) remain deferred to Phase 11C/11D** (`AGT_WRITES_DISABLED` / `AGT_UNSUPPORTED_CAPABILITY`). Preserved OPEN questions (`OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`) remain **explicitly OPEN**.
 > **Decisions:** [ADR-0009](../decisions/ADR-0009-agent-safety-and-auto-recovery.md), [ADR-0010](../decisions/ADR-0010-query-based-incremental-compilation.md), [ADR-0031](../decisions/ADR-0031-preview-trust-model-and-mandatory-mode-labelling.md), [ADR-0032](../decisions/ADR-0032-shared-preview-contract.md), [ADR-0034](../decisions/ADR-0034-core-ownership-debt-before-semantic-editing.md), [ADR-0041](../decisions/ADR-0041-agent-api-protocol-and-context-budgets.md).
 > **Related Specs:** [AGENT_ARCHITECTURE.md](../architecture/AGENT_ARCHITECTURE.md) (Phase 01 baseline), [SEMANTIC_EDITING.md](SEMANTIC_EDITING.md), [RECOVERY_ENGINE.md](../compiler/RECOVERY_ENGINE.md), [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md), [COMPATIBILITY_STRATEGY.md](../specification/COMPATIBILITY_STRATEGY.md), [CLI.md](CLI.md), [STUDIO.md](STUDIO.md).
-> **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.
+> **Reports:** `reports/PHASE_11_11A_DESIGN_REPORT.md`, `reports/PHASE_11_11B_REPORT.md`.
 
 ---
 
@@ -524,3 +524,23 @@ Every query method in §4 and §5 MUST obey these hard rules:
 3. **Security boundary:** Negative tests verify rejection of oversized payloads, deep JSON (>64), duplicate keys, path traversal / symlink escape, secret-file read requests, and mutating calls in `read_only` mode.
 4. **ADR-0034 & ADR-0009 enforcement:** Negative tests verify T2 without approval fails (`AGT_APPROVAL_REQUIRED`), T3 always fails (`AGT_TIER3_BLOCKED`), and Core-fenced edits fail (`AGT_CORE_WRITE_GATED`).
 5. **Zero regression:** Existing 1,067 tests (Rust 1.97.0) and 1,135 tests incl. doctests (Rust 1.100.1) remain passing with frozen `nexa-parser`, `nexa-sema`, and `nexa-hir` untouched.
+
+---
+
+## 8. Phase 11B Implementation Status & Operational Contract
+
+Implemented in `compiler/nexa-agent` (local workspace crates only, zero external crates.io dependencies) and wired to `nexa agent serve` in `compiler/nexa`:
+
+- **CLI entry point:** `nexa agent serve [--root <dir>] [--allow-writes] [--offline]`
+  - Speaks strict RFC 8259 JSON-RPC 2.0 NDJSON over `stdin`/`stdout` (1 MiB max line, max JSON depth 64, duplicate key / BOM / invalid UTF-8 / batch array rejection).
+  - Logs exclusively to `stderr`; never binds a TCP socket; exits `0` on EOF, `2` on invalid CLI usage or unreadable `--root`.
+  - Environment variables cannot widen workspace boundaries or enable writes.
+- **17 implemented read-only methods (`session_mode: "read_only"`):**
+  `agent/capabilities`, `project/discover`, `project/symbols` (list + `view: "outline"`), `symbol/summary`, `symbol/inspect` (`inspect` + `view: "api"`), `symbols/api_view`, `type/inspect`, `source/range`, `deps/graph`, `deps/slice`, `symbols/changed`, `compat/check`, `diag/check`, `diag/summary`, `build/incremental`, `test/run`, `preview/request`.
+- **Write-gate enforcement in 11B:**
+  - Default `read_only` session: `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback` fail deterministically with `AGT_WRITES_DISABLED` (`-32003`) and zero disk mutations.
+  - `--allow-writes` requested in 11B: mutating calls fail closed with `AGT_UNSUPPORTED_CAPABILITY` (`-32011`) until Phase 11C/11D audited patch transactions land.
+  - `build/incremental` with `repair: "syntax"` also fails with `AGT_WRITES_DISABLED` (`-32003`).
+- **Disk-clean execution & preview honesty:**
+  - `build/incremental` and `test/run` run strictly in isolated temporary mirrors with `locked: true, offline: true, no_cache: true`, never creating `target/` or modifying `nexa.lock` in the workspace; `release_eligible` is `true` only on `COMPLETE` + `0` errors; tests never execute on `DEGRADED`/`FAILED` builds.
+  - `preview/request` executes read-only `nexa-preview` evaluation + `svg::render_svg` + `web::sanitize_svg`, preserves `nexa.preview.provenance/v1`, mandatory `SIMULATED PREVIEW` / `STATIC ANALYSIS` badges, and read-only redacted `nexa.ui.state-inspector/v1`, and keeps `OQ-UI-22`, `OQ-UI-23`, and `OQ-PRV-01..04` explicitly OPEN.

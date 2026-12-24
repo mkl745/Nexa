@@ -23,7 +23,7 @@ pub const ENVELOPE_SCHEMA_V1: &str = "nexa.agent.envelope/v1";
 /// Capabilities payload schema identifier (`AGENT_API.md` §3.2).
 pub const CAPABILITIES_SCHEMA_V1: &str = "nexa.agent.capabilities/v1";
 
-/// All 16 read-only methods implemented in Phase 11B (sorted lexicographically).
+/// All 17 read-only methods implemented in Phase 11B (sorted lexicographically).
 pub const IMPLEMENTED_METHODS_11B: &[&str] = &[
     "agent/capabilities",
     "build/incremental",
@@ -38,9 +38,67 @@ pub const IMPLEMENTED_METHODS_11B: &[&str] = &[
     "source/range",
     "symbol/inspect",
     "symbol/summary",
+    "symbols/api_view",
     "symbols/changed",
     "test/run",
     "type/inspect",
+];
+
+/// The 7 Workstream 2 context-efficient operations exposed in Phase 11B
+/// (`AGENT_API.md` §5.1, sorted lexicographically).
+pub const CONTEXT_OPERATIONS_11B: &[&str] = &[
+    "deps/slice",
+    "diag/summary",
+    "project/symbols?view=outline",
+    "source/range",
+    "symbol/summary",
+    "symbols/api_view",
+    "symbols/changed",
+];
+
+/// All 18 versioned `nexa.agent.*/v1` schema identifiers implemented in Phase 11B.
+pub const AGENT_SCHEMAS_V1: &[&str] = &[
+    "nexa.agent.api_signatures/v1",
+    "nexa.agent.capabilities/v1",
+    "nexa.agent.changed_symbols/v1",
+    "nexa.agent.check_build/v1",
+    "nexa.agent.compat/v1",
+    "nexa.agent.dep_slice/v1",
+    "nexa.agent.deps/v1",
+    "nexa.agent.diagnostic_summary/v1",
+    "nexa.agent.diagnostics/v1",
+    "nexa.agent.envelope/v1",
+    "nexa.agent.error/v1",
+    "nexa.agent.outline/v1",
+    "nexa.agent.preview/v1",
+    "nexa.agent.project/v1",
+    "nexa.agent.source_range/v1",
+    "nexa.agent.symbol_inspect/v1",
+    "nexa.agent.symbol_summary/v1",
+    "nexa.agent.symbols/v1",
+    "nexa.agent.test/v1",
+    "nexa.agent.type_inspect/v1",
+];
+
+/// Stable `AGT_*` application error codes defined in `AGENT_API.md` §3.3 and
+/// `ADR-0041`.
+pub const ERROR_CODES_V1: &[&str] = &[
+    "AGT_APPROVAL_REQUIRED",
+    "AGT_BUILD_FAILED",
+    "AGT_CORE_WRITE_GATED",
+    "AGT_INVALID_JSON",
+    "AGT_INVALID_PARAMS",
+    "AGT_INVALID_REQUEST",
+    "AGT_MESSAGE_TOO_LARGE",
+    "AGT_PATH_ESCAPE",
+    "AGT_PAYLOAD_TOO_LARGE",
+    "AGT_PREIMAGE_MISMATCH",
+    "AGT_SCHEMA_UNSUPPORTED",
+    "AGT_SECRET_REDACTED",
+    "AGT_SYMBOL_NOT_FOUND",
+    "AGT_TIER3_BLOCKED",
+    "AGT_UNSUPPORTED_CAPABILITY",
+    "AGT_WRITES_DISABLED",
 ];
 
 /// Mutating methods defined in the Phase 11 architecture that are deferred
@@ -64,6 +122,19 @@ pub const OPEN_BOUNDARIES: &[&str] = &[
     "OQ-PRV-02",
     "OQ-PRV-03",
     "OQ-PRV-04",
+];
+
+/// Open questions explicitly preserved (NOT resolved) in Phase 11B.
+pub const OPEN_QUESTIONS: &[&str] = &[
+    "OQ-AGT-01",
+    "OQ-AGT-02",
+    "OQ-AGT-03",
+    "OQ-PRV-01",
+    "OQ-PRV-02",
+    "OQ-PRV-03",
+    "OQ-PRV-04",
+    "OQ-UI-22",
+    "OQ-UI-23",
 ];
 
 /// Supported schema major versions (`AGENT_API.md` §3.1).
@@ -442,8 +513,17 @@ pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -
             .map(|m| Json::str(*m))
             .collect(),
     );
-    let transports = Json::Array(vec![Json::str("stdio-jsonrpc-2.0")]);
+    let transports = Json::Array(vec![Json::str("stdio-jsonrpc-2.0"), Json::str("stdio")]);
     let open_boundaries = Json::Array(OPEN_BOUNDARIES.iter().map(|b| Json::str(*b)).collect());
+    let open_questions = Json::Array(OPEN_QUESTIONS.iter().map(|q| Json::str(*q)).collect());
+    let context_ops = Json::Array(
+        CONTEXT_OPERATIONS_11B
+            .iter()
+            .map(|op| Json::str(*op))
+            .collect(),
+    );
+    let schemas = Json::Array(AGENT_SCHEMAS_V1.iter().map(|s| Json::str(*s)).collect());
+    let error_codes = Json::Array(ERROR_CODES_V1.iter().map(|c| Json::str(*c)).collect());
     let write_policy = Json::object([
         ("allow_writes_requested", Json::bool(allow_writes_requested)),
         ("core_writes", Json::str("gated")),
@@ -464,13 +544,17 @@ pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -
 
     Json::object([
         ("compiler_version", Json::str(COMPILER_VERSION)),
+        ("context_operations", context_ops),
         ("deferred_methods", deferred),
+        ("error_codes", error_codes),
         ("limits", limits),
         ("methods", methods),
         ("offline", Json::bool(offline)),
         ("open_boundaries", open_boundaries),
+        ("open_questions", open_questions),
         ("protocol_version", Json::str(PROTOCOL_VERSION)),
         ("schema", Json::str(CAPABILITIES_SCHEMA_V1)),
+        ("schemas", schemas),
         ("session_mode", Json::str("read_only")),
         ("transports", transports),
         ("write_policy", write_policy),

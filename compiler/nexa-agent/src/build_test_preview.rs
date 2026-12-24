@@ -868,7 +868,11 @@ pub fn handle_preview_request(
         root_props,
         fixture,
         mocks,
-        viewport: (viewport.width_dp as u32, viewport.height_dp as u32),
+        // Cap TUI text-frame grid to terminal cell bounds while SVG uses full dp viewport.
+        viewport: (
+            viewport.width_dp.clamp(16, 120) as u32,
+            viewport.height_dp.clamp(8, 40) as u32,
+        ),
         dir: "ltr".to_string(),
         ..PreviewConfig::default()
     };
@@ -1073,8 +1077,12 @@ pub fn handle_preview_request(
         ("tui_frame_excerpt", Json::str(tui_excerpt)),
     ]);
 
+    let any_trunc = trunc.truncated || tui_trunc || svg_trunc;
     let final_trunc = TruncationMeta {
-        truncated: trunc.truncated || tui_trunc || svg_trunc,
+        truncated: any_trunc,
+        reason: trunc
+            .reason
+            .or(if any_trunc { Some("max_bytes") } else { None }),
         ..trunc
     };
     Ok(MethodOutput {

@@ -181,6 +181,9 @@ impl AgentServer {
             }
             "symbol/summary" => crate::query::handle_symbol_summary(&self.boundary, params, budget),
             "symbol/inspect" => crate::query::handle_symbol_inspect(&self.boundary, params, budget),
+            "symbols/api_view" => {
+                crate::query::handle_symbols_api_view(&self.boundary, params, budget)
+            }
             "type/inspect" => crate::query::handle_type_inspect(&self.boundary, params, budget),
             "source/range" => crate::query::handle_source_range(&self.boundary, params, budget),
             "deps/graph" => {

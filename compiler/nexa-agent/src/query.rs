@@ -703,6 +703,25 @@ pub fn handle_symbol_summary(
 }
 
 /// `symbol/inspect` (`nexa.agent.symbol_inspect/v1` and `view: "api"` ->
+/// `symbols/api_view` (dedicated W2 #5 alias returning `nexa.agent.api_signatures/v1`,
+/// `AGENT_API.md` §5.1 #5).
+pub fn handle_symbols_api_view(
+    boundary: &WorkspaceBoundary,
+    params: &BTreeMap<String, Json>,
+    budget: Budget,
+) -> Result<MethodOutput, AgentError> {
+    let scope_path = opt_str_param(params, "scope_path")?;
+    let mut opts = build_load_options(boundary, params, true)?;
+    if let Some(sp) = &scope_path
+        && opts.path.is_none()
+        && sp.ends_with(".nx")
+    {
+        opts.path = Some(sp.clone());
+    }
+    let snap = load_workspace_snapshot(boundary, &opts)?;
+    handle_api_signatures(&snap, scope_path.as_deref(), budget)
+}
+
 /// `nexa.agent.api_signatures/v1`, `AGENT_API.md` §4.4, §5.1 #5).
 pub fn handle_symbol_inspect(
     boundary: &WorkspaceBoundary,
@@ -1791,19 +1810,31 @@ pub fn handle_source_range(
         ("total_file_lines", Json::uint(total_lines as u64)),
         ("truncated", Json::bool(trunc.truncated)),
     ];
-    if trunc.truncated {
+    let envelope_trunc = if trunc.truncated {
         data_entries.push(("truncation_reason", Json::str("max_bytes")));
         data_entries.push((
             "refinement_hint",
             Json::str("narrow start_line..end_line or reduce context_lines"),
         ));
-    }
+        Some(crate::budget::TruncationMeta {
+            truncated: true,
+            reason: Some("max_bytes"),
+            total_available: line_slices.len(),
+            returned_count: line_slices.len().saturating_sub(trunc.omitted_lines),
+            next_cursor: None,
+            refinement_hint: Some(
+                "narrow start_line..end_line or reduce context_lines".to_string(),
+            ),
+        })
+    } else {
+        None
+    };
 
     Ok(MethodOutput {
         schema: SOURCE_RANGE_SCHEMA_V1,
         data: Json::object(data_entries),
         snapshot: snap_meta,
-        truncation: None,
+        truncation: envelope_trunc,
     })
 }
 

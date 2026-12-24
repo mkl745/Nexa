@@ -14,6 +14,7 @@
 - `nexa clean [path] [--all]` removes the project's `target/`; `--all` additionally clears the Nexa CAS.
 - `nexa doctor [--cc <path>] [--target <triple>]` checks the native toolchain and cache setup.
 - `nexa targets` lists supported targets; `nexa tokens` and `nexa parse` provide frontend inspection.
+- `nexa agent serve [--root <dir>] [--allow-writes] [--offline]` starts the read-only Agent API JSON-RPC 2.0 server over `stdio` NDJSON (`docs/tooling/AGENT_API.md`). Startup diagnostics go strictly to `stderr`, canonical JSON-RPC responses go to `stdout`, no TCP socket is bound, mutating operations fail closed with `AGT_WRITES_DISABLED` (`-32003`) by default (and `AGT_UNSUPPORTED_CAPABILITY` `-32011` when `--allow-writes` is passed in Phase 11B), and EOF exits `0`.
 
 A positional `.nx` path preserves single-file behavior (for example, `nexa build main.nx`). A directory, manifest path, or no path selects package mode. `--` separates compiler options from runtime arguments.
 
@@ -33,4 +34,5 @@ nexa build --release --locked
 nexa run -- --version
 nexa test --filter smoke
 nexa clean
+nexa agent serve --root . --offline
 ```
