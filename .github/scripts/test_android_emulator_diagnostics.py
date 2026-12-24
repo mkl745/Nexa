@@ -274,7 +274,12 @@ case "$1" in
         esac
         ;;
       am) printf 'Status: ok\n' ;;
-      input) : ;;
+      input)
+        if [[ "$3" == "keyevent" && "${FAKE_FAIL_KEYEVENT:-}" == "${4:-}" ]]; then
+          echo 'synthetic keyevent transport failure' >&2
+          exit 23
+        fi
+        ;;
       pidof) printf '1234\n' ;;
       *) exit 2 ;;
     esac
@@ -293,8 +298,12 @@ case "$1" in
     printf '%s\n' 'I/NexaVerify: NEXA_UI_OK nodes=6 dl_cmds=8'
     if [[ "$FAKE_ANDROID_API" -ge 31 ]]; then
       printf '%s\n' 'I/NexaPixel: NEXA_PIXEL_OK api=31'
-      printf '%s\n' 'I/NexaInput: NEXA_INPUT_OK action=keyboard_activate outcome=dispatched'
-      printf '%s\n' 'I/NexaInput: NEXA_INPUT_OK action=focus_next focus=button-2'
+      if [[ "${FAKE_FAIL_KEYEVENT:-}" != "66" ]]; then
+        printf '%s\n' 'I/NexaInput: NEXA_INPUT_OK action=keyboard_activate outcome=dispatched'
+      fi
+      if [[ "${FAKE_FAIL_KEYEVENT:-}" != "61" ]]; then
+        printf '%s\n' 'I/NexaInput: NEXA_INPUT_OK action=focus_next focus=button-2'
+      fi
     else
       printf 'I/NexaPixel: NEXA_PIXEL_INCOMPLETE api=%s\n' "$FAKE_ANDROID_API"
     fi
@@ -304,6 +313,19 @@ case "$1" in
       cat "$FAKE_APP_FILES/nexa-canvas.png"
     elif [[ "$2" == "run-as" && "$3" == "dev.nexa.app" && "$4" == "cat" ]]; then
       name="${5#files/}"
+      if [[ "${FAKE_FAIL_RUN_AS_FILE:-}" == "$name" ]]; then
+        if [[ "${FAKE_FAIL_RUN_AS_ONCE:-0}" != "1" ]]; then
+          echo 'synthetic run-as transport failure' >&2
+          exit 23
+        fi
+        state_dir="${FAKE_ADB_STATE_DIR:?FAKE_ADB_STATE_DIR is required for failure injection}"
+        mkdir -p "$state_dir"
+        if [[ ! -f "$state_dir/$name.failed-once" ]]; then
+          : > "$state_dir/$name.failed-once"
+          echo 'synthetic one-shot run-as transport failure' >&2
+          exit 23
+        fi
+      fi
       cat "$FAKE_APP_FILES/$name"
     else
       exit 2
@@ -355,6 +377,10 @@ def run_script_smoke_tests() -> None:
                     "FAKE_ANDROID_API": str(api_level),
                     "FAKE_APP_FILES": str(app_files),
                     "FAKE_MISSING_MARKER": "0",
+                    "FAKE_FAIL_KEYEVENT": "",
+                    "FAKE_FAIL_RUN_AS_FILE": "",
+                    "FAKE_FAIL_RUN_AS_ONCE": "0",
+                    "FAKE_ADB_STATE_DIR": str(root / f"adb-state-api-{api_level}"),
                     "PATH": f"{fake_bin}:{env.get('PATH', '')}",
                 }
             )
@@ -406,7 +432,77 @@ def run_script_smoke_tests() -> None:
         assert "FATAL EXCEPTION: synthetic failure" in missing_marker.stdout
         assert "NEXA_PIXEL_FAIL synthetic renderer exception" in missing_marker.stdout
         assert "::error title=emulator verify script::" not in missing_marker.stdout
-    print("PASS: fake-ADB API 31/26/30 scripts, logcat-clear warning, and missing-marker context")
+
+        transient_env = env.copy()
+        transient_env.update(
+            {
+                "FAKE_MISSING_MARKER": "0",
+                "FAKE_FAIL_RUN_AS_FILE": "nexa-canvas-frame.json",
+                "FAKE_FAIL_RUN_AS_ONCE": "1",
+                "FAKE_ADB_STATE_DIR": str(root / "adb-state-transient"),
+            }
+        )
+        transient_retry = subprocess.run(
+            ["bash", str(script_dir / "android-emulator-verify.sh")],
+            env=transient_env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=30,
+        )
+        assert transient_retry.returncode == 0, transient_retry.stdout
+        assert "read-only command adb exec-out run-as dev.nexa.app cat files/nexa-canvas-frame.json failed on attempt 1/3" in transient_retry.stdout
+        assert "NEXA_PIXEL_ARTIFACT_OK api=31" in transient_retry.stdout
+
+        persistent_env = env.copy()
+        persistent_env.update(
+            {
+                "FAKE_MISSING_MARKER": "0",
+                "FAKE_FAIL_RUN_AS_FILE": "nexa-canvas-frame.json",
+                "FAKE_FAIL_RUN_AS_ONCE": "0",
+            }
+        )
+        persistent_failure = subprocess.run(
+            ["bash", str(script_dir / "android-emulator-verify.sh")],
+            env=persistent_env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=30,
+        )
+        assert persistent_failure.returncode != 0
+        assert "adb exec-out run-as dev.nexa.app cat files/nexa-canvas-frame.json" in persistent_failure.stdout
+        assert "exit=23, attempts=3" in persistent_failure.stdout
+        assert "synthetic run-as transport failure" in persistent_failure.stdout
+        assert "NEXA_UI_OK" in persistent_failure.stdout
+        assert "NEXA_PIXEL_OK api=31" in persistent_failure.stdout
+
+        input_failure_env = env.copy()
+        input_failure_env.update(
+            {
+                "FAKE_MISSING_MARKER": "0",
+                "FAKE_FAIL_KEYEVENT": "66",
+            }
+        )
+        input_failure = subprocess.run(
+            ["bash", str(script_dir / "android-emulator-verify.sh")],
+            env=input_failure_env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=30,
+        )
+        assert input_failure.returncode != 0
+        assert "adb shell input keyevent 66" in input_failure.stdout
+        assert "exit=23, attempts=1" in input_failure.stdout
+        assert "synthetic keyevent transport failure" in input_failure.stdout
+        assert "NEXA_UI_OK" in input_failure.stdout
+        assert "NEXA_PIXEL_OK api=31" in input_failure.stdout
+        assert "NexaInput: NEXA_INPUT_OK action=keyboard_activate" not in input_failure.stdout
+    print("PASS: fake-ADB API 31/26/30 scripts, bounded read retries, exact failure attribution, and missing-marker context")
 
 
 def main() -> None:

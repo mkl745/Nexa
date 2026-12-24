@@ -23,7 +23,87 @@ nexa_log_context() {
       | tail -n 8 || true
     echo "--- logcat tail ---"
     tail -n 8 "$log_file" || true
-  } | sed ':a;N;$!ba;s/\n/%0A/g'
+  } | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g'
+}
+
+# Keep each critical ADB failure attributable to one exact command. The old
+# aggregate `fail` bit hid whether a post-render error came from input dispatch,
+# logcat, or one of the three app-private evidence reads.
+adb_failures=()
+
+escape_annotation() {
+  sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g'
+}
+
+record_adb_failure() {
+  local command_text="$1"
+  local rc="$2"
+  local attempts="$3"
+  local output_file="$4"
+  local excerpt
+  excerpt="$(tail -n 12 "$output_file" 2>/dev/null || true)"
+  adb_failures+=("$command_text (exit=$rc, attempts=$attempts, output=$output_file)")
+  printf '::error title=emulator verify ADB subcommand failed::%s; exit=%s; attempts=%s; output=%s; tail=%s\n' \
+    "$command_text" "$rc" "$attempts" "$output_file" "$(printf '%s' "$excerpt" | escape_annotation)"
+}
+
+# `attempts > 1` is reserved for idempotent reads. Never retry launch or input
+# dispatch: replaying Enter could activate a control twice and alter the test.
+run_adb_text() {
+  local attempts="$1"
+  local output_file="$2"
+  shift 2
+  local -a command=(adb "$@")
+  local command_text
+  printf -v command_text '%q ' "${command[@]}"
+  command_text="${command_text% }"
+  local attempt rc=0
+  for ((attempt = 1; attempt <= attempts; attempt++)); do
+    if adb "$@" >"$output_file" 2>&1; then
+      return 0
+    else
+      rc=$?
+    fi
+    if ((attempt < attempts)); then
+      local excerpt
+      excerpt="$(tail -n 8 "$output_file" 2>/dev/null || true)"
+      printf '::warning title=emulator verify ADB retry::read-only command %s failed on attempt %s/%s (exit=%s); retrying after 1s; output=%s; tail=%s\n' \
+        "$command_text" "$attempt" "$attempts" "$rc" "$output_file" "$(printf '%s' "$excerpt" | escape_annotation)"
+      sleep 1
+    fi
+  done
+  record_adb_failure "$command_text" "$rc" "$attempts" "$output_file"
+  return "$rc"
+}
+
+# Binary/text evidence goes to its own artifact path; stderr is retained next to
+# it so a failed `adb exec-out run-as ... cat` names the precise file and output.
+run_adb_file() {
+  local attempts="$1"
+  local output_file="$2"
+  local stderr_file="$3"
+  shift 3
+  local -a command=(adb "$@")
+  local command_text
+  printf -v command_text '%q ' "${command[@]}"
+  command_text="${command_text% }"
+  local attempt rc=0
+  for ((attempt = 1; attempt <= attempts; attempt++)); do
+    if adb "$@" >"$output_file" 2>"$stderr_file"; then
+      return 0
+    else
+      rc=$?
+    fi
+    if ((attempt < attempts)); then
+      local excerpt
+      excerpt="$(tail -n 8 "$stderr_file" 2>/dev/null || true)"
+      printf '::warning title=emulator verify ADB retry::read-only command %s failed on attempt %s/%s (exit=%s); retrying after 1s; stderr=%s; tail=%s\n' \
+        "$command_text" "$attempt" "$attempts" "$rc" "$stderr_file" "$(printf '%s' "$excerpt" | escape_annotation)"
+      sleep 1
+    fi
+  done
+  record_adb_failure "$command_text" "$rc" "$attempts" "$stderr_file"
+  return "$rc"
 }
 
 : "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"
@@ -35,8 +115,14 @@ mkdir -p "$EVID"
 fail=0
 
 printf '%s\n' "== emulator =="
-actual_api="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-actual_abi="$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+if ! run_adb_text 3 "$EVID/api-level-probe.log" shell getprop ro.build.version.sdk; then
+  exit 1
+fi
+if ! run_adb_text 3 "$EVID/abi-probe.log" shell getprop ro.product.cpu.abi; then
+  exit 1
+fi
+actual_api="$(tr -d '\r' < "$EVID/api-level-probe.log" | head -n 1)"
+actual_abi="$(tr -d '\r' < "$EVID/abi-probe.log" | head -n 1)"
 printf '%s\n' "$actual_api" | tee "$EVID/api-level.txt"
 printf '%s\n' "$actual_abi" | tee "$EVID/abi.txt"
 if [[ "$actual_api" != "$NEXA_EXPECTED_API_LEVEL" ]]; then
@@ -45,47 +131,72 @@ if [[ "$actual_api" != "$NEXA_EXPECTED_API_LEVEL" ]]; then
 fi
 
 printf '%s\n' "== install =="
-if ! adb install -r "${RUNNER_TEMP}/apk/app-debug.apk"; then
+if ! run_adb_text 1 "$EVID/adb-install.log" install -r "${RUNNER_TEMP}/apk/app-debug.apk"; then
   echo "INSTALL FAILED"
   fail=1
 fi
+cat "$EVID/adb-install.log" 2>/dev/null || true
 
 printf '%s\n' "== launch =="
 if ! adb logcat -c > "$EVID/logcat-clear.log" 2>&1; then
   msg="$(tail -n 10 "$EVID/logcat-clear.log" 2>/dev/null || true)"
   echo "::warning title=emulator verify::could not clear logcat; continuing with the captured buffer: $msg"
 fi
-if ! adb shell am start -W -n dev.nexa.app/.NexaActivity; then
+if ! run_adb_text 1 "$EVID/adb-activity-start.log" shell am start -W -n dev.nexa.app/.NexaActivity; then
   echo "LAUNCH FAILED"
   fail=1
 fi
+cat "$EVID/adb-activity-start.log" 2>/dev/null || true
 sleep 5
 
 printf '%s\n' "== keyboard activation =="
-adb shell input keyevent 66 || fail=1
+if ! run_adb_text 1 "$EVID/adb-enter-keyevent.log" shell input keyevent 66; then
+  fail=1
+fi
 sleep 1
 printf '%s\n' "== Tab focus traversal =="
-adb shell input keyevent 61 || fail=1
+if ! run_adb_text 1 "$EVID/adb-tab-keyevent.log" shell input keyevent 61; then
+  fail=1
+fi
 sleep 2
 
-adb shell pidof dev.nexa.app | tr -d '\r' | head -1 > "$EVID/pid.txt" || true
+if ! run_adb_text 2 "$EVID/pid-probe.log" shell pidof dev.nexa.app; then
+  fail=1
+fi
+tr -d '\r' < "$EVID/pid-probe.log" | head -n 1 > "$EVID/pid.txt" || true
 echo "app pid: '$(cat "$EVID/pid.txt" 2>/dev/null || true)'"
-adb logcat -d -v threadtime > "$EVID/logcat.txt" || fail=1
+if ! run_adb_text 3 "$EVID/logcat.txt" logcat -d -v threadtime; then
+  fail=1
+fi
 grep -F "NexaVerify" "$EVID/logcat.txt" | tail -n 5 || echo "(no NexaVerify log lines)"
 grep -F "NexaInput" "$EVID/logcat.txt" | tail -n 10 || echo "(no NexaInput log lines)"
-adb exec-out screencap -p > "$EVID/verify-screenshot.png" || true
+adb exec-out screencap -p > "$EVID/verify-screenshot.png" 2> "$EVID/screencap.stderr" || true
 
 # The software Bitmap is rendered by the same Android Canvas dispatcher used
 # by NexaCanvasView; it is a distinct pixel-evidence artifact, not the screen grab.
-adb exec-out run-as dev.nexa.app cat files/nexa-canvas.png > "$EVID/nexa-canvas.png" || fail=1
-adb exec-out run-as dev.nexa.app cat files/nexa-canvas-frame.json > "$EVID/nexa-canvas-frame.json" || fail=1
-adb exec-out run-as dev.nexa.app cat files/nexa-canvas-evidence.json > "$EVID/nexa-canvas-evidence.json" || fail=1
+if ! run_adb_file 3 "$EVID/nexa-canvas.png" "$EVID/adb-canvas-png.stderr" \
+  exec-out run-as dev.nexa.app cat files/nexa-canvas.png; then
+  fail=1
+fi
+if ! run_adb_file 3 "$EVID/nexa-canvas-frame.json" "$EVID/adb-canvas-frame.stderr" \
+  exec-out run-as dev.nexa.app cat files/nexa-canvas-frame.json; then
+  fail=1
+fi
+if ! run_adb_file 3 "$EVID/nexa-canvas-evidence.json" "$EVID/adb-canvas-evidence.stderr" \
+  exec-out run-as dev.nexa.app cat files/nexa-canvas-evidence.json; then
+  fail=1
+fi
 
 printf '%s\n' "== verification =="
 pid="$(cat "$EVID/pid.txt" 2>/dev/null || true)"
 if [ "$fail" -ne 0 ]; then
+  if (( ${#adb_failures[@]} > 0 )); then
+    failed_commands="$(printf '%s\n' "${adb_failures[@]}" | escape_annotation)"
+  else
+    failed_commands="No failed ADB subcommand was recorded"
+  fi
   msg="$(nexa_log_context "$EVID/logcat.txt")"
-  echo "::error title=emulator verify: install/launch/evidence retrieval failed::$msg"
+  echo "::error title=emulator verify: install/launch/evidence retrieval failed::failed_commands=${failed_commands}%0A${msg}"
   exit 1
 fi
 if [ -z "$pid" ]; then
