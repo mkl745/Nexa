@@ -12,6 +12,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod budget;
+pub mod deps;
 pub mod error;
 pub mod json;
 pub mod protocol;

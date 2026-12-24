@@ -276,6 +276,8 @@ pub struct WorkspaceSnapshot {
     pub imports: Vec<ImportEdge>,
     /// Parsed NIDL files discovered in workspace (`.nidl`).
     pub nidl_files: Vec<(String, NidlFile)>,
+    /// Raw source texts of discovered `.nidl` files keyed by workspace-relative path.
+    pub nidl_texts: BTreeMap<String, String>,
     /// Whether any in-memory `changed_files` overlay was applied.
     pub has_overlay: bool,
 }
@@ -603,7 +605,8 @@ pub fn load_workspace_snapshot(
     raw_sources.dedup_by(|a, b| a.0 == b.0);
 
     // Compute deterministic workspace digest over manifest + all source files + NIDL files.
-    let nidl_files = discover_nidl_files(boundary, &scope_abs, scope_is_file, &overlay);
+    let (nidl_files, nidl_texts) =
+        discover_nidl_files(boundary, &scope_abs, scope_is_file, &overlay);
     let workspace_digest = compute_snapshot_digest(
         manifest_summary.as_ref(),
         &raw_sources,
@@ -728,6 +731,7 @@ pub fn load_workspace_snapshot(
         symbols: Vec::new(),
         imports,
         nidl_files,
+        nidl_texts,
         has_overlay,
     };
     snapshot.symbols = build_symbol_index(&snapshot);
@@ -898,6 +902,15 @@ fn load_package_inputs(
         }
     }
 
+    let has_bin = target_decls
+        .iter()
+        .any(|(_, k, _, _)| *k == TargetKind::Bin);
+    let lib_count = target_decls
+        .iter()
+        .filter(|(_, k, _, _)| *k == TargetKind::Lib)
+        .count();
+    let pkg_mod_name = manifest.module_name();
+
     for (name, kind, abs_entry, decl) in target_decls {
         let rel_entry = decl.path.to_string_lossy().replace('\\', "/");
         let entry_rel = if pkg_root_rel.is_empty() {
@@ -924,9 +937,22 @@ fn load_package_inputs(
         if !target_matches {
             continue;
         }
-        if let Some((p, c, ov, mods)) = read_source_entry(boundary, &entry_rel, overlay)
+        if let Some((p, c, ov, _)) = read_source_entry(boundary, &pkg_root_rel, &entry_rel, overlay)
             && seen_rel.insert(p.clone())
         {
+            // Match `nexa-build/src/units.rs` canonical root module paths:
+            // - bin target root (`src/main.nx`) has module_path `[]`
+            // - lib target root alongside a bin target has `[pkg_mod_name]` (or `[]` if sole root)
+            let mods = match kind {
+                TargetKind::Bin => Vec::new(),
+                TargetKind::Lib => {
+                    if has_bin || lib_count > 1 {
+                        vec![pkg_mod_name.clone()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
             raw_sources.push((p, c, ov, mods));
         }
     }
@@ -938,7 +964,8 @@ fn load_package_inputs(
         collect_nx_files(boundary, &src_dir, &mut extra, 512, 1024 * 1024);
         for rel in extra {
             if seen_rel.insert(rel.clone())
-                && let Some((p, c, ov, mods)) = read_source_entry(boundary, &rel, overlay)
+                && let Some((p, c, ov, mods)) =
+                    read_source_entry(boundary, &pkg_root_rel, &rel, overlay)
             {
                 raw_sources.push((p, c, ov, mods));
             }
@@ -978,6 +1005,11 @@ fn load_directory_sources(
     } else {
         format!("{dir_rel}/")
     };
+    let pkg_prefix = if dir_rel == "." {
+        String::new()
+    } else {
+        dir_rel.clone()
+    };
     let mut paths = Vec::new();
     if dir.is_dir() {
         collect_nx_files(boundary, dir, &mut paths, 512, 1024 * 1024);
@@ -993,7 +1025,7 @@ fn load_directory_sources(
     }
     let mut out = Vec::new();
     for rel in set {
-        if let Some((p, c, ov, mods)) = read_source_entry(boundary, &rel, overlay) {
+        if let Some((p, c, ov, mods)) = read_source_entry(boundary, &pkg_prefix, &rel, overlay) {
             out.push((p, c, ov, mods));
         }
     }
@@ -1023,6 +1055,7 @@ fn load_single_file_source(
 
 fn read_source_entry(
     boundary: &WorkspaceBoundary,
+    pkg_root_rel: &str,
     rel: &str,
     overlay: &BTreeMap<String, Option<String>>,
 ) -> Option<RawSourceEntry> {
@@ -1035,7 +1068,7 @@ fn read_source_entry(
             rel.to_string(),
             content,
             true,
-            infer_module_segments("", rel),
+            infer_module_segments(pkg_root_rel, rel),
         ));
     }
     let abs = boundary.root().join(rel);
@@ -1047,7 +1080,7 @@ fn read_source_entry(
         rel.to_string(),
         content,
         false,
-        infer_module_segments("", rel),
+        infer_module_segments(pkg_root_rel, rel),
     ))
 }
 
@@ -1096,8 +1129,9 @@ fn discover_nidl_files(
     scope_abs: &Path,
     scope_is_file: bool,
     overlay: &BTreeMap<String, Option<String>>,
-) -> Vec<(String, NidlFile)> {
+) -> (Vec<(String, NidlFile)>, BTreeMap<String, String>) {
     let mut out = BTreeMap::new();
+    let mut texts = BTreeMap::new();
     if !scope_is_file && scope_abs.is_dir() {
         let mut paths = Vec::new();
         collect_ext_files(boundary, scope_abs, ".nidl", &mut paths, 128);
@@ -1105,9 +1139,8 @@ fn discover_nidl_files(
             let abs = boundary.root().join(&rel);
             if let Ok(text) = fs::read_to_string(&abs) {
                 let file = load_nidl(&text, &rel);
-                if file.is_ok() {
-                    out.insert(rel, file);
-                }
+                texts.insert(rel.clone(), text);
+                out.insert(rel, file);
             }
         }
     }
@@ -1115,15 +1148,15 @@ fn discover_nidl_files(
         if rel.ends_with(".nidl") {
             if let Some(text) = ov {
                 let file = load_nidl(text, rel);
-                if file.is_ok() {
-                    out.insert(rel.clone(), file);
-                }
+                texts.insert(rel.clone(), text.clone());
+                out.insert(rel.clone(), file);
             } else if ov.is_none() {
                 out.remove(rel);
+                texts.remove(rel);
             }
         }
     }
-    out.into_iter().collect()
+    (out.into_iter().collect(), texts)
 }
 
 fn collect_ext_files(
@@ -1235,7 +1268,7 @@ fn collect_overlay_external_mods(
                 None
             };
             if let Some((rel, from_ov)) = target
-                && let Some((_, content, _, _)) = read_source_entry(boundary, &rel, overlay)
+                && let Some((_, content, _, _)) = read_source_entry(boundary, "", &rel, overlay)
             {
                 let file_id = source_map.add_file(rel.clone(), content.as_str());
                 let sha256 = nexa_codegen::sha256::hex(content.as_bytes());

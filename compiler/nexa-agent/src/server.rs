@@ -1,6 +1,7 @@
 //! Stateful read-only Agent API server over stdio NDJSON JSON-RPC 2.0
 //! (`AGENT_API.md` §2.1, §2.3, §2.4).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ pub struct MethodOutput {
 pub struct AgentServer {
     config: ServerConfig,
     boundary: WorkspaceBoundary,
+    baseline_cache: RefCell<BTreeMap<String, crate::deps::CachedSnapshot>>,
 }
 
 impl AgentServer {
@@ -63,7 +65,11 @@ impl AgentServer {
     /// `config.workspace_root`.
     pub fn new(config: ServerConfig) -> Result<Self, AgentError> {
         let boundary = WorkspaceBoundary::new(&config.workspace_root)?;
-        Ok(Self { config, boundary })
+        Ok(Self {
+            config,
+            boundary,
+            baseline_cache: RefCell::new(BTreeMap::new()),
+        })
     }
 
     /// Borrows the active server configuration.
@@ -164,21 +170,76 @@ impl AgentServer {
                 })
             }
             "project/discover" => {
-                crate::query::handle_project_discover(&self.boundary, params, budget)
+                let out = crate::query::handle_project_discover(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
             }
             "project/symbols" => {
-                crate::query::handle_project_symbols(&self.boundary, params, budget)
+                let out = crate::query::handle_project_symbols(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
             }
             "symbol/summary" => crate::query::handle_symbol_summary(&self.boundary, params, budget),
             "symbol/inspect" => crate::query::handle_symbol_inspect(&self.boundary, params, budget),
             "type/inspect" => crate::query::handle_type_inspect(&self.boundary, params, budget),
             "source/range" => crate::query::handle_source_range(&self.boundary, params, budget),
-            // Remaining read-only handlers wired in Steps 3–4.
+            "deps/graph" => {
+                let out = crate::deps::handle_deps_graph(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
+            }
+            "deps/slice" => {
+                let out = crate::deps::handle_deps_slice(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
+            }
+            "symbols/changed" => {
+                let mut cache = self.baseline_cache.borrow_mut();
+                crate::deps::handle_symbols_changed(&self.boundary, params, budget, &mut cache)
+            }
+            "compat/check" => {
+                let mut cache = self.baseline_cache.borrow_mut();
+                crate::deps::handle_compat_check(&self.boundary, params, budget, &mut cache)
+            }
+            // Remaining read-only handlers wired in Step 4.
             _ => Err(AgentError::new(
                 crate::error::ErrorCode::MethodNotFound,
                 format!("method `{method}` is not supported by this Agent API server"),
             )
             .with_hint("call agent/capabilities to list supported methods")),
+        }
+    }
+
+    fn record_current_snapshot_best_effort(&self, params: &BTreeMap<String, Json>) {
+        let mut opts = crate::workspace::LoadOptions::standard();
+        if let Some(Json::Str(p)) = params.get("path") {
+            opts.path = Some(p.clone());
+        }
+        if let Some(Json::Str(t)) = params.get("target") {
+            opts.target = Some(t.clone());
+        }
+        if let Some(Json::Array(arr)) = params.get("features") {
+            opts.features = arr
+                .iter()
+                .filter_map(Json::as_str)
+                .map(ToString::to_string)
+                .collect();
+        } else if let Some(Json::Str(f)) = params.get("features") {
+            opts.features = vec![f.clone()];
+        }
+        if let Some(Json::Str(s)) = params.get("surface") {
+            opts.surface = Some(s.clone());
+        }
+        if let Ok(overlay) =
+            crate::workspace::parse_changed_files_param(&self.boundary, params.get("changed_files"))
+        {
+            opts.changed_files = overlay;
+        }
+        if let Ok(snap) = crate::workspace::load_workspace_snapshot(&self.boundary, &opts) {
+            crate::deps::CachedSnapshot::insert_bounded(
+                &mut self.baseline_cache.borrow_mut(),
+                &snap,
+            );
         }
     }
 

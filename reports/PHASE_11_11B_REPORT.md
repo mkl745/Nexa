@@ -4,7 +4,7 @@
 
 - **Sub-milestone:** Phase 11 — 11B: Read-Only Agent API (`nexa agent serve` + Context-Efficient Operations, Workstreams W1 + W2)
 - **Branch:** `arena/74fa198f-nexa` (branched from `main` commit `2e24431ef39651d2f42c7e2aa51943c7cecf9c02`, PR #46 `OPEN`/`CLEAN`)
-- **Status:** In Progress — Steps 1–2 completed (protocol framing, strict RFC 8259 JSON, structured errors, security containment/redaction, budgets, `agent/capabilities`, `nexa agent serve`, workspace loader/in-memory overlay, and all 6 read-only frontend query methods).
+- **Status:** In Progress — Steps 1–3 completed (protocol framing, strict RFC 8259 JSON, structured errors, security containment/redaction, budgets, `agent/capabilities`, `nexa agent serve`, workspace loader/in-memory overlay, all 6 frontend query methods, dependency graph/impact slice, incremental symbol diff, and compatibility/frozen-core gate audit).
 
 ## 2. Baseline Verification (Before Phase 11B Edits)
 
@@ -37,4 +37,16 @@ Verified on clean checkout at `0404e5b` (exact match to `reports/PHASE_11_11A_DE
 - Wired all 6 handlers into `AgentServer::dispatch_with_budget` (`src/server.rs`) and added integration suite `compiler/nexa-agent/tests/query_operations.rs`.
 - **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `agent_cli` 2/2, `cli_tests` 25/25; clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty.
 
-*(Sections for Steps 3–5 and full Master Prompt Part V report will be completed as Phase 11B progresses.)*
+- **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `agent_cli` 2/2, `cli_tests` 25/25; clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty. Committed and pushed as `59d6e45`.
+
+### Step 3 — Dependency Graph, Impact Slice, Incremental Symbol Diff & Compatibility/Gate Audit
+- Implemented `compiler/nexa-agent/src/deps.rs` covering all 4 graph/diff/compatibility methods and their normative schemas (`AGENT_API.md` §4.6, §4.11, §4.16, §5.1; `COMPATIBILITY_STRATEGY.md`):
+  - `deps/graph` → `nexa.agent.deps/v1` (module + symbol nodes, internal/external `import`, `declares`, `type_ref`, `call`, `impl`, `component_ref` edges; `direction: outbound|inbound|both`, `scope_path`, `depth`, bounded cursor pagination).
+  - `deps/slice` → `nexa.agent.dep_slice/v1` (bounded incoming/outgoing impact closure around `symbol_ids`, `qualified_names`, or `changed_files`; `related_files`, `core_gate_flags`, `include_reverse`, `max_depth`).
+  - `symbols/changed` → `nexa.agent.changed_symbols/v1` (supports both stateless `baseline_files` overlay and bounded 32-entry session `baseline_digest` cache across query calls; omits unchanged files strictly; classifies `added`, `removed`, `signature_changed`, `body_changed`, `moved`; computes reverse `impacted_symbols` and `core_gate_flags`; zero disk writes).
+  - `compat/check` → `nexa.agent.compat/v1` (audits parse/semantic cleanliness, lockfile drift read-only, frozen compiler-core gates `async_codegen_gate`, `noncopy_clone_gate`, `e0603_send_gate`, `state_enum_gate`, `unsafe_ffi_gate`, `preview_subset_boundary`, public API diff against `baseline_files`/`baseline_digest`, and NIDL contract compatibility via `nexa_nidl::compat::check_compatibility`; preserves honest `claim_scope: "static_compatibility_and_frozen_core_gate_audit"`, `arbitrary_production_claim: false`, `core_gates_open: true`).
+- Updated `workspace.rs` canonical root module paths to match `nexa-build/src/units.rs`, raw `.nidl` text retention, and `server.rs` bounded session snapshot caching.
+- Added integration suite `compiler/nexa-agent/tests/deps_changed_compat.rs` (4 integration tests covering all Step 3 methods).
+- **Verification (Rust 1.97.0):** `nexa-agent` lib 9/9, `protocol_security` 4/4, `query_operations` 3/3, `deps_changed_compat` 4/4, `agent_cli` 2/2, `cli_tests` 25/25 (46/46 total); clippy `-D warnings` 0 warnings; `cargo fmt -p nexa-agent -p nexa -- --check` clean; frozen-crate diff empty.
+
+*(Sections for Steps 4–5 and full Master Prompt Part V report will be completed as Phase 11B progresses.)*
