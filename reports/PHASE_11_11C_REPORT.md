@@ -1,6 +1,6 @@
 # Phase 11 — Sub-Milestone 11C (`11C-nacr`, Workstream 4 — NACR Recovery Stages A–E) Report
 
-- **Status:** IN PROGRESS (Steps 1–5 tracked incrementally; final exit gates verified in Step 5)
+- **Status:** COMPLETE (Phase 11C `11C-nacr` Steps 1–5 implemented, dual-toolchain verified, pushed to `origin/arena/74fa198f-nexa`, PR #46 `OPEN`/`CLEAN`)
 - **Branch:** `arena/74fa198f-nexa`
 - **Base Commit (verified baseline):** `6c59246` (`origin/arena/74fa198f-nexa`, PR #46 `OPEN`/`CLEAN`, base `main` `2e24431ef39651d2f42c7e2aa51943c7cecf9c02`)
 - **Normative Basis:** `docs/architecture/PHASE_11_PLAN.md`, `reports/PHASE_11_11A_DESIGN_REPORT.md`, `docs/compiler/RECOVERY_ENGINE.md`, `docs/decisions/ADR-0043-nacr-stages-partial-builds-and-repair-audit.md`, `ADR-0005`, `ADR-0009`, `ADR-0031`, `ADR-0034`, `ADR-0041`.
@@ -115,5 +115,69 @@
 - **Verification:**
   - Rust `1.97.0`: `cargo fmt` + `cargo clippy --offline -p nexa-build -p nexa-recovery -p nexa-agent -p nexa --all-targets -- -D warnings` -> **0 warnings**; `cargo fmt -p nexa-build -p nexa-recovery -p nexa-agent -p nexa -- --check` -> **clean**; `cargo test --offline --locked -p nexa-build -p nexa-recovery -p nexa-agent -p nexa --lib --tests` -> **124 passed / 0 failed across 20 suites** (`nexa`: 42, `nexa-agent`: 29, `nexa-build`: 38, `nexa-recovery`: 15).
   - Rust `1.100.1`: `cargo test --offline --locked -p nexa-build -p nexa-recovery -p nexa-agent -p nexa` -> **124 passed / 0 failed (incl. doctests)**.
-- **Commit:** *(recorded in Step 4 commit)*.
+- **Commit:** `85956be` (`feat(nexa,nexa-agent): Step 4 - NACR CLI & preview/request integration and E2E tests`).
+
+---
+
+### Step 5 — Final Dual-Toolchain Verification, Known Limitations & Handoff
+
+- **Documentation updated:**
+  - `docs/tooling/CLI.md` (updated in Step 4) and `docs/release/KNOWN_LIMITATIONS.md` (added `## Phase 11C NACR Recovery Stages A–E` explicitly keeping `OQ-REC-01`, `OQ-REC-02`, `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, and `OQ-AGT-01` OPEN and stating all bounded limits honestly).
+- **Full Workspace Test Count Reconciliation (Before -> After):**
+  - **Rust `1.97.0` (MSRV + `clippy` + `rustfmt`):**
+    - Baseline (`6c59246`): `1,097 passed / 0 failed across 94 suites`
+    - Final (`85956be` + Step 5): **`1,124 passed / 0 failed across 100 suites`** (**+27 passed, +6 suites, 0 failed**)
+  - **Rust `1.100.1` (authoritative + `rustdoc`):**
+    - Baseline (`6c59246`): `1,165 passed / 0 failed across 125 suites (Doc-tests: 68 passed across 31 crates)`
+    - Final (`85956be` + Step 5): **`1,192 passed / 0 failed across 132 suites (Doc-tests: 68 passed / 0 failed across 32 crates: nexa_async=1, nexa_runtime_core=1, tinyvec=63, unicode_ident=2, unicode_normalization=1)`** (**+27 passed, +7 suites, 0 failed, 0 doctest regressions**)
+- **Static & Hygiene Gates:**
+  - `cargo clippy --offline --locked -p nexa-build -p nexa-recovery -p nexa-agent -p nexa --all-targets -- -D warnings` (Rust `1.97.0`): **0 warnings**.
+  - Scoped `cargo fmt --check` across all 28 owned non-vendor/non-frozen crates (Rust `1.97.0`): **clean (`exit 0`)**.
+  - Frozen-crate audit (`git diff --stat 6c59246..HEAD -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir`): **empty (0 files modified; no freeze-lift ADR required)**.
+  - PR #46 (`https://github.com/mkl745/Nexa/pull/46`): `OPEN`, `CLEAN`, branch `arena/74fa198f-nexa`, base `main`.
+
+---
+
+## 4. Normative Acceptance Criteria Verification (`RECOVERY_ENGINE.md §9` & `PHASE_11_PLAN.md`)
+
+| Criterion | Verified Evidence |
+|---|---|
+| **1. Reversibility (100% byte-exact)** | Verified in `nexa-recovery/tests/tx_audit_rollback.rs`, `stage_a_b_recovery.rs`, and `nexa/tests/nacr_cli_e2e.rs` (`cli_repair_syntax_opt_in_repairs_reversibly_audits_and_rolls_back_byte_exactly`, `cli_repair_suggest_is_read_only_and_t2_requires_explicit_approve_via_cli`). |
+| **2. Audit completeness (`nexa.nacr.audit/v1`)** | Verified in `audit::tests::closed_approval_enum_round_trips_all_six_variants`, `tx_audit_rollback.rs`, and `nacr_cli_e2e.rs` (`nexa repair audit`, `nexa repair audit --since <tx_id> --json`) with all 10 mandatory fields & closed 6-variant `user_approval_status`. |
+| **3. Uncertain semantic changes require explicit approval** | Negative tests in `stage_a_b_recovery.rs` and `nacr_cli_e2e.rs` (`cli_repair_suggest_is_read_only_and_t2_requires_explicit_approve_via_cli`) prove `--repair=off`, `--repair=syntax`, and `--repair=suggest` never apply `T2` edits, and `nexa repair apply <id>` fails with `AGT_APPROVAL_REQUIRED` until `--approve` / `--approval-token` is provided. |
+| **4. Tier 3 & ADR-0034 hard-block** | Negative tests in `tx_audit_rollback.rs`, `stage_a_b_recovery.rs`, and `nacr_cli_e2e.rs` (`cli_repair_apply_t3_proposal_is_hard_blocked_even_with_approve`) prove auth/authz/crypto/payments/persistence/concurrency/`unsafe`/FFI/`E0401`–`E0421`/`E0501`–`E0503`/`E0601`–`E0603`/`E0920` and `ADR-0034` items are always rejected (`blocked_t3` / `blocked_adr0034`, `AGT_TIER3_BLOCKED`) even with `--approve`. |
+| **5. Partial builds never release & CAS isolation** | Negative tests in `nexa-build/src/recovery_state.rs`, `stage_c_d_isolation.rs`, and `nacr_cli_e2e.rs` (`cli_build_allow_partial_is_refused_with_e0850_and_exit_1`, `cli_build_default_repair_off_never_mutates_source_and_exits_1`, `cli_preview_allow_partial_isolates_broken_sibling_component_and_labels_incomplete`) verify `release_eligible == (state == COMPLETE)`, production CAS untouched on non-`COMPLETE`, `.nexa/partial/` cleaned by `nexa clean` without touching source or `.nexa/agent-tx/`, and `nexa build` exits `1` unless `COMPLETE`. |
+| **6. User-edit safety on rollback (`AGT_PREIMAGE_MISMATCH`)** | Negative tests in `tx_audit_rollback.rs` and `nacr_cli_e2e.rs` (`cli_repair_rollback_refuses_manual_user_edits_with_exit_1`) prove rollback verifies SHA-256 and refuses to clobber manual edits with `AGT_PREIMAGE_MISMATCH` and exit `1`. |
+| **7. Frozen crates untouched** | `git diff --stat 6c59246..HEAD -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` is empty. |
+| **8. OPEN questions preserved** | `OQ-REC-01`, `OQ-REC-02`, `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, and `OQ-AGT-01` all remain explicitly **OPEN** in docs and report. |
+
+---
+
+## 5. Commits Pushed on `arena/74fa198f-nexa` (Phase 11C)
+
+1. `5114815` — `feat(nexa-recovery): Step 1 - NACR crate foundation, Stage E atomic tx store, audit v1, verified rollback`
+2. `b248a3c` — `feat(nexa-recovery): Step 2 - Stage A T1 syntax recovery & Stage B advisory T2 / hard-blocked T3`
+3. `7e75a4a` — `feat(nexa-build,nexa-recovery): Step 3 - Stage C failure isolation & Stage D build_state v1 CAS isolation`
+4. `85956be` — `feat(nexa,nexa-agent): Step 4 - NACR CLI & preview/request integration and E2E tests`
+5. `ca1a414` — `docs(nacr): Step 5 - Phase 11C known limitations, dual-toolchain verification & final report`
+
+---
+
+## 6. Gates, Honest Limits & Handoff to Phase 11D & 11F
+
+### Delivered Interfaces Ready for Downstream Sub-Milestones
+- **For Phase 11D (`nexa-agent` write-gating & `AGENT_API.md` integration):**
+  - `nexa_recovery::TxStore` (`.nexa/agent-tx/{snapshots/<sha256>.snap, audit.jsonl, index.json}`), `nexa.nacr.audit/v1`, `rollback_tx` (`AGT_PREIMAGE_MISMATCH`), `record_proposal` / `apply_proposal` / `reject_proposal`, and `nexa_build::{BuildState, BuildStateReport}` (`nexa.nacr.build_state/v1`) + `.nexa/partial/manifest.json` are all built, tested, and ready for 11D's gated JSON-RPC methods (`patch/preview`, `patch/apply`, `patch/rollback`, `build/incremental` syntax repair).
+  - Existing `nexa agent serve` remains read-only by default (`AGT_WRITES_DISABLED` / `AGT_UNSUPPORTED_CAPABILITY` preserved from 11B), and `preview/request` `allow_partial: true` already integrates Stage C/D component isolation.
+- **For Phase 11F (Release / Studio / E2E integration):**
+  - CLI flags `--repair=off|syntax|suggest`, `--keep-going`, `--allow-partial`, `nexa repair status|diff|apply|rollback|audit`, `nexa clean` partial cleanup, and `nexa.nacr.build_state/v1` / `nexa.nacr.audit/v1` schemas are finalized and verified under both MSRV `1.97.0` and `1.100.1`.
+
+### Explicit OPEN Questions (NOT Resolved in 11C)
+- `OQ-REC-01` (VCS tracking & GC policy for `.nexa/agent-tx/` snapshots)
+- `OQ-REC-02` (deeper intra-package partial `SemanticModel` extraction in frozen `nexa-sema`)
+- Existing open items preserved: `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01`.
+
+### Stop Condition
+Phase 11C (`11C-nacr`) is **COMPLETE**. Stopping here per instructions; Phase 11D and later sub-milestones are NOT started.
+
 

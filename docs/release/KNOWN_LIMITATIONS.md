@@ -721,3 +721,48 @@ and boundaries:
   compares explicit `baseline_files` or an in-session `baseline_digest` cached in
   the bounded per-server `baseline_cache` (up to 32 snapshots); git-revision and
   `.nexa/agent-tx/` baseline resolution land in Phase 11C/11D.
+
+## Phase 11C NACR Recovery Stages A–E (`compiler/nexa-recovery`, `compiler/nexa-build`, CLI)
+
+Phase 11C implements the bounded safe subset of NACR across Stages A–E
+(`docs/compiler/RECOVERY_ENGINE.md`, `ADR-0043`) without modifying frozen
+`compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`. Honest
+documented limitations and open questions:
+
+- **Frozen front end untouched (`OQ-REC-02` remains OPEN).** Stage A/B/C operate
+  strictly over existing public APIs of `nexa-lexer`, `nexa-parser`, and
+  `nexa-sema`. Intra-package `--keep-going` isolates at package/target boundaries
+  and per-file parse boundaries (`isolate_source_files`); deeper per-module
+  partial `SemanticModel` extraction inside frozen `nexa-sema` remains explicitly
+  **OPEN** under `OQ-REC-02`.
+- **VCS tracking and GC policy for `.nexa/agent-tx/` (`OQ-REC-01` remains OPEN).**
+  `.nexa/partial/` is added to `.gitignore` and cleaned by `nexa clean`, while
+  `.nexa/agent-tx/` snapshots and `audit.jsonl` are preserved on disk across
+  `nexa clean`. Whether `.nexa/agent-tx/` should be git-ignored by default or
+  optionally committed in team repositories, and snapshot retention/GC policy,
+  remain explicitly **OPEN** under `OQ-REC-01`.
+- **Bounded deterministic `T1` syntax ruleset.** `--repair=syntax` applies only
+  unambiguous deterministic syntax fixes (`confidence >= 0.95`: unclosed
+  delimiters/comments, Pro missing `;`, match-arm `=>`, list commas, non-NFC
+  identifiers) and refuses to touch string literals or security-sensitive regions
+  (`unsafe`, FFI, auth/authz/crypto/payments/persistence/concurrency). Unfixable
+  errors always remain errors and exit non-zero; arbitrary grammar synthesis is
+  not implemented or claimed.
+- **No automated `T2` or `T3` semantic edits.** Stage B `T2` suggestions are
+  strictly advisory and require explicit `--approve` / `--approval-token` via
+  `nexa repair apply`; `T3` (auth/authz/crypto/payments/persistence/concurrency/
+  `unsafe`/FFI/`E0401`–`E0421`/`E0501`–`E0503`/`E0601`–`E0603`/`E0920`) and
+  `ADR-0034` semantic-editing debt items are hard-blocked (`blocked_t3` /
+  `blocked_adr0034`).
+- **No production partial builds.** `DEGRADED`, `PREVIEW_ONLY`, and `FAILED`
+  never emit production artifacts, never write production `nexa-build::cas`,
+  always set `release_eligible: false`, and exit non-zero on `nexa build`
+  (`--allow-partial` is refused on `nexa build` with `E0850`).
+- **Agent API mutating write-gating (`patch/preview`, `patch/apply`,
+  `patch/rollback`, `build/incremental` syntax repair) remains deferred to 11D.**
+  In 11C, `preview/request` `allow_partial: true` integrates Stage C/D component
+  isolation, while `nexa agent serve` remains read-only by default (`11D` wires
+  `.nexa/agent-tx/` and `BuildState` into write-gated Agent RPC methods).
+- **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`,
+  `OQ-AGT-01`, `OQ-REC-01`, and `OQ-REC-02` remain explicitly **OPEN**.
+
