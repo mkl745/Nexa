@@ -179,6 +179,21 @@ def check_png_filters_and_color_types() -> None:
     print("PASS: PNG filters 0–4, RGB/RGBA decoding, CRCs, and dimensions")
 
 
+def check_primary_fill_uses_visible_pixels_not_fixed_probe() -> None:
+    frame = synthetic_frame()
+    rows = synthetic_rows(text_supported=False)
+    # Model an ancestor clip covering the old fixed (left+2, top+2) probe while
+    # leaving part of the themed fill visible inside the operation rectangle.
+    rows[2] = rows[2][: 2 * 4] + bytes((255, 255, 255, 255)) + rows[2][3 * 4 :]
+    observed = validator.inspect_pixels(rows, 5, 5, 6, frame)
+    assert observed["primary_fill_verified"] is True
+
+    no_fill_rows = [bytes((255, 255, 255, 255) * 5) for _ in range(5)]
+    no_fill = validator.inspect_pixels(no_fill_rows, 5, 5, 6, frame)
+    assert no_fill["primary_fill_verified"] is False
+    print("PASS: primary fill validation accepts visible clipped pixels and rejects no fill")
+
+
 def check_validator_modes_and_mismatch_diagnostic() -> None:
     frame = synthetic_frame()
     with tempfile.TemporaryDirectory(prefix="nexa-evidence-validator-") as temp:
@@ -366,6 +381,7 @@ def run_script_smoke_tests() -> None:
 
 def main() -> None:
     check_png_filters_and_color_types()
+    check_primary_fill_uses_visible_pixels_not_fixed_probe()
     check_validator_modes_and_mismatch_diagnostic()
     run_script_smoke_tests()
     print("Android emulator diagnostics synthetic checks passed")

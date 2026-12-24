@@ -15,11 +15,15 @@ trap 'rc=$?; echo "::error title=emulator verify script::line ${LINENO}: ${BASH_
 nexa_log_context() {
   local log_file="$1"
   {
-    echo "--- Nexa and Android runtime entries ---"
-    grep -E 'NexaVerify|NexaPixel|NexaInput|AndroidRuntime|FATAL EXCEPTION|Fatal signal|linker' "$log_file" || true
+    echo "--- first renderer failure ---"
+    grep -A 4 -m 1 'NEXA_PIXEL_FAIL' "$log_file" || true
+    grep -A 4 -m 1 'FATAL EXCEPTION' "$log_file" || true
+    echo "--- recent Nexa and Android runtime entries ---"
+    grep -E 'NexaVerify|NexaPixel|NexaInput|AndroidRuntime|FATAL EXCEPTION|Fatal signal|linker' "$log_file" \
+      | tail -n 8 || true
     echo "--- logcat tail ---"
-    tail -n 35 "$log_file" || true
-  } | tail -n 75 | sed ':a;N;$!ba;s/\n/%0A/g'
+    tail -n 8 "$log_file" || true
+  } | sed ':a;N;$!ba;s/\n/%0A/g'
 }
 
 : "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"

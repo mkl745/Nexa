@@ -518,13 +518,18 @@ final class NexaCanvasRenderer {
                 continue;
             }
             int[] frame = edges(operation.getJSONArray("rect_px"));
-            int x = frame[0] + 2;
-            int y = frame[1] + 2;
-            if (x < frame[2] && y < frame[3]
-                    && x >= 0 && y >= 0 && x < width && y < height) {
-                return pixels[y * width + x] == (int) operation.getLong("argb");
+            int left = clamp(frame[0], 0, width);
+            int top = clamp(frame[1], 0, height);
+            int right = clamp(frame[2], 0, width);
+            int bottom = clamp(frame[3], 0, height);
+            int expected = (int) operation.getLong("argb");
+            for (int y = top; y < bottom; y++) {
+                for (int x = left; x < right; x++) {
+                    if (pixels[y * width + x] == expected) {
+                        return true;
+                    }
+                }
             }
-            return false;
         }
         return false;
     }

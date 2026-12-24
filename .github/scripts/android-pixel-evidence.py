@@ -174,7 +174,6 @@ def inspect_pixels(
     glyph_ink_pixels = 0
     focus_pixels = 0
     primary_fill_verified = False
-    saw_primary_fill = False
     ops = frame["ops"]
     for operation in ops:
         op = operation["op"]
@@ -186,18 +185,14 @@ def inspect_pixels(
             focus_pixels += count_color_in_rect(
                 rows, width, height, color_type, operation["rect_px"], int(operation["argb"])
             )
-        elif op == "fill_rect" and operation["token"] == "primary" and not saw_primary_fill:
-            saw_primary_fill = True
-            left, top, right, bottom = (int(edge) for edge in operation["rect_px"])
-            x, y = left + 2, top + 2
-            primary_fill_verified = (
-                x < right
-                and y < bottom
-                and 0 <= x < width
-                and 0 <= y < height
-                and argb_at(rows[y], x, color_type)
-                == (int(operation["argb"]) & 0xFFFFFFFF)
-            )
+        elif op == "fill_rect" and operation["token"] == "primary":
+            # A primary fill can be clipped by an ancestor. Do not sample a
+            # fixed top-left point that may lie outside the effective clip;
+            # require at least one actual fill-colored pixel in its frame.
+            if count_color_in_rect(
+                rows, width, height, color_type, operation["rect_px"], int(operation["argb"])
+            ) > 0:
+                primary_fill_verified = True
 
     return {
         "visible_pixels": visible_pixels,
