@@ -225,6 +225,7 @@ fn main() -> ExitCode {
         }
         "repair" => repair_cli::run_repair_cli(&raw[1..]),
         "agent" => cmd_agent(&raw[1..]),
+        "lsp" => cmd_lsp(&raw[1..]),
         other => {
             eprintln!("nexa: unknown command `{other}`");
             print_help();
@@ -2441,6 +2442,84 @@ fn cmd_agent(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed]` —
+/// start the LSP 3.17/3.18 JSON-RPC 2.0 language server strictly over stdio
+/// (`LSP_DEBUGGER_PROFILER.md §3.1`, `ADR-0045`). Never binds a TCP socket.
+fn cmd_lsp(args: &[String]) -> ExitCode {
+    let mut root: Option<PathBuf> = None;
+    let mut enable_formatting = true;
+    let mut surface: Option<Surface> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" || arg == "help" {
+            eprintln!(
+                "USAGE:\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed]\n\nOPTIONS:\n  --root <dir>                  Workspace root directory (default: current directory)\n  --no-formatting               Disable trivia-preserving formatting (advertises documentFormattingProvider: false)\n  --surface <compact|pro|mixed> Override surface syntax detection\n  -h, --help                    Show this help message"
+            );
+            return ExitCode::SUCCESS;
+        } else if arg == "--no-formatting" {
+            enable_formatting = false;
+            i += 1;
+        } else if arg == "--root" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            };
+            root = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--root=") {
+            if val.is_empty() {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            }
+            root = Some(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--surface" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--surface` requires compact|pro|mixed");
+                return ExitCode::from(2);
+            };
+            surface = match val.as_str() {
+                "compact" => Some(Surface::Compact),
+                "pro" => Some(Surface::Pro),
+                "mixed" => Some(Surface::Mixed),
+                other => {
+                    eprintln!("nexa: invalid `--surface` `{other}` (expected compact|pro|mixed)");
+                    return ExitCode::from(2);
+                }
+            };
+            i += 2;
+        } else {
+            eprintln!("nexa: unknown option `{arg}` for `nexa lsp`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let root_dir = match root {
+        Some(p) => p,
+        None => match env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                eprintln!("nexa: cannot determine current directory: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let config = nexa_lsp::ServerConfig {
+        root_dir,
+        enable_formatting,
+        surface,
+    };
+    match nexa_lsp::run_stdio_server(config) {
+        Ok(nexa_lsp::ServerExitCode::Clean) => ExitCode::SUCCESS,
+        Ok(nexa_lsp::ServerExitCode::Abnormal) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("nexa: lsp stdio error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn print_help() {
     eprintln!(
         "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list|compat <path> [--verify|--target-nexa <ver>|--framework-ver <v>|--require-verified|--registry-json|--json]
@@ -2451,7 +2530,7 @@ fn print_help() {
   nexa query <deps|targets|symbols> [--features a,b] [--all-features] [--target triple] [--path file] [--registry alias=file://...] [--json] [path]
   nexa compat check|manifest [path] [--target-edition <ed>] [--target-compiler <ver>] [--target <triple>] [--adapters <dir>] [--registry alias=file://...] [--emit-manifest] [--json]
   nexa migrate [path] --check|--dry-run|--apply [--approve] [--to-edition <ed>] [--target <triple>] [--json] | rollback <tx_id> [path] [--json]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)
-  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed] (LSP 3.17/3.18 over stdio; no TCP)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
   --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
                                     desktop) or WIDTHxHEIGHT dp (default phone)
   --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|

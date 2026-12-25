@@ -1,6 +1,6 @@
 # Nexa LSP, Debugger, and Profiler Staged Plan (Phase 11 — Workstream 7, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative staged plan and **honest capability matrix** for Phase 11 Workstream 7 (targeting implementation sub-milestone 11F). **No LSP server, DAP adapter, or integrated profiler is implemented in this session.**
+> **Document Status:** Normative Phase 11 W7 specification (`ADR-0045`), **implemented in Phase 11F (`11F-lsp-dbg`)** (LSP 3.17/3.18 Stage L1+L2+L3, Stage D1 debug map & `nexa debug --status`, Stage P1 build telemetry & honest `perf` probe; Stage D2 DAP and Stage P2 runtime heap/UI profilers remain explicitly deferred).
 > **Decisions:** [ADR-0010](../decisions/ADR-0010-query-based-incremental-compilation.md), [ADR-0031](../decisions/ADR-0031-preview-trust-model-and-mandatory-mode-labelling.md), [ADR-0034](../decisions/ADR-0034-core-ownership-debt-before-semantic-editing.md), [ADR-0045](../decisions/ADR-0045-lsp-dap-profiler-honest-capability-staging.md).
 > **Related Specs:** [AGENT_API.md](AGENT_API.md), [SEMANTIC_EDITING.md](SEMANTIC_EDITING.md), [STUDIO.md](STUDIO.md), [BUILD_SYSTEM.md](BUILD_SYSTEM.md), [PREVIEW_ARCHITECTURE.md](PREVIEW_ARCHITECTURE.md), [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md), [CLI.md](CLI.md).
 > **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.
