@@ -42,7 +42,13 @@ PD-6+PD-7+PD-10 respectively (mapping table in the decisions record).
 
 ## 4. Sandbox recipe fix
 
-_(pending)_
+`docs/tooling/SANDBOX_RUST_SETUP.md` (§2 setup block, §2 notes, §3 CI-parity
+snippet, §5 gotchas table) now requires exporting the linker override via
+**both** `RUSTFLAGS` and `RUSTDOCFLAGS` for the 1.100.1 PyPI toolchain.
+Root cause (observed in 12A, plan §1): rustdoc doctest compilations do not
+inherit `RUSTFLAGS`; without `RUSTDOCFLAGS` doctests fail at link time with
+`the self-contained linker was requested, but it wasn't found` while normal
+builds pass. This closes plan item R-6 (sandbox recipe) in 12B.
 
 ## 5. `nexa fmt` comment-deletion fix (PD-10 / B-2)
 
