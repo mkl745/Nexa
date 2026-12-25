@@ -886,3 +886,54 @@ limitations and residual risks (`ADR-0046`, `WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_
   remain explicitly **OPEN** (`OQ-PLG-01` offline feasibility/licensing review is
   completed in `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`).
 
+## Phase 11H closure audit (2026-12-24)
+
+The 11H audit is audit-only and does not authorize an implementation fix or
+Phase 12 work. Its primary status is **BLOCKED** under Contract §15:
+
+- Fresh Rust 1.97.0 `--lib --tests` verification passed **1,228 / 0 across 123
+  suites**. Fresh Rust 1.100.1 verification passed **1,232 / 0 across 156
+  required `nexa*` suites including doctests**, and **1,298 / 0 across 159
+  suites including vendored doctests**. These match the required baselines;
+  there is no fresh count delta.
+- The observed Rust 1.100.1 OQ-1 CI jobs `160080687858` and `160080676195`
+  fail `Clippy -D warnings` at `compiler/nexa-build/src/manifest.rs:1565` with
+  `clippy::needless_bool`. Provisioning, build, and scoped fmt passed; tests,
+  doctests, and CLI smoke were skipped. Local Rust 1.97.0 Clippy passing does
+  not clear this CI failure. PR #46 was OPEN/MERGEABLE at the audited head, but
+  CI was not green.
+- The six residual risks in `docs/tooling/PLUGIN_SECURITY.md` §3.2 remain in
+  force: (1) host capability-broker bugs, (2) compiler/build output poisoning,
+  (3) supply-chain compromise of the plugin or its signing key, (4) side
+  channels and resource amplification, (5) underlying Wasmtime/host-OS
+  vulnerabilities, and (6) confused-deputy/privilege escalation through
+  Agent/LSP. Sandboxing alone does not eliminate them.
+- Wasmtime/WASI 0.3 execution is not vendored offline. `WasmtimeWasi03Engine`
+  fails closed with `E0846 PLG_ENGINE_UNAVAILABLE`,
+  `wasmtime_runtime_available: false`, and `wasi03_component_execution: false`;
+  the pure-Rust Core Wasm reference sandbox is not a substitute for that engine.
+  `adapters/wasm-plugin-host/adapter.toml` remains `verification = "designed"`.
+- No public Nexa registry was created, deployed, contacted, or authorized.
+  Conformance uses only `file://` mirrors and ephemeral `127.0.0.1:0` loopback
+  mocks. Default `nexa build` remains `--repair=off`; partial builds never
+  release or poison production CAS.
+- Preserved OPEN items include `OQ-UI-16`, `OQ-UI-21`, `OQ-UI-22`, `OQ-UI-23`,
+  `OQ-PRV-01..04`, the inherited LAY/RND/TXT/GFX/NAV/ANI families (including
+  `OQ-NAV-01..06` and `OQ-ANI-01..04`), `OQ-PLG-02`, `OQ-REG-01/02`,
+  `OQ-CMP-01/02`, `OQ-PKG-02`, `OQ-EDT-01/02`, `OQ-AGT-01..03`,
+  `OQ-REC-01/02`, `OQ-LSP-01/02`, and `OQ-ALLOC-01`. `OQ-PKG-01` has a formal
+  clean-room license review record, while older tables still label it OPEN;
+  `OQ-PLG-01` has a feasibility/packaging review record, but engine execution
+  remains unavailable. `OQ-UI-16` also has conflicting older documentation;
+  11H did not adjudicate any of these conflicts. See
+  `reports/PHASE_11_REPORT.md` §15 for the full preservation register.
+- Retained Core-debt gates, the 10.5 limitations, deferred D2 DAP and P2
+  heap/UI profilers (`E0847`), whole-file comment-preserving formatting, and
+  the native-renderer/preview limitations remain unchanged. The 11E report's
+  missing final full-workspace counts, 11F historical count discrepancy, stale
+  implementation-status banners, and Cargo lockfile format churn are recorded
+  as release-evidence/hygiene follow-up items, not silently repaired here.
+
+The full seven-criteria evidence table, 11A–11H commit matrix, CI ledger,
+reproduction commands, and Phase 12 handoff gates are in
+`reports/PHASE_11_REPORT.md`.
