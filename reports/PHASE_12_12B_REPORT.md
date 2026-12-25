@@ -89,7 +89,43 @@ at the CLI boundary, not resolved — no frozen crate touched:
 
 ## 6. Release machinery setup (PD-6 / PD-7)
 
-_(pending)_
+Scope boundary honoured: machinery **definitions** are set up in 12B;
+12C execution evidence (independent rebuild, full gate history) is not
+started, and nothing publishes or signs (PD-1/PD-6).
+
+- **New workflow `.github/workflows/release-gates.yml`** (push/PR/dispatch,
+  `permissions: contents: read`, all actions SHA-pinned): `supply-chain`
+  (`cargo audit` + `cargo deny check advisories licenses sources bans`;
+  cargo-deny pinned 0.22.3, cargo-audit latest-compatible with version
+  logged — exact audit pin is a 12C item), `sbom-and-checksums` (release
+  build → CycloneDX SBOM + `SHA256SUMS` + `build-info.txt`, CI artifact
+  only), `reproducibility` (two clean `--release --locked` builds,
+  `SOURCE_DATE_EPOCH=0` + path remapping, SHA-256 compare; same-host
+  repeat explicitly **not** an independent rebuild), `sanitizers`
+  (`nexa-codegen-c` suites with `ASAN_OPTIONS=detect_leaks=1`; in-tree
+  LSan opt-outs remain as documented in 12E inventory).
+- **`deny.toml`**: registry/git sources denied (lockfile has 53 pkgs /
+  0 sources, verified), license allow-list MIT/Apache-2.0/Zlib/
+  Unicode-DFS-2016/Unicode-3.0 from `cargo metadata`, `clarify` entries
+  for vendored `MIT/Apache-2.0` expressions.
+- **SBOM script `.github/scripts/sbom_from_metadata.py`**: deterministic
+  CycloneDX from `cargo metadata --locked --offline`; verified locally
+  (53 components, byte-identical rerun).
+- **Hardening**: `android-9g.yml` gains `permissions: contents: read`;
+  all five mutable `dtolnay/rust-toolchain@master` uses pinned to SHA
+  `d915a31…`. Remaining `actions/*@v4` major tags inventoried for 12C
+  (not claimed pinned).
+- **Cargo.lock (PD-7)**: scratch regeneration under **both** 1.97.0 and
+  1.100.1 is byte-identical to the committed lock (0-line diff, package
+  set unchanged) → already deterministic; **no churn committed**.
+  `--locked` baselines on both toolchains (§2) are the guard.
+- **Docs**: `docs/release/REPRODUCIBLE_BUILDS.md` records the protocol,
+  traceability bundle, normalization outcome, sanitizer scope, and the
+  **design-only** future release workflow (OIDC provenance job split;
+  enabling it needs fresh authorization).
+- **Sandbox honesty**: `cargo-audit`/`cargo-deny`/`cosign` cannot be
+  installed or run here (crates.io blocked, plan E12) — their evidence
+  is the branch CI run of `release-gates.yml`, watched after push.
 
 ## 7. Release documents + documentation reconciliation
 

@@ -1,0 +1,58 @@
+# cargo-deny configuration — Nexa supply-chain gate (Phase 12B machinery, PD-6).
+# Policy: workspace + vendored path dependencies only. The workspace has ZERO
+# registry-sourced crates (53 packages in Cargo.lock, 0 `source =` lines);
+# any registry/git source appearing in the lockfile must fail this gate.
+# License allow-list derived from `cargo metadata` at 12B (see
+# docs/release/REPRODUCIBLE_BUILDS.md). SPDX identifiers only.
+
+[advisories]
+# RustSec advisory DB (fetched by CI runners; unreachable from the offline sandbox).
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# All severities fail; unmaintained/unsound/yanked are reported, not hidden.
+vulnerability = "deny"
+unmaintained = "warn"
+unsound = "warn"
+yanked = "warn"
+
+[licenses]
+default = "deny"
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+]
+# Deprecated SPDX forms present in vendored manifests
+# (unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-normalization 0.1.23
+# declare "MIT/Apache-2.0"). Clarify to the modern OR-expression.
+# NOTE: if a vendored crate's license files move, cargo-deny reports it here
+# and this block must be updated deliberately (12C verification).
+[[licenses.clarify]]
+name = "unicode-bidi-mirroring"
+version = "0.4.0"
+expression = "MIT/Apache-2.0"
+license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
+[[licenses.clarify]]
+name = "unicode-ccc"
+version = "0.4.0"
+expression = "MIT/Apache-2.0"
+license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
+[[licenses.clarify]]
+name = "unicode-normalization"
+version = "0.1.23"
+expression = "MIT/Apache-2.0"
+license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
+
+[sources]
+default = "deny"
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = []
+allow-git = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+highlight = "all"
