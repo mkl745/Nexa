@@ -30,9 +30,15 @@ mod test_support;
 pub use cas::{BuildCache, CacheEntry, CacheKeyBuilder, CachePaths, CachedOutput, Cas};
 pub use graph::{PackageGraph, PackageNode, ResolveOptions, resolve_graph};
 pub use harness::{HarnessReport, TestCase, TestReturn};
-pub use lockfile::{LockDrift, LockedPackage, Lockfile, check_drift, parse_lockfile};
+pub use lockfile::{
+    LOCKFILE_VERSION, LOCKFILE_VERSION_V2, LockDrift, LockedPackage, Lockfile,
+    MAX_LOCKFILE_VERSION, check_drift, parse_digest, parse_lockfile, write_lockfile_atomic,
+};
 pub use manifest::{
-    BuildError, Dependency, Manifest, RuntimeProfile, TargetDecl, find_manifest, parse_manifest,
+    AdvisoryPolicy, BuildError, Dependency, DeprecatedLintLevel, LintsDecl, Manifest,
+    PermissionDecl, RuntimeProfile, SecurityPolicyDecl, TargetDecl, find_manifest,
+    is_valid_git_rev, looks_like_semver_req, parse_manifest, validate_package_name,
+    validate_semver,
 };
 pub use pipeline::{CompileFailure, CompileSettings, CompileSuccess, EmitRequest, compile_target};
 pub use recovery_state::{

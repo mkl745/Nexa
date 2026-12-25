@@ -77,10 +77,15 @@ impl PackageGraph {
                 source: node.lock_source.clone(),
                 digest: node.digest.clone(),
                 dependencies,
+                registry_url: None,
+                checksum: None,
+                features: Vec::new(),
+                provenance_sigstore_sha256: None,
             });
         }
         Lockfile {
             version: LOCKFILE_VERSION,
+            nexa_version: None,
             packages,
         }
     }

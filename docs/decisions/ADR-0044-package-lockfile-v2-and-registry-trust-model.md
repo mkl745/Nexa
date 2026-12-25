@@ -1,7 +1,7 @@
 # ADR-0044: Package Lockfile v2, Registry Protocol Trust Model, and Design-Only Registry Boundary
 
-- **Status:** Accepted (Phase 11A design)
-- **Date:** 2026-12-24
+- **Status:** Accepted (Phase 11A design; Phase 11E `OQ-PKG-01` License Review Addendum Applied 2026-12-25)
+- **Date:** 2026-12-24 (Addendum: 2026-12-25)
 - **Related:** ADR-0006 (runtime profiles), ADR-0010 (zero code execution on fetch/build), ADR-0015 (PubGrub resolver & `nexa-index/v1` mirror), ADR-0017 (dual-toolchain policy), ADR-0046 (plugin security)
 - **Supersedes:** nothing. **Extends:** ADR-0015 for Phase 11 Workstreams 5 & 6 (`docs/tooling/PACKAGE_MANAGER.md`, `docs/tooling/REGISTRY_SECURITY.md`).
 
@@ -32,3 +32,11 @@
 
 - `OQ-PKG-01` license review completes → record outcome (approved `pubgrub` crate or clean-room solver) in ADR addendum.
 - Explicit post-Phase 11 authorization to launch a public or organizational Nexa registry → resolve `OQ-REG-01` (trust root) and `OQ-REG-02` (namespaces) via dedicated ADRs.
+
+## Phase 11E Addendum (2026-12-25): `OQ-PKG-01` License Review Outcome
+
+Per `ADR-0015`, `ADR-0017`, and §3 above, a formal license and transitive-dependency review of the upstream Rust `pubgrub` crate (`pubgrub 0.4.0` and `version-ranges 0.1.4`, `https://api.github.com/repos/pubgrub-rs/pubgrub`) was completed and recorded in `docs/release/PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`:
+
+- **Findings:** Upstream `pubgrub 0.4.0` and `version-ranges 0.1.4` are licensed under `MPL-2.0` (Mozilla Public License 2.0) and pull in 7 direct external crates (`version-ranges`, `smallvec`, `indexmap`, `log`, `priority-queue`, `rustc-hash`, `thiserror`) plus their transitive closures, conflicting with Nexa's permissive `MIT OR Apache-2.0` core license policy and zero-unvendored-crates offline dual-toolchain policy.
+- **Decision:** External `pubgrub` / `version-ranges` crates are **NOT** added to `Cargo.toml` or `vendor/`. Phase 11E implements a clean-room, zero-`unsafe`, zero-external-dependency CDCL PubGrub solver in `compiler/nexa-pkg` (`MIT OR Apache-2.0`) with derivation-tree conflict explanations, `--minimal-versions`, `min-publish-age` cooldown, yanked rejection, and prerelease opt-in.
+- **Preserved OPEN Questions & Non-Operation Boundary:** `OQ-PKG-02`, `OQ-REG-01`, and `OQ-REG-02` remain explicitly **OPEN**. No public registry service is created, deployed, or authorized.

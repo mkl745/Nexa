@@ -18,6 +18,7 @@ members = [
     "compiler/nexa-cbind",
     "compiler/nexa-adapter",
     "compiler/nexa-build",
+    "compiler/nexa-pkg",
     "compiler/nexa-recovery",
     "compiler/nexa-edit",
     "compiler/nexa-agent",
@@ -68,6 +69,7 @@ nexa-nidl = { path = "compiler/nexa-nidl" }
 nexa-cbind = { path = "compiler/nexa-cbind" }
 nexa-adapter = { path = "compiler/nexa-adapter" }
 nexa-build = { path = "compiler/nexa-build" }
+nexa-pkg = { path = "compiler/nexa-pkg" }
 nexa-recovery = { path = "compiler/nexa-recovery" }
 nexa-edit = { path = "compiler/nexa-edit" }
 nexa-agent = { path = "compiler/nexa-agent" }

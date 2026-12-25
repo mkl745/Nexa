@@ -48,6 +48,11 @@ use crate::toml::{self, ByteSpan, Table, Value, ValueKind};
 pub const MANIFEST_VERSION: u32 = 1;
 /// Only supported language edition in this release.
 pub const SUPPORTED_EDITION: &str = "2027";
+/// Maximum canonical package name length (`PACKAGE_MANAGER.md §2.2`).
+pub const MAX_PACKAGE_NAME_LEN: usize = 64;
+/// Reserved built-in / directory package names (`PACKAGE_MANAGER.md §2.2`).
+pub const RESERVED_PACKAGE_NAMES: [&str; 7] =
+    ["test", "src", "target", "build", "std", "core", "nexa"];
 
 /// A build-system diagnostic (span optional; manifest path included).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -151,22 +156,156 @@ pub struct ProfileOverrides {
     pub debug_info: Option<bool>,
 }
 
-/// A declared package dependency.
+/// Advisory enforcement policy in `[security]` (`PACKAGE_MANAGER.md §2.1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdvisoryPolicy {
+    /// Emit warnings for active advisories without failing resolution.
+    Warn,
+    /// Fail closed on high/critical advisories (default per `PACKAGE_MANAGER.md §2.1`).
+    #[default]
+    DenyVulnerable,
+}
+
+impl AdvisoryPolicy {
+    /// Canonical manifest spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::DenyVulnerable => "deny-vulnerable",
+        }
+    }
+
+    /// Parses manifest spelling.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "warn" => Some(Self::Warn),
+            "deny-vulnerable" => Some(Self::DenyVulnerable),
+            _ => None,
+        }
+    }
+}
+
+/// Deprecated-symbol lint level in `[lints]` (`COMPATIBILITY_STRATEGY.md §6.4`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeprecatedLintLevel {
+    /// Emit `W0801` warnings (default).
+    #[default]
+    Warn,
+    /// Treat deprecated symbol usage as a policy error.
+    Deny,
+}
+
+impl DeprecatedLintLevel {
+    /// Canonical manifest spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Deny => "deny",
+        }
+    }
+
+    /// Parses manifest spelling.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "warn" => Some(Self::Warn),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+
+/// Declared package capabilities (`[permissions]`, `PACKAGE_MANAGER.md §12.1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PermissionDecl {
+    /// Network capability declarations (e.g. `connect:443`).
+    pub net: Vec<String>,
+    /// Filesystem capability declarations (e.g. `read:./certs`).
+    pub fs: Vec<String>,
+    /// Environment variable capability declarations.
+    pub env: Vec<String>,
+}
+
+impl PermissionDecl {
+    /// Whether all permission lists are empty (zero ambient permissions).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.net.is_empty() && self.fs.is_empty() && self.env.is_empty()
+    }
+}
+
+/// Security policy configuration (`[security]`, `PACKAGE_MANAGER.md §2.1, §11.3, §12`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecurityPolicyDecl {
+    /// Advisory enforcement policy (default `deny-vulnerable`).
+    pub advisory_policy: AdvisoryPolicy,
+    /// Optional supply-chain cooldown duration (e.g. `"7d"`, `"72h"`, `"0d"`).
+    pub min_publish_age: Option<String>,
+    /// Optional SPDX license allowlist in `[security] allow-licenses`.
+    pub allow_licenses: Vec<String>,
+    /// Optional SPDX license denylist in `[security] deny-licenses`.
+    pub deny_licenses: Vec<String>,
+}
+
+/// Lint policy configuration (`[lints]`, `COMPATIBILITY_STRATEGY.md §6.4`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LintsDecl {
+    /// Policy for `#[deprecated]` usage (`warn` or `deny`).
+    pub deprecated: DeprecatedLintLevel,
+}
+
+/// A declared package dependency (`PACKAGE_MANAGER.md §2.1`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
     /// Dependency key as written in the manifest (import name; normalized to
     /// underscores for module paths).
     pub name: String,
+    /// Optional real package name when renamed via `package = "..."`.
+    pub package: Option<String>,
+    /// SemVer version range requirement (e.g. `"^1.2.0"`), when registry-backed.
+    pub version: Option<String>,
     /// Path relative to the declaring manifest's directory.
     pub path: Option<PathBuf>,
-    /// Registry source kind (unsupported in Phase 6 — diagnostic E0825).
+    /// Registry alias or canonical URL when explicitly specified.
     pub registry: Option<String>,
-    /// Git source URL (unsupported in Phase 6 — diagnostic E0825).
+    /// Git source URL.
     pub git: Option<String>,
+    /// Mandatory immutable 40-hex commit SHA (`rev`) for git dependencies.
+    pub git_rev: Option<String>,
     /// Features requested from the dependency.
     pub features: Vec<String>,
+    /// Whether default features of the dependency are enabled (`default-features`, default `true`).
+    pub default_features: bool,
     /// Whether this dependency is optional (only enabled by features).
     pub optional: bool,
+}
+
+impl Dependency {
+    /// Creates a minimal path dependency declaration.
+    #[must_use]
+    pub fn path_dep(name: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            package: None,
+            version: None,
+            path: Some(path.into()),
+            registry: None,
+            git: None,
+            git_rev: None,
+            features: Vec::new(),
+            default_features: true,
+            optional: false,
+        }
+    }
+
+    /// Canonical package name targeted by this dependency (`package` rename or `name`).
+    #[must_use]
+    pub fn package_name(&self) -> &str {
+        self.package.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// A binary or library target.
@@ -246,7 +385,7 @@ pub struct AssetRule {
 pub struct Manifest {
     /// Path the manifest was loaded from.
     pub manifest_path: PathBuf,
-    /// Manifest schema version (`manifest_version`).
+    /// Manifest schema version (`manifest_version` or additive `schema = 1`).
     pub manifest_version: u32,
     /// Package name.
     pub name: String,
@@ -256,16 +395,38 @@ pub struct Manifest {
     pub edition: String,
     /// Default source surface (`mixed` if unspecified).
     pub surface: Option<String>,
-    /// Optional license string.
+    /// Optional SPDX license expression.
     pub license: Option<String>,
+    /// Optional relative path to license file inside package root (`license-file`).
+    pub license_file: Option<PathBuf>,
+    /// Optional human-readable package description.
+    pub description: Option<String>,
+    /// Optional repository URL.
+    pub repository: Option<String>,
+    /// Optional package authors.
+    pub authors: Vec<String>,
+    /// Compatible Nexa compiler SemVer version range (`[package] nexa`).
+    pub nexa: Option<String>,
     /// Binary targets (`[targets] bin` or auto-discovered `src/main.nx`).
     pub bins: Vec<TargetDecl>,
     /// Library target (`[targets] lib` or auto-discovered `src/lib.nx`).
     pub lib: Option<TargetDecl>,
-    /// Path dependencies keyed by dependency name.
+    /// Dependencies keyed by dependency name.
     pub dependencies: BTreeMap<String, Dependency>,
-    /// Declared features (feature name → list of `feature` / `dep:name` items).
+    /// Conditional target dependencies keyed by raw `cfg(...)` predicate string.
+    pub target_dependencies: BTreeMap<String, BTreeMap<String, Dependency>>,
+    /// Declared features (feature name → list of `feature` / `dep:name` / `dep/feat` / `dep?/feat` items).
     pub features: BTreeMap<String, Vec<String>>,
+    /// Configured registry aliases (`[registries]` alias -> URL).
+    pub registries: BTreeMap<String, String>,
+    /// Local development `[patch]` overrides keyed by source URL/alias -> dep name -> dep.
+    pub patches: BTreeMap<String, BTreeMap<String, Dependency>>,
+    /// Declared package permissions (`[permissions]`).
+    pub permissions: PermissionDecl,
+    /// Security policy (`[security]`).
+    pub security: SecurityPolicyDecl,
+    /// Lint policy (`[lints]`).
+    pub lints: LintsDecl,
     /// Runtime profile (`[runtime] profile`).
     pub runtime: RuntimeProfile,
     /// NIDL interface rules.
@@ -349,6 +510,28 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
                 ));
             }
         }
+    } else if let Some(value) = doc.get("schema") {
+        match &value.kind {
+            ValueKind::Integer(n) if *n >= 1 => manifest_version = *n as u32,
+            ValueKind::Integer(_) => {
+                return Err(BuildError::at(
+                    codes::E0804,
+                    "schema must be a positive integer",
+                    path,
+                    source,
+                    value.span,
+                ));
+            }
+            _ => {
+                return Err(BuildError::at(
+                    codes::E0803,
+                    "schema must be an integer",
+                    path,
+                    source,
+                    value.span,
+                ));
+            }
+        }
     }
     if manifest_version != MANIFEST_VERSION {
         return Err(BuildError::at(
@@ -363,12 +546,19 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
     }
 
     // Reject unknown top-level keys early (typo protection).
-    const KNOWN_TOP: [&str; 10] = [
+    const KNOWN_TOP: [&str; 17] = [
         "manifest_version",
+        "schema",
         "package",
         "targets",
+        "target",
         "dependencies",
         "features",
+        "registries",
+        "patch",
+        "permissions",
+        "security",
+        "lints",
         "runtime",
         "nidl",
         "assets",
@@ -400,10 +590,28 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
     let mut edition = String::new();
     let mut surface = None;
     let mut license = None;
+    let mut license_file = None;
+    let mut description = None;
+    let mut repository = None;
+    let mut authors = Vec::new();
+    let mut nexa = None;
     if let Some(pkg_value) = doc.get("package") {
         let pkg = expect_table(pkg_value, "package", path, source)?;
         for key in pkg.entries.keys() {
-            if !["name", "version", "edition", "surface", "license"].contains(&key.as_str()) {
+            if ![
+                "name",
+                "version",
+                "edition",
+                "surface",
+                "license",
+                "license-file",
+                "description",
+                "repository",
+                "authors",
+                "nexa",
+            ]
+            .contains(&key.as_str())
+            {
                 return Err(BuildError::plain(
                     codes::E0818,
                     format!("unknown `[package]` key `{key}`"),
@@ -468,6 +676,45 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
                 path,
                 source,
             )?);
+        }
+        if let Some(license_file_value) = pkg.get("license-file") {
+            let rel = expect_string(license_file_value, "package.license-file", path, source)?;
+            let p = PathBuf::from(&rel);
+            if p.is_absolute()
+                || p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(BuildError::at(
+                    codes::E0819,
+                    "`package.license-file` must be a relative path inside the package root",
+                    path,
+                    source,
+                    license_file_value.span,
+                ));
+            }
+            license_file = Some(p);
+        }
+        if let Some(desc_value) = pkg.get("description") {
+            description = Some(expect_string(
+                desc_value,
+                "package.description",
+                path,
+                source,
+            )?);
+        }
+        if let Some(repo_value) = pkg.get("repository") {
+            repository = Some(expect_string(
+                repo_value,
+                "package.repository",
+                path,
+                source,
+            )?);
+        }
+        if let Some(authors_value) = pkg.get("authors") {
+            authors = expect_string_array(authors_value, "package.authors", path, source)?;
+        }
+        if let Some(nexa_value) = pkg.get("nexa") {
+            nexa = Some(expect_string(nexa_value, "package.nexa", path, source)?);
         }
     }
 
@@ -558,7 +805,176 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
         let table = expect_table(features_value, "features", path, source)?;
         for (feature, value) in &table.entries {
             let items = expect_string_array(value, &format!("features.{feature}"), path, source)?;
+            validate_feature_items(feature, &items, path, source, value.span)?;
             features.insert(feature.clone(), items);
+        }
+        detect_feature_cycles(&features, path)?;
+    }
+
+    let mut target_dependencies: BTreeMap<String, BTreeMap<String, Dependency>> = BTreeMap::new();
+    if let Some(target_value) = doc.get("target") {
+        let table = expect_table(target_value, "target", path, source)?;
+        for (cfg_key, cfg_val) in &table.entries {
+            if !cfg_key.starts_with("cfg(") || !cfg_key.ends_with(')') {
+                return Err(BuildError::at(
+                    codes::E0841,
+                    format!("invalid target table key `{cfg_key}` (expected `cfg(...)` predicate)"),
+                    path,
+                    source,
+                    cfg_val.span,
+                ));
+            }
+            let cfg_table = expect_table(cfg_val, &format!("target.'{cfg_key}'"), path, source)?;
+            for sub_key in cfg_table.entries.keys() {
+                if sub_key != "dependencies" {
+                    return Err(BuildError::plain(
+                        codes::E0841,
+                        format!(
+                            "unknown key `{sub_key}` in `[target.'{cfg_key}']` (expected `dependencies`)"
+                        ),
+                        Some(path),
+                    ));
+                }
+            }
+            if let Some(deps_val) = cfg_table.get("dependencies") {
+                let deps_table = expect_table(
+                    deps_val,
+                    &format!("target.'{cfg_key}'.dependencies"),
+                    path,
+                    source,
+                )?;
+                let mut map = BTreeMap::new();
+                for (dep_name, dep_val) in &deps_table.entries {
+                    map.insert(
+                        dep_name.clone(),
+                        parse_dependency(dep_name, dep_val, path, source)?,
+                    );
+                }
+                target_dependencies.insert(cfg_key.clone(), map);
+            } else {
+                target_dependencies.insert(cfg_key.clone(), BTreeMap::new());
+            }
+        }
+    }
+
+    let mut registries: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(regs_value) = doc.get("registries") {
+        let table = expect_table(regs_value, "registries", path, source)?;
+        for (alias, value) in &table.entries {
+            let url = expect_string(value, &format!("registries.{alias}"), path, source)?;
+            registries.insert(alias.clone(), url);
+        }
+    }
+
+    let mut patches: BTreeMap<String, BTreeMap<String, Dependency>> = BTreeMap::new();
+    if let Some(patch_value) = doc.get("patch") {
+        let table = expect_table(patch_value, "patch", path, source)?;
+        for (source_key, val) in &table.entries {
+            let sub = expect_table(val, &format!("patch.\"{source_key}\""), path, source)?;
+            let mut map = BTreeMap::new();
+            for (dep_name, dep_val) in &sub.entries {
+                map.insert(
+                    dep_name.clone(),
+                    parse_dependency(dep_name, dep_val, path, source)?,
+                );
+            }
+            patches.insert(source_key.clone(), map);
+        }
+    }
+
+    let mut permissions = PermissionDecl::default();
+    if let Some(perm_value) = doc.get("permissions") {
+        let table = expect_table(perm_value, "permissions", path, source)?;
+        for key in table.entries.keys() {
+            if !["net", "fs", "env"].contains(&key.as_str()) {
+                return Err(BuildError::plain(
+                    codes::E0818,
+                    format!("unknown `[permissions]` key `{key}` (expected net|fs|env)"),
+                    Some(path),
+                ));
+            }
+        }
+        if let Some(v) = table.get("net") {
+            permissions.net = expect_string_array(v, "permissions.net", path, source)?;
+        }
+        if let Some(v) = table.get("fs") {
+            permissions.fs = expect_string_array(v, "permissions.fs", path, source)?;
+        }
+        if let Some(v) = table.get("env") {
+            permissions.env = expect_string_array(v, "permissions.env", path, source)?;
+        }
+    }
+
+    let mut security = SecurityPolicyDecl::default();
+    if let Some(sec_value) = doc.get("security") {
+        let table = expect_table(sec_value, "security", path, source)?;
+        for key in table.entries.keys() {
+            if ![
+                "advisory-policy",
+                "min-publish-age",
+                "allow-licenses",
+                "deny-licenses",
+            ]
+            .contains(&key.as_str())
+            {
+                return Err(BuildError::plain(
+                    codes::E0818,
+                    format!("unknown `[security]` key `{key}`"),
+                    Some(path),
+                ));
+            }
+        }
+        if let Some(v) = table.get("advisory-policy") {
+            let raw = expect_string(v, "security.advisory-policy", path, source)?;
+            security.advisory_policy = AdvisoryPolicy::parse(&raw).ok_or_else(|| {
+                BuildError::at(
+                    codes::E0803,
+                    format!(
+                        "invalid `security.advisory-policy` `{raw}` (expected warn|deny-vulnerable)"
+                    ),
+                    path,
+                    source,
+                    v.span,
+                )
+            })?;
+        }
+        if let Some(v) = table.get("min-publish-age") {
+            security.min_publish_age =
+                Some(expect_string(v, "security.min-publish-age", path, source)?);
+        }
+        if let Some(v) = table.get("allow-licenses") {
+            security.allow_licenses =
+                expect_string_array(v, "security.allow-licenses", path, source)?;
+        }
+        if let Some(v) = table.get("deny-licenses") {
+            security.deny_licenses =
+                expect_string_array(v, "security.deny-licenses", path, source)?;
+        }
+    }
+
+    let mut lints = LintsDecl::default();
+    if let Some(lints_value) = doc.get("lints") {
+        let table = expect_table(lints_value, "lints", path, source)?;
+        for key in table.entries.keys() {
+            if key != "deprecated" {
+                return Err(BuildError::plain(
+                    codes::E0818,
+                    format!("unknown `[lints]` key `{key}` (expected deprecated)"),
+                    Some(path),
+                ));
+            }
+        }
+        if let Some(v) = table.get("deprecated") {
+            let raw = expect_string(v, "lints.deprecated", path, source)?;
+            lints.deprecated = DeprecatedLintLevel::parse(&raw).ok_or_else(|| {
+                BuildError::at(
+                    codes::E0803,
+                    format!("invalid `lints.deprecated` `{raw}` (expected warn|deny)"),
+                    path,
+                    source,
+                    v.span,
+                )
+            })?;
         }
     }
 
@@ -762,10 +1178,21 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
         edition,
         surface,
         license,
+        license_file,
+        description,
+        repository,
+        authors,
+        nexa,
         bins,
         lib,
         dependencies,
+        target_dependencies,
         features,
+        registries,
+        patches,
+        permissions,
+        security,
+        lints,
         runtime,
         nidl,
         assets,
@@ -990,6 +1417,144 @@ fn parse_single_target(
     }
 }
 
+/// Whether a bare string dependency value is a SemVer version range
+/// (e.g. `"^1.2.0"`, `">=0.1.0, <0.3.0"`, `"1.2"`) rather than a filesystem path.
+#[must_use]
+pub fn looks_like_semver_req(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.starts_with('.')
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || s.starts_with('~') && s.len() > 1 && !s.as_bytes()[1].is_ascii_digit()
+    {
+        return false;
+    }
+    if s == "*" {
+        return true;
+    }
+    if s.starts_with('^')
+        || s.starts_with(">=")
+        || s.starts_with("<=")
+        || s.starts_with('>')
+        || s.starts_with('<')
+        || s.starts_with('=')
+        || s.starts_with('~')
+    {
+        return true;
+    }
+    let first = s.as_bytes()[0];
+    if first.is_ascii_digit() && s.contains('.') && !s.contains('/') && !s.contains('\\') {
+        return true;
+    }
+    false
+}
+
+/// Validates feature item syntax (`dep:foo`, `dep/feat`, `dep?/feat`, or plain name).
+fn validate_feature_items(
+    feature: &str,
+    items: &[String],
+    path: &Path,
+    source: &str,
+    span: ByteSpan,
+) -> Result<(), BuildError> {
+    for item in items {
+        if let Some(dep_name) = item.strip_prefix("dep:") {
+            if dep_name.is_empty() {
+                return Err(BuildError::at(
+                    codes::E0815,
+                    format!("feature `{feature}` has empty `dep:` item"),
+                    path,
+                    source,
+                    span,
+                ));
+            }
+        } else if let Some((dep_part, feat_part)) = item.split_once('/') {
+            let dep_clean = dep_part.strip_suffix('?').unwrap_or(dep_part);
+            if dep_clean.is_empty() || feat_part.is_empty() || feat_part.contains('/') {
+                return Err(BuildError::at(
+                    codes::E0815,
+                    format!("malformed dependency feature item `{item}` in feature `{feature}`"),
+                    path,
+                    source,
+                    span,
+                ));
+            }
+        } else if item.is_empty() {
+            return Err(BuildError::at(
+                codes::E0815,
+                format!("feature `{feature}` contains an empty item"),
+                path,
+                source,
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects cyclic feature implications (`a = ["b"]`, `b = ["a"]`) with `E0815`
+/// (`PACKAGE_MANAGER.md §8.4`).
+fn detect_feature_cycles(
+    features: &BTreeMap<String, Vec<String>>,
+    path: &Path,
+) -> Result<(), BuildError> {
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut stack: Vec<&str> = Vec::new();
+
+    fn dfs<'a>(
+        node: &'a str,
+        features: &'a BTreeMap<String, Vec<String>>,
+        state: &mut BTreeMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+    ) -> Option<Vec<String>> {
+        state.insert(node, 1);
+        stack.push(node);
+        if let Some(items) = features.get(node) {
+            for item in items {
+                if item.starts_with("dep:") || item.contains('/') {
+                    continue;
+                }
+                if let Some((key_str, _)) = features.get_key_value(item.as_str()) {
+                    let key = key_str.as_str();
+                    match state.get(key).copied().unwrap_or(0) {
+                        1 => {
+                            if let Some(pos) = stack.iter().position(|s| *s == key) {
+                                let mut cycle: Vec<String> =
+                                    stack[pos..].iter().map(|s| (*s).to_string()).collect();
+                                cycle.push(key.to_string());
+                                return Some(cycle);
+                            }
+                        }
+                        0 => {
+                            if let Some(cycle) = dfs(key, features, state, stack) {
+                                return Some(cycle);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        stack.pop();
+        state.insert(node, 2);
+        None
+    }
+
+    for key in features.keys() {
+        if state.get(key.as_str()).copied().unwrap_or(0) == 0
+            && let Some(cycle) = dfs(key.as_str(), features, &mut state, &mut stack)
+        {
+            return Err(BuildError::plain(
+                codes::E0815,
+                format!("cyclic feature declaration: {}", cycle.join(" -> ")),
+                Some(path),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn parse_dependency(
     name: &str,
     value: &Value,
@@ -998,20 +1563,38 @@ fn parse_dependency(
 ) -> Result<Dependency, BuildError> {
     let mut dep = Dependency {
         name: name.to_string(),
+        package: None,
+        version: None,
         path: None,
         registry: None,
         git: None,
+        git_rev: None,
         features: Vec::new(),
+        default_features: true,
         optional: false,
     };
     match &value.kind {
-        ValueKind::String(rel) => {
-            dep.path = Some(PathBuf::from(rel));
+        ValueKind::String(raw) => {
+            if looks_like_semver_req(raw) {
+                dep.version = Some(raw.clone());
+            } else {
+                dep.path = Some(PathBuf::from(raw));
+            }
         }
         ValueKind::Table(table) => {
             for key in table.entries.keys() {
-                if !["path", "version", "features", "optional", "git", "registry"]
-                    .contains(&key.as_str())
+                if ![
+                    "path",
+                    "version",
+                    "features",
+                    "default-features",
+                    "optional",
+                    "git",
+                    "rev",
+                    "registry",
+                    "package",
+                ]
+                .contains(&key.as_str())
                 {
                     return Err(BuildError::plain(
                         codes::E0818,
@@ -1019,6 +1602,9 @@ fn parse_dependency(
                         Some(path),
                     ));
                 }
+            }
+            if let Some(v) = table.get("package") {
+                dep.package = Some(expect_string(v, "dependency.package", path, source)?);
             }
             if let Some(v) = table.get("path") {
                 dep.path = Some(PathBuf::from(expect_string(
@@ -1029,10 +1615,13 @@ fn parse_dependency(
                 )?));
             }
             if let Some(v) = table.get("version") {
-                let _ = expect_string(v, "dependency.version", path, source)?;
+                dep.version = Some(expect_string(v, "dependency.version", path, source)?);
             }
             if let Some(v) = table.get("git") {
                 dep.git = Some(expect_string(v, "dependency.git", path, source)?);
+            }
+            if let Some(v) = table.get("rev") {
+                dep.git_rev = Some(expect_string(v, "dependency.rev", path, source)?);
             }
             if let Some(v) = table.get("registry") {
                 dep.registry = Some(expect_string(v, "dependency.registry", path, source)?);
@@ -1040,6 +1629,20 @@ fn parse_dependency(
             if let Some(v) = table.get("features") {
                 dep.features =
                     expect_string_array(v, &format!("dependencies.{name}.features"), path, source)?;
+            }
+            if let Some(v) = table.get("default-features") {
+                match v.kind {
+                    ValueKind::Bool(b) => dep.default_features = b,
+                    _ => {
+                        return Err(BuildError::at(
+                            codes::E0826,
+                            format!("`dependencies.{name}.default-features` must be a boolean"),
+                            path,
+                            source,
+                            v.span,
+                        ));
+                    }
+                }
             }
             if let Some(v) = table.get("optional") {
                 match v.kind {
@@ -1059,18 +1662,50 @@ fn parse_dependency(
         _ => {
             return Err(BuildError::at(
                 codes::E0809,
-                format!("dependency `{name}` must be a path string or table"),
+                format!(
+                    "dependency `{name}` must be a path string, version requirement string, or table"
+                ),
                 path,
                 source,
                 value.span,
             ));
         }
     }
-    if dep.path.is_none() && dep.registry.is_none() && dep.git.is_none() {
+    if let Some(git_url) = &dep.git {
+        if git_url.trim().is_empty() {
+            return Err(BuildError::plain(
+                codes::E0836,
+                format!("git dependency `{name}` has an empty `git` URL"),
+                Some(path),
+            ));
+        }
+        match &dep.git_rev {
+            None => {
+                return Err(BuildError::plain(
+                    codes::E0836,
+                    format!(
+                        "git dependency `{name}` (`{git_url}`) must pin an immutable 40-hex `rev` commit SHA; floating branches/tags are rejected"
+                    ),
+                    Some(path),
+                ));
+            }
+            Some(rev) if !is_valid_git_rev(rev) => {
+                return Err(BuildError::plain(
+                    codes::E0836,
+                    format!(
+                        "git dependency `{name}` has invalid `rev` `{rev}` (expected 40 hexadecimal characters)"
+                    ),
+                    Some(path),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if dep.path.is_none() && dep.registry.is_none() && dep.git.is_none() && dep.version.is_none() {
         return Err(BuildError::plain(
             codes::E0809,
             format!(
-                "dependency `{name}` must declare a `path` (registry and git sources arrive in Phase 11)"
+                "dependency `{name}` must declare `path`, `version`, `registry`, or `git` (with 40-hex `rev`)"
             ),
             Some(path),
         ));
@@ -1078,7 +1713,13 @@ fn parse_dependency(
     Ok(dep)
 }
 
-/// Validates package names against `[a-z][a-z0-9_-]*`.
+/// Whether `rev` is an immutable 40-character ASCII hex commit SHA-1.
+#[must_use]
+pub fn is_valid_git_rev(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validates package names against `[a-z][a-z0-9_-]*` (max 64 chars, non-reserved).
 ///
 /// # Errors
 /// Returns `E0805` with the manifest span on mismatch.
@@ -1101,10 +1742,21 @@ pub fn validate_package_name(
     let valid_first = first.is_ascii_lowercase();
     let valid_rest =
         chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if !valid_first || !valid_rest {
+    if !valid_first || !valid_rest || name.len() > MAX_PACKAGE_NAME_LEN {
         return Err(BuildError::at(
             codes::E0805,
-            format!("invalid package name `{name}` (must match `[a-z][a-z0-9_-]*`)"),
+            format!(
+                "invalid package name `{name}` (must match `[a-z][a-z0-9_-]*`, max {MAX_PACKAGE_NAME_LEN} chars)"
+            ),
+            path,
+            source,
+            span,
+        ));
+    }
+    if RESERVED_PACKAGE_NAMES.contains(&name) {
+        return Err(BuildError::at(
+            codes::E0805,
+            format!("package name `{name}` is reserved (`PACKAGE_MANAGER.md §2.2`)"),
             path,
             source,
             span,
