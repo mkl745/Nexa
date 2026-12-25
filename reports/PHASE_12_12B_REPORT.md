@@ -126,6 +126,20 @@ started, and nothing publishes or signs (PD-1/PD-6).
 - **Sandbox honesty**: `cargo-audit`/`cargo-deny`/`cosign` cannot be
   installed or run here (crates.io blocked, plan E12) — their evidence
   is the branch CI run of `release-gates.yml`, watched after push.
+- **CI iteration (follow-up fix commit):** first `release-gates.yml` run
+  (push of `5eb84cf`) — reproducibility/SBOM/sanitizers **success**,
+  supply-chain **failure** (log storage unreadable, F-02 pattern).
+  Root-cause candidates checked locally: advisory DB cloned from
+  GitHub — the only advisories touching vendored crates are
+  informational *unmaintained* notices (`RUSTSEC-2026-0206` rustybuzz,
+  `RUSTSEC-2026-0192` ttf-parser; no patched/vulnerable versions; our
+  pins rustybuzz 0.20.1 / ttf-parser 0.25.1; smallvec advisories all
+  predate 1.13.2). Disposition: accepted informational findings for the
+  vendored text stack (pinned, offline; alternatives harfrust/skrifa) —
+  recorded here for the 12D register, gate stays `warn`-level honest.
+  Defect found: invalid `default` key under `[sources]` in `deny.toml`
+  (removed) plus unannotated steps; steps split with `::error` tails
+  per repo precedent and re-run.
 
 ## 7. Release documents + documentation reconciliation
 

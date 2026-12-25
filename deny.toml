@@ -46,7 +46,6 @@ expression = "MIT/Apache-2.0"
 license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
 
 [sources]
-default = "deny"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = []
