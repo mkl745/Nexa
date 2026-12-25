@@ -886,22 +886,32 @@ limitations and residual risks (`ADR-0046`, `WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_
   remain explicitly **OPEN** (`OQ-PLG-01` offline feasibility/licensing review is
   completed in `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`).
 
-## Phase 11H closure audit (2026-12-24)
+## Phase 11H closure audit and re-audit (2026-12-24)
 
-The 11H audit is audit-only and does not authorize an implementation fix or
-Phase 12 work. Its primary status is **BLOCKED** under Contract §15:
+The initial 11H audit was audit-only. A subsequent, separately authorized
+re-audit made only the narrow `needless_bool` fix in
+`compiler/nexa-build/src/manifest.rs` and did not resolve an OQ or start Phase
+12. The current primary status is
+**`PASSED_WITH_DOCUMENTED_LIMITATIONS`** under Contract §15; plain `PASSED` is
+not selected because the limitations below remain explicit, bounded, assigned,
+and downstream release/dependency gates.
 
-- Fresh Rust 1.97.0 `--lib --tests` verification passed **1,228 / 0 across 123
-  suites**. Fresh Rust 1.100.1 verification passed **1,232 / 0 across 156
-  required `nexa*` suites including doctests**, and **1,298 / 0 across 159
-  suites including vendored doctests**. These match the required baselines;
-  there is no fresh count delta.
-- The observed Rust 1.100.1 OQ-1 CI jobs `160080687858` and `160080676195`
-  fail `Clippy -D warnings` at `compiler/nexa-build/src/manifest.rs:1565` with
-  `clippy::needless_bool`. Provisioning, build, and scoped fmt passed; tests,
-  doctests, and CLI smoke were skipped. Local Rust 1.97.0 Clippy passing does
-  not clear this CI failure. PR #46 was OPEN/MERGEABLE at the audited head, but
-  CI was not green.
+- Post-fix fresh Rust 1.97.0 `--lib --tests` verification passed **1,228 / 0
+  across 123 suites**. Post-fix Rust 1.100.1 verification passed **1,232 / 0
+  across 156 required `nexa*` suites including doctests**, and **1,298 / 0
+  across 159 suites including vendored doctests**. These match the required
+  baselines; there is no fresh count delta.
+- **Former CI blocker resolved.** The original `cddf8dd` audit jobs `160080687858`
+  and `160080676195`, and the initial `c3be097` report runs `51790232624` and
+  `51790228651`, failed `Clippy -D warnings` at
+  `compiler/nexa-build/src/manifest.rs:1565` with `clippy::needless_bool`; their
+  later test, doctest, and CLI-smoke steps were skipped. Focused commit
+  `c34305126c217156320b5514c991344d0867e8aa` replaced the boolean-literal guard
+  with the equivalent boolean expression, with no semantic change. Post-fix push
+  run `51791965508` and pull-request run `51791971199` both completed **SUCCESS**
+  at `c343051`; OQ-1 jobs `160115167569` and `160115185379` passed Rust 1.100.1
+  Clippy, tests, doctests, and CLI smoke. Android manual jobs remained skipped.
+  Local Rust 1.100.1 Clippy was not provisioned; CI is the observed authority.
 - The six residual risks in `docs/tooling/PLUGIN_SECURITY.md` §3.2 remain in
   force: (1) host capability-broker bugs, (2) compiler/build output poisoning,
   (3) supply-chain compromise of the plugin or its signing key, (4) side
@@ -925,7 +935,8 @@ Phase 12 work. Its primary status is **BLOCKED** under Contract §15:
   clean-room license review record, while older tables still label it OPEN;
   `OQ-PLG-01` has a feasibility/packaging review record, but engine execution
   remains unavailable. `OQ-UI-16` also has conflicting older documentation;
-  11H did not adjudicate any of these conflicts. See
+  `OQ-ALLOC-01` lacks an authoritative register entry. The re-audit did not
+  adjudicate any of these conflicts or gaps. See
   `reports/PHASE_11_REPORT.md` §15 for the full preservation register.
 - Retained Core-debt gates, the 10.5 limitations, deferred D2 DAP and P2
   heap/UI profilers (`E0847`), whole-file comment-preserving formatting, and
@@ -933,7 +944,9 @@ Phase 12 work. Its primary status is **BLOCKED** under Contract §15:
   missing final full-workspace counts, 11F historical count discrepancy, stale
   implementation-status banners, and Cargo lockfile format churn are recorded
   as release-evidence/hygiene follow-up items, not silently repaired here.
+  Frozen parser/sema/HIR paths, the runtime-core manifest, and the wasm-plugin-
+  host adapter manifest remain unchanged by the focused fix.
 
-The full seven-criteria evidence table, 11A–11H commit matrix, CI ledger,
-reproduction commands, and Phase 12 handoff gates are in
+The full seven-criteria evidence table, 11A–11H commit matrix, historical and
+current CI ledgers, reproduction commands, and Phase 12 handoff gates are in
 `reports/PHASE_11_REPORT.md`.

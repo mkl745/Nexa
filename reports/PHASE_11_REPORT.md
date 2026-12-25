@@ -1,16 +1,17 @@
 # Nexa Phase 11 Report — Agent Intelligence, Auto-Recovery, Packages, and Ecosystem
 
-Audit-only 11H closure report for sub-milestones 11A–11H, using the exact
-21-section Part V structure in `docs/NEXA_MASTER_PROMPTS.md`. The audited
-implementation head is `cddf8ddcfef09e1f68c91a85055a8a229219c23f` on
-`arena/74fa198f-nexa` (PR #46). No implementation fix, OPEN-question decision,
-public registry, or Phase 12 work was started while producing this report.
+11H closure and re-audit report for sub-milestones 11A–11H, using the exact
+21-section Part V structure in `docs/NEXA_MASTER_PROMPTS.md`. The original
+audit head was `cddf8ddcfef09e1f68c91a85055a8a229219c23f`; the subsequent
+authorized re-audit made only the narrow lint fix in
+`c34305126c217156320b5514c991344d0867e8aa` on `arena/74fa198f-nexa` (PR #46).
+No OPEN-question decision, public registry, or Phase 12 work was started.
 
 ## 1. Executive Summary
 
 Phase 11A–11G produced the normative contracts, ADRs, six new workspace crates,
-CLI/API integrations, tests, and the required documentation. The fresh 11H audit
-reproduced the required test baselines exactly:
+CLI/API integrations, tests, and the required documentation. The post-fix 11H
+re-audit reproduced the required test baselines exactly:
 
 | Toolchain / scope | Passed | Failed | Suites |
 |---|---:|---:|---:|
@@ -25,48 +26,61 @@ There is no fresh baseline-count mismatch. The Rust 1.100.1 reconciliation is
 provisioned wheel set has no `rustdoc`.
 
 The seven functional acceptance criteria have observed implementation and test
-evidence within the explicitly bounded scope described in §4. That does **not**
-make the phase green. The mandatory 11H verification/CI gate is not green: both
-observed Rust 1.100.1 OQ-1 CI jobs fail `Clippy -D warnings` at
-`compiler/nexa-build/src/manifest.rs:1565` with `clippy::needless_bool`; their
-test, doctest, and CLI-smoke steps are skipped. Local Rust 1.97.0 Clippy passing
-is useful evidence but does not clear the Rust 1.100.1 CI failure.
+evidence within the explicitly bounded scope described in §4. The original
+`BLOCKED` verdict was caused by the Rust 1.100.1 OQ-1 CI jobs failing
+`Clippy -D warnings` at `compiler/nexa-build/src/manifest.rs:1565` with
+`clippy::needless_bool`, which skipped their test, doctest, and CLI-smoke steps.
+That blocker is resolved by focused commit
+`c34305126c217156320b5514c991344d0867e8aa`: the boolean-literal `if` is replaced
+by the equivalent boolean expression without a semantic change. Post-fix local
+tests and scoped fmt pass, and both observed CI runs for that commit are green,
+including Rust 1.100.1 Clippy, tests, doctests, and CLI smoke.
 
-**Primary verdict: `BLOCKED`.** The blocker is specific and unresolved, so
-`PASSED` and `PASSED_WITH_DOCUMENTED_LIMITATIONS` are not selected under
-Contract §15. No claim is made that Nexa is better than Flutter or Kotlin, no
-public Nexa registry exists, and no Wasmtime/WASI 0.3 execution is claimed.
+**Primary verdict: `PASSED_WITH_DOCUMENTED_LIMITATIONS`.** All seven mandatory
+Phase 11 criteria have evidence. The remaining OPEN questions, deferred
+capabilities, and Core/plugin limitations are explicit, bounded, assigned, and
+do not block Phase 11's authorized scope; they remain downstream release gates.
+No claim is made that Nexa is better than Flutter or Kotlin, no public Nexa
+registry exists, and no Wasmtime/WASI 0.3 execution is claimed.
 
 ## 2. Phase Status
 
-BLOCKED
+PASSED_WITH_DOCUMENTED_LIMITATIONS
 
 Contract §15 basis:
 
-- The seven functional criteria have evidence, but the phase's mandatory
-  dual-toolchain verification, Clippy, scoped-format, and CI acceptance gate is
-  not fully observed passing.
-- The failing Rust 1.100.1 CI jobs prevent an honest green closure and release
-  handoff. This is a blocker, not merely a documented non-blocking limitation.
-- `INCOMPLETE` is not the primary label because the implementation and closure
-  audit exist; the specific unresolved blocker is the Rust 1.100.1 CI/Clippy
-  gate (with documentation and lockfile hygiene findings also recorded).
-- The report itself is a deliverable of this 11H commit. The commit hash is not
-  known while the file is being authored and must not be fabricated; resolve it
-  with `git rev-parse HEAD` after the commit. The audited base is `cddf8dd`.
+- All seven mandatory Phase 11 acceptance criteria have observed implementation
+  and test evidence within their explicitly bounded scope (§4).
+- The former mandatory CI blocker is resolved at fix commit
+  `c34305126c217156320b5514c991344d0867e8aa`: post-fix tests, scoped fmt, local
+  Rust 1.97.0 Clippy, and both observed CI runs are green. Rust 1.100.1 CI
+  Clippy, tests, doctests, and CLI smoke all passed.
+- The remaining limitations are explicit, bounded, assigned, and non-blocking to
+  Phase 11's authorized acceptance scope. They restrict unsupported claims and
+  remain downstream Phase 12/release gates; they are not silently resolved.
+- `PASSED` is not selected because documented limitations remain.
+  `INCOMPLETE` and `BLOCKED` are not selected because no mandatory Phase 11
+  acceptance blocker remains after the observed green fix-head CI. Historical
+  report-count and documentation/lockfile hygiene findings remain follow-up
+  items, not fresh test failures.
+- The original closure report is `c3be097`; the focused lint fix is
+  `c34305126c217156320b5514c991344d0867e8aa`. This re-audit report is a separate
+  documentation commit; its post-push CI is observed separately and is not
+  pre-claimed here.
 
 ### Status gates
 
 | Gate | Observed result | Closure effect |
 |---|---|---|
-| Fresh Rust 1.97.0 tests | PASS: 1,228/0 across 123 suites | Evidence present |
-| Fresh Rust 1.100.1 tests | PASS: 1,232/0 across 156 `nexa*` suites; 1,298/0 across 159 full suites | Evidence present |
-| Rust 1.97.0 scoped fmt | PASS | Evidence present |
-| Rust 1.97.0 workspace and `nexa --features plugins` Clippy | PASS with `-D warnings` | Evidence present, but not a substitute for 1.100.1 CI |
-| Rust 1.100.1 CI Clippy | **FAIL** in jobs `160080687858` and `160080676195` | **Blocking** |
-| Rust 1.100.1 CI tests/doctests/CLI smoke | SKIPPED after Clippy failure | No CI green claim |
-| Optional-plugin CLI | PASS: 2/2 on both local toolchains | Evidence present |
-| Final PR/CI state | PR #46 OPEN/MERGEABLE; CI not green at audited head | **Blocking for release closure** |
+| Post-fix Rust 1.97.0 tests | PASS: 1,228/0 across 123 suites | Evidence present |
+| Post-fix Rust 1.100.1 tests | PASS: 1,232/0 across 156 `nexa*` suites; 1,298/0 across 159 full suites | Evidence present |
+| Scoped fmt over 33 packages | PASS after the fix | Evidence present |
+| Rust 1.97.0 affected-crate and full-workspace Clippy | PASS with `-D warnings` | Evidence present |
+| Rust 1.100.1 local Clippy | Not provisioned in the local wheel set | CI is the observed authority |
+| Rust 1.100.1 CI Clippy | PASS at `c343051` in runs `51791965508` and `51791971199` | Former blocker resolved |
+| Rust 1.100.1 CI tests/doctests/CLI smoke | PASS in both fix-head runs | Evidence present |
+| Optional-plugin CLI | PASS: 2/2 on Rust 1.100.1 post-fix; prior Rust 1.97.0 run was also 2/2 | Evidence present with dates/heads distinguished |
+| PR/CI at fix head `c343051` | PR #46 OPEN/MERGEABLE; push and pull-request runs SUCCESS | Green fix-head evidence; Android manual job skipped |
 
 ## 3. Repository Baseline
 
@@ -94,9 +108,10 @@ Contract §15 basis:
   `compiler/nexa-hir` were unchanged; `runtime/nexa-runtime-core/Cargo.toml` and
   `adapters/wasm-plugin-host/adapter.toml` were unchanged. The adapter remains
   `verification = "designed"`.
-- **Final commit record:** this report is the 11H closure deliverable. Its commit
-  is created and pushed by the closure action; the hash is intentionally left to
-  Git rather than invented (`git rev-parse HEAD` after commit).
+- **Commit record:** the original closure report is `c3be097`; the authorized
+  one-file lint fix is `c34305126c217156320b5514c991344d0867e8aa`. This re-audit
+  is a separate documentation commit. Its post-push CI is observed separately
+  and is not pre-claimed here.
 
 ## 4. Objectives and Acceptance Criteria
 
@@ -110,7 +125,7 @@ Contract §15 basis:
 | 4 | Uncertain semantic changes require approval | T2 changes require explicit approval; T3 and ADR-0034 Core fences fail closed; pre-image mismatch prevents clobbering user edits | `write_ops_and_gates` 5/5, `tx_audit_rollback` 4/4, `agent_write_e2e_stdio` 2/2; ADR-0009/0034/0042 | **MET (observed; retained Core gates remain)** |
 | 5 | Partial builds cannot be released as complete | Four-state build contract separates `COMPLETE`, `DEGRADED`, `PREVIEW_ONLY`, and `FAILED`; production CAS writes require `COMPLETE`; `nexa build --allow-partial` is refused | `compiler/nexa-build/src/recovery_state.rs`; `stage_c_d_isolation` 4/4; `nacr_cli_e2e` 11/11; `nacr_preview_isolation` 1/1 | **MET (observed)** |
 | 6 | Package integrity and trust boundaries are documented | Lockfile v2, clean-room resolver, digests, archive/tar defenses, SPDX/audit/query, compatibility/migration, and local registry trust protocol are documented and tested | `docs/tooling/{PACKAGE_MANAGER,REGISTRY_SECURITY}.md`; ADR-0044; `pubgrub_and_registry` 5/5, `registry_conformance` 4/4, `audit_and_query` 3/3, `compat_and_migrate` 6/6 | **MET for local/file/loopback scope; no public registry** |
-| 7 | Plugin capabilities are permissioned and tested | Deny-by-default broker, path/secret controls, resource limits, trust/digest pinning, audit, revocation, and optional CLI are implemented; pure-Rust Core Wasm reference sandbox tests exercise the broker | `compiler/nexa-plugin`; ADR-0046; `broker_and_sandbox_security` 6/6, `manifest_security` 6/6, `trust_audit_revocation_security` 4/4; plugin CLI 2/2 on both toolchains | **MET for implemented offline/reference scope; WASI 0.3 execution is unavailable and deferred** |
+| 7 | Plugin capabilities are permissioned and tested | Deny-by-default broker, path/secret controls, resource limits, trust/digest pinning, audit, revocation, and optional CLI are implemented; pure-Rust Core Wasm reference sandbox tests exercise the broker | `compiler/nexa-plugin`; ADR-0046; `broker_and_sandbox_security` 6/6, `manifest_security` 6/6, `trust_audit_revocation_security` 4/4; plugin CLI 2/2 in the initial Rust 1.97.0 and post-fix Rust 1.100.1 runs | **MET for implemented offline/reference scope; WASI 0.3 execution is unavailable and deferred** |
 
 The criterion-7 limitation is explicit: `WasmtimeWasi03Engine` must fail closed
 with `E0846 PLG_ENGINE_UNAVAILABLE`, `wasmtime_runtime_available: false`, and
@@ -119,13 +134,18 @@ represented as a Wasmtime/WASI 0.3 production engine.
 
 ### Mandatory 11H gate
 
-The functional evidence above does not erase the failed mandatory CI gate. The
-phase therefore remains `BLOCKED` even though all three requested fresh test
-baselines match exactly.
+The original audit found a failed mandatory CI gate at `cddf8dd`. The authorized
+focused fix at `c34305126c217156320b5514c991344d0867e8aa` resolved it: all three
+fresh test baselines match exactly, scoped fmt and Rust 1.97.0 Clippy pass, and
+both observed CI runs at the fix head are green, including Rust 1.100.1 Clippy,
+tests, doctests, and CLI smoke. The phase is therefore
+`PASSED_WITH_DOCUMENTED_LIMITATIONS`, not plain `PASSED`; the retained Core,
+plugin, tooling, UI, documentation, and lockfile limitations below remain in
+force and still gate their dependent downstream work.
 
 ## 5. Work Completed
 
-### 11H audit work
+### 11H audit and authorized re-audit work
 
 - Provisioned and verified both Rust toolchains; ran the full fresh test,
   scoped-format, Clippy, optional-plugin, dependency-tree, frozen-file, CI, and
@@ -135,8 +155,13 @@ baselines match exactly.
 - Audited all six ADRs, required output documents, milestone reports, commit
   ranges, before/after tests, frozen paths, optional dependencies, and security
   boundaries.
-- Added this 21-section closure report and an 11H entry to
-  `docs/release/KNOWN_LIMITATIONS.md`. No source implementation was changed.
+- Added the initial 21-section closure report and an 11H entry to
+  `docs/release/KNOWN_LIMITATIONS.md`. The initial audit changed no source.
+- Under separate explicit authorization, applied only the `needless_bool` fix
+  at `compiler/nexa-build/src/manifest.rs:1565` in `c343051`, reran the scoped
+  checks and both toolchain test baselines, and observed green push and PR CI.
+  This re-audit updates the report and limitations without resolving any OQ or
+  starting Phase 12.
 
 ### Milestone, commit, report, and ADR matrix
 
@@ -148,8 +173,8 @@ baselines match exactly.
 | 11D semantic editing | `770e8b1`, `c1116d9`, `6ae45da`, `9dcc173` | `reports/PHASE_11_11D_REPORT.md` | Completion report present | Edit/gate/rollback tests present; whole-file formatter and Core debt remain bounded |
 | 11E packages/W8 | `66fde0f`, `5671f7a`, `417f0c0`, `24ca95e` | `reports/PHASE_11_11E_REPORT.md` | Completion/acceptance claims | Implementation present; **final full-workspace row lacks exact counts**, so no historical final count is inferred |
 | 11F LSP/debug/profiler | `6de7e98`, `1f45f08`, `61ae28d`, `1aabe7f`, `1b62d08` | `reports/PHASE_11_11F_REPORT.md` | COMPLETE | Implementation/tests present; report records `1,178/112` at `24ca95e` and later `1,205/117` at its final head; these are historical, not fresh 11H observations |
-| 11G plugin/W6 | `7923b0f`, `a404e73`, `5514ae3`, `3680c7a`, `cddf8dd` | `reports/PHASE_11_11G_REPORT.md` | COMPLETE | Implementation and fresh baseline confirmed; CI at `cddf8dd` is not green |
-| 11H closure | This closure commit | `reports/PHASE_11_REPORT.md` | Not previously claimed | **BLOCKED** pending the Rust 1.100.1 CI/Clippy gate and documented follow-up |
+| 11G plugin/W6 | `7923b0f`, `a404e73`, `5514ae3`, `3680c7a`, `cddf8dd` | `reports/PHASE_11_11G_REPORT.md` | COMPLETE | Implementation and fresh baseline confirmed; the historical `cddf8dd` CI failure was subsequently resolved at `c343051` |
+| 11H closure | `c3be097` (initial report), `c343051` (focused fix), this re-audit (documentation) | `reports/PHASE_11_REPORT.md` | Initial audit: BLOCKED | **PASSED_WITH_DOCUMENTED_LIMITATIONS** after the fix and observed green fix-head CI; documented follow-up remains |
 
 ### Historical before→after evidence (not substituted for fresh runs)
 
@@ -164,7 +189,7 @@ baselines match exactly.
 
 ## 6. Architecture and Design Decisions
 
-No ADR was revised or newly authorized by this audit-only 11H pass.
+No ADR was revised or newly authorized by the initial 11H audit or the subsequent narrowly authorized lint-fix re-audit.
 
 | ADR | Decision audited | 11H result |
 |---|---|---|
@@ -181,11 +206,12 @@ moves, and unsafe/FFI shapes) were not weakened. No freeze-lift ADR was created.
 
 ## 7. Repository Changes
 
-### 11H closure changes
+### 11H closure and re-audit changes
 
-- **Files created:** `reports/PHASE_11_REPORT.md`.
-- **Files modified:** `docs/release/KNOWN_LIMITATIONS.md` (11H audit status,
-  fresh counts, CI blocker, preserved limitations, and handoff gates).
+- **Files created:** `reports/PHASE_11_REPORT.md` (initial closure report).
+- **Files modified:** `compiler/nexa-build/src/manifest.rs` (only the authorized
+  lint fix in `c343051`), `docs/release/KNOWN_LIMITATIONS.md`, and this re-audit
+  report.
 - **Files deleted:** none.
 - **Modules added/removed:** none in 11H.
 - **Dependencies added/removed in 11H:** none.
@@ -217,23 +243,29 @@ moves, and unsafe/FFI shapes) were not weakened. No freeze-lift ADR was created.
 ## 8. Build and Execution Results
 
 All commands below were run from `/home/user/Nexa` unless noted. `--offline
---locked` was used for the Cargo test/Clippy gates. Logs were retained under
-`/tmp` during the audit (`phase11-197-tests.log`,
+--locked` was used for the Cargo test/Clippy gates. The initial audit logs were
+retained under `/tmp` (`phase11-197-tests.log`,
 `phase11-100-tests-rerun.log`, `phase11-197-clippy.log`,
-`phase11-197-fmt.log`, and plugin CLI logs).
+`phase11-197-fmt.log`, and plugin CLI logs). Post-fix re-audit logs are
+`/tmp/phase11-fix-clippy-build-197.log`,
+`/tmp/phase11-fix-clippy-workspace-197.log`, `/tmp/phase11-fix-tests-197.log`,
+`/tmp/phase11-fix-tests-100.log`, `/tmp/phase11-fix-fmt-all-scoped.log`, and
+`/tmp/phase11-fix-plugin-cli-100.log`. Unless a row explicitly describes an
+initial/historical observation, the results below are post-fix at `c343051`.
 
 | Command / check | Observed result |
 |---|---|
 | Rust 1.97.0: `cargo test --offline --locked --workspace --lib --tests --no-fail-fast` | Exit 0; **1,228 passed / 0 failed / 0 ignored across 123 suites** |
 | Rust 1.100.1: `cargo test --offline --locked --workspace --no-fail-fast` | Exit 0 on rerun; **1,298 passed / 0 failed / 0 ignored across 159 suites** |
 | Rust 1.100.1 log reconciliation for `nexa*` | **1,232 passed / 0 failed across 156 suites**, including 33 `nexa*` doctest suites/4 passed |
-| Rust 1.97.0: `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` | Exit 0; only vendored warnings were present in the captured output, no first-party error |
-| Rust 1.97.0: `cargo clippy --offline --locked -p nexa --features plugins --all-targets -- -D warnings` | Exit 0 |
-| Rust 1.97.0 scoped `cargo fmt -p <crate> -- --check` over the 33 non-frozen, non-vendored workspace packages | Exit 0; no diff |
-| Rust 1.97.0 and Rust 1.100.1: `cargo test --offline --locked -p nexa --features plugins --test plugin_cli` | **2 passed / 0 failed** on each toolchain |
-| Dependency-tree inspection for runtime-core, `nexa-build`, and default `nexa` | No `nexa-plugin` or Wasmtime dependency in the normal/minimal trees; optional feature only |
-| Relative Markdown link check over 244 Markdown files | 0 broken relative links |
-| `git diff --check 2e24431..HEAD` | Reported existing whitespace/blank-line findings in `Cargo.lock`, `KNOWN_LIMITATIONS.md`, `COMPATIBILITY_STRATEGY.md`, and 11C/11D/11E reports; recorded as hygiene debt, not hidden |
+| Post-fix Rust 1.97.0 affected-crate Clippy: `cargo clippy --offline --locked -p nexa-build --all-targets -- -D warnings` | Exit 0 |
+| Post-fix Rust 1.97.0: `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| Post-fix Rust 1.97.0: `cargo clippy --offline --locked -p nexa --features plugins --all-targets -- -D warnings` | Exit 0 |
+| Post-fix Rust 1.97.0 scoped `cargo fmt -p <crate> -- --check` over the 33 non-frozen, non-vendored workspace packages | Exit 0; no diff |
+| Initial Rust 1.97.0 and post-fix Rust 1.100.1: `cargo test --offline --locked -p nexa --features plugins --test plugin_cli` | **2 passed / 0 failed**; initial 1.97.0 and post-fix 1.100.1 runs both passed |
+| Initial dependency-tree inspection for runtime-core, `nexa-build`, and default `nexa` | No `nexa-plugin` or Wasmtime dependency in the normal/minimal trees; optional feature only |
+| Relative Markdown link checks | Initial audit: 244 files, 0 broken; re-audit: 245 files, 0 broken |
+| Initial `git diff --check 2e24431..HEAD` | Reported existing whitespace/blank-line findings in `Cargo.lock`, `KNOWN_LIMITATIONS.md`, `COMPATIBILITY_STRATEGY.md`, and 11C/11D/11E reports; recorded as hygiene debt, not hidden |
 
 The first Rust 1.100.1 full test attempt exited 101 with `No space left on
 device` while two large target directories existed. Generated target directories
@@ -249,9 +281,9 @@ No source file was changed for that environment recovery.
 |---|---|---|
 | Unit | Included in the 123 non-doc suites/1,228 passed on Rust 1.97.0 and the corresponding Rust 1.100.1 scope | 0 failed |
 | Integration | Included in the same totals; key agent/edit/recovery/package/LSP/plugin suites listed below | 0 failed |
-| End-to-end | Agent stdio CLI, NACR CLI, package CLI, plugin CLI, LSP CLI, debug/profile CLI, Studio L3 CLI | 0 failed in the fresh workspace runs; optional plugin feature suite 2/2 on both toolchains |
+| End-to-end | Agent stdio CLI, NACR CLI, package CLI, plugin CLI, LSP CLI, debug/profile CLI, Studio L3 CLI | 0 failed in the fresh workspace runs; optional plugin feature suite 2/2 in the initial 1.97.0 and post-fix 1.100.1 runs |
 | Regression | Full workspace before/after runs and all frozen-path/dependency checks | Fresh delta 0 against the required baselines; historical report gaps are in §5/§13 |
-| Fuzz/property | **Not applicable** — no new fuzz/property harness was added or executed in this audit-only 11H pass | No fuzz claim is made |
+| Fuzz/property | **Not applicable** — no new fuzz/property harness was added or executed in the initial audit or authorized lint-fix re-audit | No fuzz claim is made |
 | Platform | x86_64 Linux host only for fresh local runs; CI interop passed | Android manual workflow was skipped; no fresh Windows/macOS/Android verification claim |
 | Security | Plugin broker/manifest/trust/revocation/audit suites and local registry conformance | 0 failed; no Wasmtime/WASI 0.3 execution or public-registry test claim |
 | Performance | **Not applicable** — no new benchmark was run; see §11 | No performance number invented |
@@ -279,7 +311,7 @@ No source file was changed for that environment recovery.
 | `manifest_security` | 6 / 0 |
 | `trust_audit_revocation_security` | 4 / 0 |
 | `plugin_cli` (default) | 1 / 0 |
-| `plugin_cli` (`--features plugins`) | 2 / 0 on each local toolchain |
+| `plugin_cli` (`--features plugins`) | 2 / 0 in the initial Rust 1.97.0 run and the post-fix Rust 1.100.1 run |
 
 ### Doctest and suite reconciliation
 
@@ -297,12 +329,43 @@ the delta against the required values is exactly zero.
 
 ## 10. GitHub Actions and CI
 
-### Observed ledger at audited head `cddf8dd`
+Workflow: **Nexa CI** (`.github/workflows/ci.yml`). Results below were observed
+through `gh pr view`, `gh pr checks`, `gh run list`, `gh run view`, and the
+GitHub API; they are observed runs, not merely claims in committed reports.
 
-Workflow: **Nexa CI** (`.github/workflows/ci.yml`). The two runs below were
-observed through `gh pr view`, `gh pr checks`, `gh run list`, and commit-level
-check-run/annotation APIs. They are observed runs, not merely claims in committed
-reports.
+### Current fix-head ledger at `c34305126c217156320b5514c991344d0867e8aa`
+
+| Trigger / run | Run result | OQ-1 Rust 1.100.1 job | Other required jobs | Android manual job |
+|---|---|---|---|---|
+| `push` run `51791965508` | **SUCCESS** | `160115167569` **SUCCESS** | Docs `160115167578`, MSRV/fmt/Clippy/tests `160115167110`, interop `160115167608`: all **SUCCESS** | `160115169940` **SKIPPED** |
+| `pull_request` run `51791971199` | **SUCCESS** | `160115185379` **SUCCESS** | Docs `160115185093`, MSRV/fmt/Clippy/tests `160115185329`, interop `160115185506`: all **SUCCESS** | `160115186919` **SKIPPED** |
+
+Both runs have `headSha = c34305126c217156320b5514c991344d0867e8aa`. The OQ-1
+jobs passed provisioning, workspace build, scoped fmt, Clippy with `-D warnings`,
+tests including doctests, the pinned-toolchain doctest step, and the
+Phase 06 package CLI smoke flow. PR #46 remained OPEN/MERGEABLE at that head.
+Android was intentionally skipped by the manual/opt-in workflow condition; no
+Android execution claim is made.
+
+**Current CI conclusion:** the former Rust 1.100.1 Clippy blocker is resolved at
+`c343051`; both observed fix-head runs are green. This is distinct from the
+later documentation re-audit commit, whose post-push CI is observed separately.
+
+### Historical initial-report ledger at `c3be097` (retained for audit history)
+
+| Trigger / run | Run result | OQ-1 Rust 1.100.1 job | Evidence |
+|---|---|---|---|
+| `pull_request` run `51790232624` | **FAILURE** | `160109645182` **FAILURE** | `clippy::needless_bool` at `manifest.rs:1565`; later test/doctest/CLI steps skipped |
+| `push` run `51790228651` | **FAILURE** | `160109632912` **FAILURE** | Same lint blocker; later test/doctest/CLI steps skipped |
+
+Both runs were at `c3be097ebb95371d40fb8e36fd6573a39a903f7d`; Docs, MSRV, and
+interop jobs passed, while Android remained manually skipped. These failures
+are historical and are superseded by the green `c343051` runs above.
+
+### Historical pre-fix ledger at `cddf8dd` (retained for audit history)
+
+The two runs below were the original audit blocker evidence. They are retained
+to show why the narrow fix was necessary; they are not the current head status.
 
 | Trigger / run | Job | Status | Evidence / reason |
 |---|---|---|---|
@@ -335,14 +398,16 @@ annotation for `actions/checkout@v4` is non-fatal and is not the failure cause.
 Failed-log CLI retrieval returned `EOF`; the successful commit-level check-run
 and annotation endpoints supplied the diagnostic above.
 
-**CI conclusion:** not green. PR #46 was OPEN/MERGEABLE at `cddf8dd`; mergeable
-Git state is not a test/CI pass. The 11H commit itself has no green CI claim in
-this report; its post-push run must be observed separately.
+**Historical CI conclusion at `cddf8dd`:** not green. PR #46 was
+OPEN/MERGEABLE at that head, but mergeable Git state is not a test/CI pass. The
+failed runs led to the separately authorized focused fix and the current green
+ledger above; the original `c3be097` report commit's own CI was not used to
+claim the fix-head result.
 
 ## 11. Performance Results
 
-**Not applicable** — 11H was an audit/closure milestone and did not execute a
-new performance benchmark. The environment was x86_64 Linux, but there is no new
+**Not applicable** — 11H was an audit/closure and lint-fix re-audit milestone and
+did not execute a new performance benchmark. The environment was x86_64 Linux, but there is no new
 workload, raw timing series, or comparative baseline to report. The Stage P1
 `nexa profile --build` and `nexa profile cpu` tests verify telemetry and honest
 `E0847` behavior; they are not a performance certification. No hardware,
@@ -379,10 +444,10 @@ Additional boundaries:
 
 | Issue | Severity / impact | Root cause and evidence | Disposition / next action |
 |---|---|---|---|
-| Rust 1.100.1 CI Clippy failure | **Blocking** for green Phase 11 closure/release | `clippy::needless_bool` at `nexa-build/src/manifest.rs:1565`; bool-literal `if` followed by `false`; attributed to `66fde0fb`; Rust 1.97.0 local Clippy does not clear the 1.100.1 CI result | Not fixed in audit-only 11H. Owner: compiler/CI. Next: separately authorize the minimal fix, add/retain regression coverage, rerun both toolchains and CI |
+| Rust 1.100.1 CI Clippy failure | **Resolved blocker (historical)** | `clippy::needless_bool` at `nexa-build/src/manifest.rs:1565`; bool-literal `if` followed by `false`; attributed to `66fde0fb`; the initial Rust 1.97.0 local Clippy pass did not clear the 1.100.1 CI result | Fixed only in `c343051` by the equivalent boolean expression; post-fix tests/fmt/local Clippy and green runs `51791965508`/`51791971199` are recorded in §10. Existing workspace/CI gates cover the hunk; no new test or feature change was added |
 | 11E final report lacks exact final full-workspace counts | Medium reporting/release-evidence gap | Final verification row says only `0 failures`; no exact final totals | Do not infer counts. Owner: Phase 11 reporting. Next: attach an observed log and exact per-suite reconciliation |
 | 11F historical count ledger is inconsistent/ambiguous | Medium reporting gap | `24ca95e` baseline is recorded as 1,178/112 while the later final report records 1,205/117; 11E does not supply the missing final row | Preserve as historical discrepancy, not a fresh test failure. Owner: reporting/toolchain. Next: reconcile with original logs |
-| Cargo lockfile format churn | Medium reproducibility/hygiene risk | Phase 11 lockfile diff removes base `version = 4` and qualifies dependency names with versions; no existing package name/version/source changed | Not normalized in audit-only 11H. Owner: toolchain/lockfile. Next: authorize a deterministic normalization and verify with both Cargo versions and `--locked` |
+| Cargo lockfile format churn | Medium reproducibility/hygiene risk | Phase 11 lockfile diff removes base `version = 4` and qualifies dependency names with versions; no existing package name/version/source changed | Not normalized in 11H. Owner: toolchain/lockfile. Next: authorize a deterministic normalization and verify with both Cargo versions and `--locked` |
 | Stale implementation-status banners | Medium documentation consistency risk | `docs/compiler/RECOVERY_ENGINE.md` still says no NACR engine is implemented; `docs/specification/COMPATIBILITY_STRATEGY.md` still says no migration/compat CLI is implemented; `REGISTRY_SECURITY.md` title retains “Design-Only” despite later implementation | Required documents have substantive content, but their banners are not fully synchronized. Owner: docs. Next: reconcile in a separately authorized documentation pass; no feature claim is inferred from the stale text |
 | OQ status/wording conflicts | Medium governance risk | `OQ-UI-16` is OPEN in the Phase 11 plan but described as resolved in an older limitation note; `OQ-PKG-01` and `OQ-PLG-01` have review records while older tables still label them OPEN; 11A and current Agent API tables differ in wording for `OQ-AGT-02/03` | No status was adjudicated by 11H. Owner: respective specification owners. Next: reconcile the authoritative registers and record an explicit decision |
 | Initial 1.100.1 test disk exhaustion | Environment-only, resolved | Two large target directories exhausted the filesystem | Generated targets removed and successful rerun recorded in §8; no source fix |
@@ -390,8 +455,21 @@ Additional boundaries:
 
 ## 14. Issues Fixed
 
-**Not applicable for source/CI issues:** 11H was audit-only and deliberately did
-not fix the Clippy hunk, Core debt, documentation drift, or lockfile churn.
+### Authorized source/CI fix
+
+- Commit `c34305126c217156320b5514c991344d0867e8aa` changed only
+  `compiler/nexa-build/src/manifest.rs` in `looks_like_semver_req`: the
+  boolean-literal `if`/`return true`/`false` tail was replaced by the equivalent
+  boolean expression. The diff is one insertion and four deletions, with no
+  semantic change.
+- Post-fix scoped fmt, Rust 1.97.0 affected-crate and workspace Clippy, Rust
+  1.97.0 tests, and Rust 1.100.1 tests/doctests passed. The optional-plugin CLI
+  passed 2/2 on Rust 1.100.1. Push run `51791965508` and pull-request run
+  `51791971199` both completed **SUCCESS** at `c343051`, including Rust
+  1.100.1 Clippy, tests, doctests, and CLI smoke.
+- The fix did not address Core debt, documentation drift, lockfile churn, OPEN
+  OQs, deferred capabilities, or any frozen parser/sema/HIR path. No Phase 12
+  work was started.
 
 Environment recovery was completed without changing tracked source:
 
@@ -401,18 +479,21 @@ Environment recovery was completed without changing tracked source:
   target directories and rerunning with one target directory, `CARGO_INCREMENTAL=0`,
   and the documented linker flags. The rerun passed 1,298/0 across 159 suites.
 
-These are environment recoveries, not claims that a code defect was fixed.
+These environment recoveries are separate from the authorized lint fix above;
+neither is a claim of broader source remediation.
 
 ## 15. Unresolved and Deferred Issues
 
 ### Major unresolved items and release gates
 
-Each row preserves the description, severity, impact, why it remains unresolved,
-workaround, owner/next action, and whether it blocks the next phase/release.
+The former Rust 1.100.1 CI/Clippy blocker is **resolved** at `c343051` by the
+focused fix and the observed green runs `51791965508`/`51791971199`; it is not
+listed as an unresolved item below. Every other row preserves the description,
+severity, impact, why it remains unresolved, workaround, owner/next action, and
+its downstream Phase 12/release boundary.
 
-| Item | Severity | Impact / why unresolved | Workaround and owner / next action | Blocks Phase 12? |
-|---|---|---|---|---|
-| Rust 1.100.1 CI Clippy blocker | High / blocking | Phase 11 cannot be called green; CI tests/docs/CLI smoke were skipped | Local 1.97.0 checks are only partial evidence. **Compiler/CI owner:** separately fix and rerun both toolchains; **release gate: yes** |
+| Item | Severity | Impact / why unresolved | Workaround, owner / next action, and downstream gate |
+|---|---|---|---|
 | Retained Core ownership debt | High | Semantic/agent writes can expose double-free/leak/ownership paths; P0.1/P0.2/P0.3/P1.1 and related fences are not universally closed | Keep `AGT_CORE_WRITE_GATED`, T3, E0920/E0601/E0603 and related refusals. **Core owner:** separate ADR/allowlist, sanitizer and exact-drop evidence. **Phase 12: yes before expanding writes/release** |
 | Wasmtime/WASI 0.3 unavailable | High capability limitation | No audited Component execution; adapter remains `designed`; offline builds cannot vendor it | Fail closed with `E0846`, false runtime/execution flags; use only the labeled Core Wasm reference sandbox. **Plugin/runtime owner:** dedicated packaging/MSRV/license ADR before execution. **Release gate for WASI claim: yes** |
 | `OQ-PLG-02` secondary OS sandbox | High security hardening | Landlock/seccomp-bpf/non-root layering is absent | Capability broker and linear-memory isolation are the current boundary. **Security owner:** Phase 12 design/test. **Phase 12 hardening gate: yes** |
@@ -452,7 +533,7 @@ resolved.
 | `OQ-REG-01`, `OQ-REG-02` | Public-registry trust-root governance and namespace policy remain OPEN; no public service is authorized | Registry/ecosystem owners; separate explicit authorization before any service |
 | `OQ-CMP-01`, `OQ-CMP-02` | Frozen-sema deprecated lint scope and exact SemVer range grammar remain OPEN | Compatibility/Core owners; freeze-lift or grammar ADR |
 | `OQ-PLG-01`, `OQ-PLG-02` | The `OQ-PLG-01` feasibility/packaging review exists, but Wasmtime execution is still unavailable and older tables retain the question; `OQ-PLG-02` OS sandboxing remains OPEN | Plugin/security owners; dedicated engine packaging/MSRV/license ADR and secondary-sandbox design |
-| `OQ-ALLOC-01` | Heap allocation profiling is deferred; `nexa profile heap` returns `E0847`, exit 1 | Runtime profiler owner; design an opt-in allocation hook and verification before advertising heap profiling |
+| `OQ-ALLOC-01` | Heap allocation profiling is deferred; `nexa profile heap` returns `E0847`, exit 1; this ID also lacks an authoritative register entry. Medium deferred capability; Phase 12 feature gate for heap profiling remains | Runtime profiler owner; reconcile the authoritative register entry, then design an opt-in allocation hook and verification before advertising heap profiling |
 
 For compact cross-reference, the preserved UI set is `OQ-UI-16/21/22/23` and
 the preview set is `OQ-PRV-01..04`; the full IDs above are authoritative for
@@ -494,21 +575,21 @@ this audit.
 
 ## 17. Technical Debt
 
-Priority order for the next authorized work, without starting it here:
+The Rust 1.100.1 CI/Clippy blocker is no longer debt: it was fixed only in
+`c343051` and verified by the observed green runs in §10. Priority order for the
+next authorized work, without starting it here:
 
-1. **P0 — Rust 1.100.1 CI/Clippy blocker:** fix the exact `needless_bool` hunk
-   only under a separate implementation authorization, then rerun scoped fmt,
-   both Clippy toolchains, full tests/doctests, CLI smoke, and CI.
-2. **P0 — Core soundness debt:** resolve ADR-0034 P0.1/P0.2/P0.3 and path/move
+1. **P0 — Core soundness debt:** resolve ADR-0034 P0.1/P0.2/P0.3 and path/move
    cleanup with cross-stage allowlists, ASan/UBSan/LSan, exact-drop checks, and
    explicit frozen-stage approval. Retain all current fences until evidence exists.
-3. **P1 — Release evidence hygiene:** reconcile 11E/11F counts, stale docs, OQ
-   status conflicts, and Cargo lockfile format with observed logs; do not invent
-   counts or rewrite history.
-4. **P1 — Plugin execution and sandbox hardening:** a dedicated Wasmtime/WASI
+2. **P1 — Release evidence hygiene:** reconcile 11E/11F counts, stale docs, OQ
+   status conflicts (including the missing authoritative `OQ-ALLOC-01` register
+   entry), and Cargo lockfile format with observed logs; do not invent counts or
+   rewrite history.
+3. **P1 — Plugin execution and sandbox hardening:** a dedicated Wasmtime/WASI
    packaging/MSRV/license decision and `OQ-PLG-02` secondary-sandbox design;
    preserve fail-closed behavior until then.
-5. **P2 — Deferred tooling/UI capabilities:** D2 DAP, P2 heap/UI profilers, warm
+4. **P2 — Deferred tooling/UI capabilities:** D2 DAP, P2 heap/UI profilers, warm
    LSP index, whole-file lossless formatting, native pixel rendering, and the
    inherited preview/navigation/animation limitations.
 
@@ -519,9 +600,9 @@ Core soundness, platform coverage, or production readiness.
 
 | Surface | Verified/observed state | Limitation |
 |---|---|---|
-| Rust 1.97.0 / x86_64 Linux | Fresh tests 1,228/0/123; scoped fmt and Clippy pass | No rustdoc in local wheel; no Android claim |
-| Rust 1.100.1 / x86_64 Linux | Fresh tests 1,232/0/156 `nexa*` and 1,298/0/159 full; rustdoc available | CI Clippy fails; local wheel lacks rustfmt/Clippy; CI later steps skipped |
-| GitHub Nexa CI at `cddf8dd` | Docs, MSRV, interop passed; PR OPEN/MERGEABLE | OQ-1 Rust 1.100.1 failed; Android manual job skipped; not green |
+| Post-fix Rust 1.97.0 / x86_64 Linux | Tests 1,228/0/123; scoped fmt and affected/workspace Clippy pass | No rustdoc in local wheel; no Android claim |
+| Post-fix Rust 1.100.1 / x86_64 Linux | Tests 1,232/0/156 `nexa*` and 1,298/0/159 full; rustdoc available | Local wheel lacks rustfmt/Clippy; Rust 1.100.1 Clippy/fmt are observed in CI instead |
+| GitHub Nexa CI at fix head `c343051` | Runs `51791965508` and `51791971199` SUCCESS; Docs, MSRV, interop, and OQ-1 Rust 1.100.1 passed; PR OPEN/MERGEABLE | Android manual jobs skipped; historical failures at `c3be097`/`cddf8dd` are retained in §10 |
 | Compact/Pro language surfaces | Edit tests cover parity and source preservation | Whole-file formatting and some ownership-sensitive operations remain deferred |
 | `c-abi` / `x86_64-unknown-linux-gnu` | Documented `verified` tier in the compatibility registry | This is not a fresh all-platform certification |
 | `python-embedded` | `experimental` | Not reported as verified-compatible |
@@ -577,6 +658,7 @@ git rev-parse HEAD origin/arena/74fa198f-nexa
 
 # Rust 1.97.0 (with the exports above).
 cargo test --offline --locked --workspace --lib --tests --no-fail-fast
+cargo clippy --offline --locked -p nexa-build --all-targets -- -D warnings
 cargo clippy --offline --locked --workspace --all-targets -- -D warnings
 cargo clippy --offline --locked -p nexa --features plugins --all-targets -- -D warnings
 cargo test --offline --locked -p nexa --features plugins --test plugin_cli
@@ -606,12 +688,15 @@ cargo tree --offline -p nexa
 gh pr view 46 --json number,state,mergeable,headRefOid,statusCheckRollup,url
 gh pr checks 46
 gh run list --branch arena/74fa198f-nexa --limit 12
+gh run view 51791965508 --json databaseId,status,conclusion,headSha,event,url
+gh run view 51791971199 --json databaseId,status,conclusion,headSha,event,url
 ```
 
-For the exact CI diagnostic, inspect commit check-run annotations for jobs
-`160080687858` and `160080676195`; failed-log retrieval through the CLI returned
-`EOF` in this sandbox. No public registry or non-loopback test server is needed
-for these commands.
+For the current fix-head results, inspect runs `51791965508` and `51791971199`.
+For the historical exact CI diagnostic, inspect commit check-run annotations for
+jobs `160080687858` and `160080676195` (and the initial-report jobs in §10);
+failed-log retrieval through the CLI returned `EOF` in this sandbox. No public
+registry or non-loopback test server is needed for these commands.
 
 ## 20. Next Phase Handoff
 
@@ -622,34 +707,37 @@ for these commands.
 - **Completed prerequisites:** normative schemas/ADRs; read-only Agent API;
   bounded NACR; localized editing and approval gates; local package/lockfile/
   registry trust tooling; staged LSP/debug/profiler surfaces; optional plugin
-  broker/reference sandbox; frozen-front-end and minimal-dependency boundaries.
-- **Missing prerequisites:** a green Rust 1.100.1 Clippy/CI run and its skipped
-  test/doc/CLI steps; exact 11E final counts and 11F ledger reconciliation;
-  Core ownership closure; Wasmtime/WASI packaging decision; D2/P2 capabilities;
-  native renderer and inherited UI/preview work; documentation/OQ/lockfile
-  reconciliation.
-- **Risks:** the CI blocker prevents a green release claim; Core debts remain
-  safety-relevant; plugin sandboxing is not a complete security boundary; local
-  registry tests do not authorize a public service; fresh host tests do not
+  broker/reference sandbox; frozen-front-end and minimal-dependency boundaries;
+  the focused lint fix and green fix-head Rust 1.97.0/1.100.1 CI evidence.
+- **Missing prerequisites for dependent downstream work:** exact 11E final
+  counts and 11F ledger reconciliation; Core ownership closure; Wasmtime/WASI
+  packaging decision; D2/P2 capabilities; native renderer and inherited
+  UI/preview work; documentation/OQ/lockfile reconciliation. The former CI
+  blocker is not missing.
+- **Risks:** green fix-head CI does not prove Core soundness, production
+  readiness, or platform coverage. Core debts remain safety-relevant; plugin
+  sandboxing is not a complete security boundary; local registry tests do not
+  authorize a public service; fresh host tests and skipped Android jobs do not
   prove Android or other platform support.
 - **Recommended first tasks (not started here):**
-  1. Under a separate implementation authorization, fix and verify the exact
-     Rust 1.100.1 Clippy blocker, then rerun all CI gates and record the new run.
-  2. Reconcile report counts, stale documentation, OQ status conflicts, and
-     lockfile normalization with observed evidence.
-  3. Schedule Core ownership/sanitizer work before expanding semantic/agent
+  1. Reconcile report counts, stale documentation, OQ status conflicts (including
+     the missing authoritative `OQ-ALLOC-01` register entry), and lockfile
+     normalization with observed evidence.
+  2. Schedule Core ownership/sanitizer work before expanding semantic/agent
      writes, followed by the explicitly deferred plugin/DAP/profiler/UI tracks.
-  4. Only after those gates are independently proven safe may Phase 12 begin;
-     independent work must respect the dependency graph and this report's
+  3. Only after the applicable gates are independently proven safe may Phase 12
+     begin; independent work must respect the dependency graph and this report's
      boundaries.
 - **Files the next agent must read:** `reports/PHASE_11_REPORT.md`,
   `docs/release/KNOWN_LIMITATIONS.md`, `docs/compiler/CORE_DEBT_PLAN.md`,
   `docs/decisions/ADR-0034-core-ownership-debt-before-semantic-editing.md`,
   `docs/tooling/PLUGIN_SECURITY.md`, `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`,
   `docs/tooling/REGISTRY_SECURITY.md`, and the 11E/11F/11G reports.
-- **Phase 12 status:** **not started**. Phase 11 release remains blocked; no
-  public registry, production partial build, unsupported debugger/profiler, or
-  Wasmtime/WASI 0.3 capability is authorized by this handoff.
+- **Phase 12 status:** **not started**. Phase 11 is
+  `PASSED_WITH_DOCUMENTED_LIMITATIONS`; this is not a production-release or
+  blanket Phase 12 authorization. No public registry, production partial build,
+  unsupported debugger/profiler, or Wasmtime/WASI 0.3 capability is authorized
+  by this handoff.
 
 ## 21. Final Honest Assessment
 
@@ -657,24 +745,28 @@ for these commands.
 versioned Agent APIs, tested source-preserving edits, reversible/audited syntax
 recovery, approval and Core gates, isolated partial-build states, local package
 integrity/trust tooling, staged LSP/debug/profiler surfaces, and permissioned
-plugin security/reference-sandbox capabilities. Fresh Rust 1.97.0 and Rust
-1.100.1 test runs match the required counts exactly, with zero failures.
+plugin security/reference-sandbox capabilities. Post-fix Rust 1.97.0 and Rust
+1.100.1 test runs match the required counts exactly, with zero failures. The
+focused lint fix at `c343051` is green in observed push run `51791965508` and
+pull-request run `51791971199`, including Rust 1.100.1 Clippy, tests, doctests,
+and CLI smoke. Phase 11's verdict is
+`PASSED_WITH_DOCUMENTED_LIMITATIONS`.
 
-**What does not work or is not claimed:** Rust 1.100.1 CI Clippy is failing and
-its later CI steps are skipped; Phase 11 is therefore `BLOCKED`, not green.
-Wasmtime/WASI 0.3 execution is unavailable and fails closed; no public registry
-exists; D2 DAP and P2 heap/UI profilers are deferred; whole-file comment-
-preserving formatting, native DAP/variable inspection, native host pixel
-rendering, PNG screenshots, and several inherited UI/preview capabilities are
-not delivered. Historical report gaps, stale documentation banners, conflicting
-OQ statuses, and lockfile format churn remain explicit follow-up items.
+**What does not work or is not claimed:** Wasmtime/WASI 0.3 execution is
+unavailable and fails closed; no public registry exists; Core ownership debt
+and its safety gates remain; D2 DAP and P2 heap/UI profilers are deferred;
+whole-file comment-preserving formatting, native DAP/variable inspection, native
+host pixel rendering, PNG screenshots, and several inherited UI/preview
+capabilities are not delivered. Android was not freshly verified. Historical
+report gaps, stale documentation banners, conflicting OQ statuses, the missing
+authoritative `OQ-ALLOC-01` register entry, and lockfile format churn remain
+explicit follow-up items.
 
 **Comparative-claim statement:** no “better than Flutter/Kotlin” claim is made;
 there is no evidence in this audit supporting such a claim.
 
-**What must happen next:** resolve the Rust 1.100.1 CI blocker under separate
-authorization, reconcile the documented evidence/hygiene issues, preserve all
-OPEN questions and safety gates, and satisfy the Phase 12 release gates before
-advancing. The 11H closure commit is the Git commit containing this report;
-resolve its hash with `git rev-parse HEAD` after commit. No Phase 12 work was
-started.
+**What must happen next:** the Rust 1.100.1 CI blocker is resolved; reconcile
+the documented evidence/hygiene issues, preserve all OPEN questions and safety
+gates, and satisfy the applicable Phase 12 release gates before advancing.
+This re-audit is a separate documentation commit whose post-push CI must be
+observed rather than pre-claimed. No Phase 12 work was started.
