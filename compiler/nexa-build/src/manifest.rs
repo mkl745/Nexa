@@ -1562,10 +1562,7 @@ pub fn looks_like_semver_req(raw: &str) -> bool {
         return true;
     }
     let first = s.as_bytes()[0];
-    if first.is_ascii_digit() && s.contains('.') && !s.contains('/') && !s.contains('\\') {
-        return true;
-    }
-    false
+    first.is_ascii_digit() && s.contains('.') && !s.contains('/') && !s.contains('\\')
 }
 
 /// Validates feature item syntax (`dep:foo`, `dep/feat`, `dep?/feat`, or plain name).
