@@ -40,6 +40,7 @@ dependencies = [
  "nexa-hir 0.1.0",
  "nexa-http 0.1.0",
  "nexa-lexer 0.1.0",
+ "nexa-lsp 0.1.0",
  "nexa-mir 0.1.0",
  "nexa-nidl 0.1.0",
  "nexa-parser 0.1.0",
@@ -239,6 +240,22 @@ dependencies = [
  "nexa-token 0.1.0",
  "unicode-ident 1.0.12",
  "unicode-normalization 0.1.23",
+]
+
+[[package]]
+name = "nexa-lsp"
+version = "0.1.0"
+dependencies = [
+ "nexa-agent 0.1.0",
+ "nexa-ast 0.1.0",
+ "nexa-build 0.1.0",
+ "nexa-diag 0.1.0",
+ "nexa-edit 0.1.0",
+ "nexa-lexer 0.1.0",
+ "nexa-parser 0.1.0",
+ "nexa-sema 0.1.0",
+ "nexa-source 0.1.0",
+ "nexa-token 0.1.0",
 ]
 
 [[package]]
