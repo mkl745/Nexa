@@ -1,0 +1,291 @@
+# Phase 12 Owner Decisions (PD-1 … PD-12)
+
+> **Document status:** Phase 12B decision record (2026-12-25). Records the
+> owner decisions for every planning decision `PD-n` in
+> `docs/release/PHASE_12_PLAN.md` §8, with rationale and revisit criteria.
+> **Normative basis:** `docs/release/PHASE_12_PLAN.md` (§5.1 12B scope, §7
+> gate classes, §8 PD register), `docs/NEXA_MASTER_PROMPTS.md` Phase 12,
+> Contract Part I.
+> **Report:** `reports/PHASE_12_12B_REPORT.md`.
+> **Release claim:** **none.** These decisions scope a future source-only
+> release candidate; no RC exists and Phase 12 remains `INCOMPLETE`.
+
+## Numbering map
+
+Plan §8 numbering (`PD-1` … `PD-12`) is canonical in this record. The 12B
+session brief grouped three plan decisions into its own “PD-5” (CI, lockfile,
+`nexa fmt`) and numbered Wasmtime/LLVM as its PD-3/PD-4. Mapping:
+
+| Session-brief item | Plan §8 item recorded here |
+|---|---|
+| PD-1 RC scope | PD-1 |
+| PD-2 memory-safety claim | PD-2 |
+| PD-3 Wasmtime | PD-4 |
+| PD-4 LLVM backend | PD-5 (LLVM part) |
+| PD-5 CI / Cargo.lock / `nexa fmt` | PD-6 + PD-7 + PD-10 |
+
+Authority vocabulary: **owner-approved** = direction explicitly approved by
+the release owner for 12B; **principle-applied** = engineering-normative
+decision taken under the standing principles (honest scope over grand
+claims; source-only where binary distribution needs unbuilt machinery;
+fenced Core debts stay documented limitations; no unverified claims);
+**BLOCKED-PD-n** = genuinely needs owner sign-off or external resources and
+is carried open without blocking 12B.
+
+## Summary
+
+| ID | Decision (short) | Authority |
+|---|---|---|
+| PD-1 | Source-only RC; scope, in/out lists in §PD-1 | owner-approved |
+| PD-2 | Claim “ownership/borrowing checked safe-subset”; fenced Core debts are explicit non-claims | owner-approved |
+| PD-3 | Security-disposition standard | **BLOCKED-PD-3** (interim principle recorded; owner sign-off required before 12H RC declaration) |
+| PD-4 | Wasmtime/WASI stays out of the RC; `E0846` fail-closed retained; MSRV floor unchanged | owner-approved |
+| PD-5 | LLVM backend **not** in Phase 12; Backend-0 (C11) is the RC backend; ROADMAP corrected | owner-approved |
+| PD-6 | CI release machinery authorized (definitions + hardening); publication/signing not authorized | owner-approved |
+| PD-7 | `Cargo.lock` normalization authorized (workspace-only; no new registry deps) | owner-approved |
+| PD-8 | No ADR renumbering in 12B; historical count gaps recorded, not invented | principle-applied |
+| PD-9 | Physical devices / macOS / Windows runners | **BLOCKED-PD-9** (unavailable; claims removed by default) |
+| PD-10 | `nexa fmt` comment loss reclassified **High / RC-BLOCKER**; 12B fix is fail-closed refusal | owner-approved |
+| PD-11 | No frozen-stage freeze-lift in 12B; 12E-2 stays blocked | owner constraint + principle-applied |
+| PD-12 | Labelled sandbox profile acceptable for reproducibility-only benchmarks; no `HW-DEV-STD` substitution | principle-applied |
+
+---
+
+## PD-1 — RC scope: source-only release candidate
+
+**Decision.** The RC is a **source-only** release: no signed or unsigned
+binary artifacts are published; users build from source at a recorded
+revision. Scope:
+
+- **In scope:** Nexa Language Core (Compact + Pro); Backend-0 (C11);
+  `nxr-core` + `nxr-server` + `nxr-mobile` (Android pixel renderer verified
+  on CI emulators via Canvas); HTTP + SQLite + async (thread-per-connection
+  per ADR-0018/0019); C ABI interop; CLI; LSP L1+L2; agent serve (read +
+  write methods); NACR; package manager; Studio (headless); TUI/SVG/
+  screenshot/Web viewers.
+- **Out of scope:** iOS/desktop/web native renderers; public registry;
+  Wasmtime/WASI 0.3 execution; LLVM/Cranelift backends; physical-device
+  Android verification.
+
+**Rationale.** Binary distribution needs signing, provenance, SBOM, and
+independent-rebuild machinery that does not exist yet (plan §2 WS9, B-4).
+Source-only keeps every RC claim within freshly verifiable evidence
+(baseline suites, CI emulator runs) and avoids publishing artifacts the
+project cannot yet sign or reproduce independently.
+
+**Consequences.** `docs/release/SUPPORTED_FEATURES.md` and
+`docs/release/COMPATIBILITY_MATRIX.md` encode exactly this scope at 12B
+(and are refreshed with run evidence by 12G/12H). B-4 (plan §7.3) clears
+only as “source tag + checksums, no binary artifact”.
+**Revisit when:** release machinery exists end-to-end (12C definitions plus
+12H evidence) *and* the owner explicitly authorizes binary publication.
+
+## PD-2 — Memory-safety claim wording
+
+**Decision.** The RC may claim an **ownership/borrowing checked
+safe-subset**, with an explicit non-claim: the fenced Core debts — enum
+match ownership (P0.1), owned event transfer (P0.2), one-shot closure
+environments (P0.3), partial-move drop state (P1.1), and the retained
+`E0920` gates (interior-mutability/recursive-enum State) — remain fenced
+and are **not** covered by any Rust-equivalent full memory-safety
+guarantee until closed with sanitizer and exact-drop evidence. Scope is
+recorded in `docs/specification/SECURITY_MODEL.md` (new §7) and
+`docs/release/KNOWN_LIMITATIONS.md`.
+
+**Rationale.** NFR-COR-04 requires the safe subset to be free of
+double-free *verified with ASan/UBSan in CI*. The narrow-slice ADRs
+(0034–0040) do not establish universal closure (plan B-1). A scoped claim
+plus named non-claims is the strongest statement the evidence supports.
+
+**Consequences.** No document may upgrade this wording to “memory-safe
+language” (unqualified) for the RC. Any future upgrade needs 12E-2
+evidence per debt.
+**Revisit when:** each named debt is closed with regression + sanitizer
+evidence under a PD-11 freeze-lift, or a narrower debt list is evidenced.
+
+## PD-3 — Security-disposition standard (BLOCKED-PD-3)
+
+**Decision.** **BLOCKED-PD-3.** The choice between Master wording
+(“findings have owners and dispositions”) and ROADMAP wording (“all
+security P0/P1 findings closed”) is a release-owner security sign-off and
+is not adjudicated in 12B. **Interim principle** used to scaffold the 12B
+register/machinery docs: *no Critical finding may remain open at an RC
+declaration; every High finding is either fixed with a regression test or
+carries a named-owner accepted disposition with next action; no silent
+acceptance* (this matches the strict reading of both wordings for Critical
+items and is recorded here so 12D has a working standard).
+
+**Rationale.** Accepting residual High risk is an owner accountability
+decision, not an engineering-normative default; but leaving the standard
+wholly undefined would block 12D register design. The interim standard is
+stricter than either source text for Criticals, so using it now cannot
+weaken a future owner decision.
+
+**Revisit when:** the release owner signs the disposition standard at or
+before 12H. Until then, §7.1 criterion 5 stays **not met** by construction.
+
+## PD-4 — Wasmtime / WASI packaging
+
+**Decision.** Wasmtime stays **out of the RC**. The latest Wasmtime
+requires Rust 1.98, above Nexa’s 1.97 MSRV floor; raising the floor for an
+optional plugin engine is not accepted for the RC. `ReferenceCoreWasmSandbox`
+(Core Wasm 1.0 subset) plus `E0846` fail-closed for WASI 0.3 remain the
+documented boundary (`wasmtime_runtime_available: false`). No new ADR is
+created in 12B; the feasibility record
+(`docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`) stands.
+
+**Rationale.** Plan L-1/B-6: only the reference sandbox is implemented.
+Shipping an execution claim without an audited engine, MSRV decision, and
+license/vendoring review would be an unverified claim.
+
+**Revisit when:** a dedicated engine-packaging ADR (MSRV, license,
+vendoring, sandbox escape tests) is opened post-RC.
+
+## PD-5 — Phase 12 scope vs ROADMAP LLVM line
+
+**Decision.** The LLVM release backend (`nexa-codegen-llvm`, LTO/PGO/DWARF)
+is **not in Phase 12 scope**. Backend-0 (C11) is the RC backend. The
+ROADMAP Phase 12 row was aspirational and is corrected (docs-only) to state
+LLVM is post-RC. The SLSA/Sigstore pipeline named in the same ROADMAP row
+is treated as 12C *design* machinery (PD-6), not a 12B publication activity.
+
+**Rationale.** Master Phase 12 does not list LLVM; no LLVM SDK exists in
+the release environment (plan E8). Treating an aspirational roadmap line
+as scope would misstate the RC backend and divert 12C–12H evidence work.
+
+**Revisit when:** an LLVM SDK is available in release CI and a backend ADR
+authorizes the workstream (post-RC).
+
+## PD-6 — CI / release-machinery authorization
+
+**Decision.** **Authorized** for 12B/12C: new workflow definitions
+(supply-chain audit/deny, SBOM + checksum manifest, sanitizer job,
+reproducibility check, release-workflow *design*), least-privilege
+`permissions:` hardening (`android-9g.yml`), and SHA-pinning of third-party
+actions, with no secrets in repository files or logs. Manual dispatch of
+the Android emulator workflow at the RC head is authorized as a 12G action.
+**Not authorized:** enabling artifact publication or production-identity
+signing, adding secret material, or requiring new crates.io dependencies in
+the workspace (CI tool installation only, pinned).
+
+**Rationale.** Plan R-7/B-4 evidence cannot exist without definitions
+running in CI; none of the authorized items publishes anything or weakens
+existing gates. Tool availability inside the offline sandbox is
+unverifiable (plan E12/E13), so sandbox-side verification is limited to
+syntax/config review plus observed branch CI runs.
+
+**Revisit when:** 12C execution evidence exists; publication/signing needs
+a separate explicit authorization.
+
+## PD-7 — Cargo.lock normalization
+
+**Decision.** **Authorized.** Normalize `Cargo.lock` deterministically
+(workspace/path and vendored deps only — currently 53 packages, 0
+registry-sourced), prove no package name/version/source changed, and
+verify `--locked` under both 1.97.0 and 1.100.1. No new external
+crates.io dependencies may be introduced by this work.
+
+**Rationale.** Phase 11 §13 records format churn (base `version = 4`
+header dropped, dependency qualification changed) with no package change.
+A deterministic lock is a prerequisite for reproducible-build and
+supply-chain claims (plan R-5).
+
+**Revisit when:** normalization is verified in 12C; any future lock change
+must again show a package-set diff of exactly zero unexplained entries.
+
+## PD-8 — Duplicate ADR-0035 and historical count gaps
+
+**Decision.** **No renumbering in 12B.** Both `ADR-0035` files
+(`…-core-owned-event-transfer.md`, `…-native-pixel-renderer-workstream.md`)
+keep their filenames; citations in 12B+ must use the full filename to
+disambiguate. Renumbering would rewrite citations across specs, reports,
+and code comments for no behavioral gain and is an ADR-governance change,
+not a silent edit. Historical counts: a repo-wide search found **no
+original test logs** for 11E/11F. The 11E exact final workspace total is
+recorded as an **unrecoverable historical gap** (11E report states only
+“0 failures”); the 11F ledger delta (`24ca95e`: 1,178/112 → 1,205/117) is
+internally explained by 11F’s own +27-tests/+5-suites attribution and is
+preserved as recorded. No count is inferred or fabricated.
+
+**Rationale.** Honest history beats tidy history: fabricated backfill would
+corrupt the evidence chain the release depends on.
+
+**Revisit when:** original logs surface, or an ADR-governance decision
+authorizes renumbering with a citation migration.
+
+## PD-9 — Physical devices and non-Linux runners (BLOCKED-PD-9)
+
+**Decision.** **BLOCKED-PD-9 (factual).** No physical Android device
+(HW-MOB-LOW or mid/high), macOS runner, Windows runner, or iOS
+simulator/device is available to Phase 12 as provisioned. Defaults apply:
+those platforms stay `planned`/`experimental` exactly as `nexa targets`
+states; emulator evidence is labelled emulator-only; no low-resource,
+TalkBack, RTL-on-device, or cross-host parity claim is made (plan B-5).
+
+**Rationale.** Master W8 forbids substituting desktop results for device
+results. Availability is a provisioning fact the owner must supply; it
+cannot be decided by principle.
+
+**Revisit when:** the owner provisions named hardware/runners with
+recorded profiles; 12F/12G then measure under those labels.
+
+## PD-10 — `nexa fmt` comment deletion: severity and approach
+
+**Decision.** Severity is **High / RC-BLOCKER** (reclassified from the
+Phase 11 “Medium”): `nexa fmt <file>` exits 0 silently while deleting every
+comment — silent data loss in a user-facing command (plan B-2, Contract
+§13 source preservation). **Approach for 12B: fail-closed.** Whole-file
+`nexa fmt` refuses (non-zero exit, file untouched) whenever the input
+contains comments, in all modes (in-place, `--check`, `--stdout`). The 11D
+`nexa-edit::format_affected_region` infrastructure is **not** adopted as
+the whole-file formatter because it is a trivia-preserving *region
+whitespace* normalizer: it does not canonicalize AST printing or perform
+surface conversion, so routing whole-file `fmt` through it would silently
+change the command’s contract. A comment-preserving whole-file formatter
+remains future work; **`OQ-EDT-01` stays OPEN** (mitigated, not resolved).
+
+**Rationale.** Fail-closed never destroys user source and keeps the
+documented `nexa fmt` contract honest for comment-free files, which format
+exactly as before. Localized LSP/agent formatting already preserves
+comments (ADR-0042) and is unaffected.
+
+**Revisit when:** `nexa-format` gains trivia preservation (separate
+decision; ADR-0042 scope), at which point the refusal lifts behind
+100%-comment-conservation tests.
+
+## PD-11 — Frozen front-end freeze-lift
+
+**Decision.** **Not authorized in 12B.** `compiler/nexa-parser`,
+`compiler/nexa-sema`, and `compiler/nexa-hir` stay byte-untouched; no
+Core-debt fix requiring frozen-stage edits starts in 12B. 12E-2 therefore
+remains blocked on a separate freeze-lift/ADR authorization (ADR-0034
+step 0), and B-1 stays as classified in the plan.
+
+**Rationale.** The freeze is the control that keeps 11D/Phase-12 evidence
+comparable; lifting it is a per-change ADR decision with sanitizer and
+exact-drop evidence, not a milestone-level blanket permission.
+
+**Revisit when:** a specific cross-stage allowlist ADR is accepted for a
+specific 12E-2 fix.
+
+## PD-12 — Substitute hardware profile for benchmarks
+
+**Decision.** A clearly labelled substitute profile (the Arena sandbox:
+2 vCPU, ~3.9 GiB RAM, no KVM — label `SB-2C4G`) is acceptable **only** for
+reproducibility-only benchmark sets in 12F. It is never reported as
+`HW-DEV-STD` (8+ cores, 16–32 GiB) or `HW-MOB-LOW` (physical 3–4 GiB
+Android), and no performance target is declared met from substitute-profile
+numbers alone.
+
+**Rationale.** Reproducibility (same command, same raw results, honest
+labels) is achievable now; target attainment is not. Labelling preserves
+both facts without blocking 12F’s reproducibility work.
+
+**Revisit when:** a genuine `HW-DEV-STD`-class runner or device is
+provisioned (see PD-9).
+
+---
+
+*End of decision record. Amendments require a dated addendum here plus a
+corresponding report note; silent edits to a recorded decision are not
+permitted.*
