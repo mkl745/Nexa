@@ -108,4 +108,36 @@ Checkout aligned cleanly to `origin/arena/74fa198f-nexa` (`tracked_on_remote=111
 
 ---
 
-*(Step 4 Full Dual-Toolchain Verification & Final Audit appended in subsequent gated commit.)*
+## 5. Step 4 — Dual-Toolchain Verification, Frozen-Crate Audit & Completion Verdict
+
+### Full Dual-Toolchain Workspace Verification Matrix
+
+| Gate / Toolchain | Command | Exact Result | Delta vs `2928774` Baseline |
+| :--- | :--- | :--- | :--- |
+| Rust `1.97.0` full test suite | `cargo test --workspace --lib --tests` | **`1,148 passed / 0 failed` across `105 suites`** (`exit=0`, `/tmp/final-197.log`) | `+24 passed / +5 suites` (`nexa-edit` `+17/+3`, `nexa-agent` `+5/+1`, `nexa` `+2/+1`) |
+| Rust `1.97.0` workspace clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **`0 warnings, 0 errors`** (`exit=0`, `/tmp/final-clippy-197.log`) | Clean |
+| Scoped first-party rustfmt | `cargo fmt <28 first-party non-frozen crates> -- --check` | **Clean** (`exit=0`) | Clean |
+| Rust `1.100.1` full suite (incl. doctests) | `cargo test --workspace` | **`1,216 passed / 0 failed` across `138 suites`** (`exit=0`, `68` doctests across `33` doc-test suites, `/tmp/final-100.log`) | `+24 passed / +6 suites` (5 new integration suites + `Doc-tests nexa_edit`) |
+| Frozen-crate integrity (`ADR-0042 §2`) | `git diff --stat 2928774..HEAD -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` | **Empty (0 bytes / 0 files changed)** | Untouched |
+| Markdown link check (edited docs) | Relative link audit on `SEMANTIC_EDITING.md`, `AGENT_API.md`, `CLI.md`, `KNOWN_LIMITATIONS.md` | **0 broken links** | Clean |
+
+### Commits Pushed to `origin/arena/74fa198f-nexa` (PR #46)
+1. `770e8b1` — `feat(edit): add nexa-edit crate, lossless token-trivia overlay, and localized editing ops (11D step 1)`
+2. `c1116d9` — `feat(edit): add semantic refactorings, ADR-0034/T3 gates, and atomic TxStore apply/rollback (11D step 2)`
+3. `6ae45da` — `feat(agent): wire write-gated Agent API methods, ADR-0009/0034 gates, and NACR integration (11D step 3)`
+4. Step 4 final report & verification commit (HEAD).
+
+### Acceptance Criteria Checklist (`SEMANTIC_EDITING.md §8` & `AGENT_API.md §7`)
+1. **Comment preservation:** Verified by golden tests across `//`, `///`, and nested `/* /* ... */ */` comments in `localized_editing.rs` and `semantic_editing_and_gates.rs`; `verify_comment_conservation` enforces zero silent comment loss.
+2. **Minimal diff & LF/CRLF preservation:** Verified byte-identical outside edited spans across LF and CRLF inputs.
+3. **UTF-8 byte-offset safety:** Verified with Unicode XID NFC identifiers (`λx`), emoji in comments/strings, and boundary negative tests (zero panics, zero split code points).
+4. **Compact/Pro parity:** Verified across Compact and Pro surfaces for `add_declaration`, `format_affected_region`, `rename_symbol`, `change_type`, and `extract_function`.
+5. **Reversibility & ADR-0009 / ADR-0034 gates:** Byte-exact rollback verified via `.nexa/agent-tx/` (`TxStore`) and `patch/rollback`; manual post-apply user edits protected (`AGT_PREIMAGE_MISMATCH` `-32009`); T2 without approval (`AGT_APPROVAL_REQUIRED` `-32007`), T3 behavior-sensitive/FFI edits (`AGT_TIER3_BLOCKED` `-32008`), and Core ownership fences (`AGT_CORE_WRITE_GATED` `-32006`) fail closed even with approval tokens; default `read_only` Agent sessions refuse all write methods and `repair: "syntax"` with `AGT_WRITES_DISABLED` (`-32003`) and zero disk mutations.
+6. **Frozen front end untouched & OPEN questions preserved:** Zero modifications to `compiler/nexa-parser`, `compiler/nexa-sema`, `compiler/nexa-hir`, or `compiler/nexa-format`; `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-EDT-01..02`, `OQ-REC-01..02` all explicitly preserved as **OPEN**.
+
+### Verdict
+
+**Phase 11D (`11D-edit`: Workstream 3 Semantic Editing + Workstream 1 Agent API Write Methods) is COMPLETE and VERIFIED (`PASSED_WITH_DOCUMENTED_LIMITATIONS`).**
+
+Boundaries and preserved OPEN questions (`OQ-EDT-01`, `OQ-EDT-02`, `OQ-AGT-03`, `OQ-REC-01`, `OQ-REC-02`, `OQ-UI-22..23`, `OQ-PRV-01..04`) are honestly recorded in `docs/release/KNOWN_LIMITATIONS.md`, `docs/tooling/SEMANTIC_EDITING.md §9`, and `docs/tooling/AGENT_API.md §9`. Stopping cleanly at Phase 11D (no Phase 11E+ work started).
+
