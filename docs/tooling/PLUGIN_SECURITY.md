@@ -1,6 +1,6 @@
 # Nexa Plugin Security Model (Phase 11 — Workstream 9, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative security architecture and contract for Phase 11 Workstream 9 (targeting implementation sub-milestone 11G). **No plugin runtime or Wasm sandbox host is implemented in this session.**
+> **Document Status:** Phase 11A normative specification (2026-12-24); Phase 11G security boundary, capability broker, pure-Rust Wasm binary validator, reference Core Wasm sandbox, 4-tier trust/revocation/audit engine, `[[build_extensions]]` guard, and optional `nexa plugin` CLI implemented (2026-12-26). **Wasmtime / WASI 0.3 execution is NOT vendored offline (`E0846 PLG_ENGINE_UNAVAILABLE`, `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`) and `adapters/wasm-plugin-host/adapter.toml` remains `verification = "designed"`.**
 > **Decisions:** [ADR-0006](../decisions/ADR-0006-runtime-profile-architecture.md), [ADR-0007](../decisions/ADR-0007-interop-and-nidl-strategy.md), [ADR-0009](../decisions/ADR-0009-agent-safety-and-auto-recovery.md), [ADR-0010](../decisions/ADR-0010-query-based-incremental-compilation.md), [ADR-0046](../decisions/ADR-0046-plugin-sandboxing-capabilities-and-revocation.md).
 > **Related Specs:** [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md), [PACKAGE_MANAGER.md](PACKAGE_MANAGER.md), [REGISTRY_SECURITY.md](REGISTRY_SECURITY.md), [SEMANTIC_EDITING.md](SEMANTIC_EDITING.md), [COMPATIBILITY_STRATEGY.md](../specification/COMPATIBILITY_STRATEGY.md), [CLI.md](CLI.md).
 > **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.
@@ -29,7 +29,13 @@ Plus versioned schemas (`nexa.plugin.manifest/v1`, `nexa.plugin.audit/v1`, `nexa
   - `adapters/wasm-plugin-host/adapter.toml` (`id = "wasm-plugin-host"`, `strategy = "wasm-component"`, `sandboxed = true`, `permissions = ["clock", "random"]`, `verification = "designed"` — **designed only, NOT implemented**).
   - `nexa-adapter` (`compiler/nexa-adapter/src/lib.rs`) enforces `sandboxed = true` on `wasm-component` manifests (`ADR-0007`).
   - `Cargo.toml` currently contains **no Wasmtime dependency** (modular dependency policy, Contract §6: *"Plugin support must be optional"*).
-- **What does NOT exist today:** No plugin host, no Wasmtime integration, no capability broker, no plugin signature verifier, and no plugin revocation loader.
+- **What exists as of Phase 11G (2026-12-26):**
+  - Optional crate `compiler/nexa-plugin` (`#![forbid(unsafe_code)]`, zero external crates.io dependencies, excluded from default `nexa`, `nexa-build`, and `nxr-core`): `nexa.plugin.manifest/v1` strict parser/validator, 7-limit `InvocationBudget`, deny-by-default `CapabilityBroker`, pure-Rust Core Wasm 1.0 / Component Model v1 structural validator (`wasm_validate.rs`), bounded fuel/memory/wall-isolated `ReferenceCoreWasmSandbox`, 4-tier trust & signature verifier, `nexa.lock` v2 digest pinning, monotonic `nexa.plugin.revocation/v1` loader, `Critical`/`High` advisory blocker, canonical secret-redacted `.nexa/audit/plugins.jsonl` logger, and `PluginSessionManager`.
+  - Additive `[[build_extensions]]` manifest parser & fail-closed `E0846` build guard (`compiler/nexa-build`).
+  - CLI commands `nexa plugin list|info|verify|trust|revoke` (fail-closed `E0846 PLG_PLUGIN_FEATURE_DISABLED` unless compiled with `--features plugins`) and `nexa audit --plugins --json` (`nexa.plugin.audit.summary/v1`).
+- **What does NOT exist today:**
+  - **No Wasmtime / WASI 0.3 runtime execution in offline builds:** offline vendoring of Wasmtime is infeasible (`docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`, `ADR-0046` Phase 11G addendum); `WasmtimeWasi03Engine` fails closed with `E0846` (`PLG_ENGINE_UNAVAILABLE`) rather than fabricating WASI 0.3 support, and `adapters/wasm-plugin-host/adapter.toml` stays `verification = "designed"`.
+  - **No OS-level Landlock/seccomp secondary sandboxing yet (`OQ-PLG-02` remains OPEN).**
 
 ### 1.3 Non-goals
 

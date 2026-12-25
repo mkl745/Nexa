@@ -27,6 +27,28 @@ use crate::wasm_validate::{
 /// Normative revocation list schema (`PLUGIN_SECURITY.md §8`).
 pub const PLUGIN_REVOCATION_SCHEMA_V1: &str = "nexa.plugin.revocation/v1";
 
+/// Digest-based revocation entry (`revoked_digests`, `PLUGIN_SECURITY.md §8.1`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevokedDigestEntry {
+    /// Revoked `sha256:<64-hex>` Wasm binary digest.
+    pub wasm_sha256: String,
+    /// Human-readable revocation reason / advisory summary.
+    pub reason: String,
+    /// Severity string (`critical` | `high` | `moderate` | `low`).
+    pub severity: String,
+}
+
+/// Publisher-key-based revocation entry (`revoked_publishers`, `PLUGIN_SECURITY.md §8.1`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevokedPublisherEntry {
+    /// Revoked signing key identifier.
+    pub publisher_key: String,
+    /// Human-readable revocation reason.
+    pub reason: String,
+    /// Effective epoch seconds.
+    pub effective_epoch: u64,
+}
+
 /// Normative revocation reason enum (`PLUGIN_SECURITY.md §8`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevocationReason {
@@ -112,8 +134,12 @@ pub struct PluginRevocationListV1 {
     pub sequence: u64,
     /// Last update UTC epoch seconds.
     pub updated_epoch: u64,
-    /// Revoked plugin entries.
+    /// Revoked plugin entries (`entries`).
     pub entries: Vec<PluginRevocationEntry>,
+    /// Revoked Wasm binary digests (`revoked_digests`, `PLUGIN_SECURITY.md §8.1`).
+    pub revoked_digests: Vec<RevokedDigestEntry>,
+    /// Revoked publisher signing keys (`revoked_publishers`, `PLUGIN_SECURITY.md §8.1`).
+    pub revoked_publishers: Vec<RevokedPublisherEntry>,
 }
 
 impl Default for PluginRevocationListV1 {
@@ -131,6 +157,8 @@ impl PluginRevocationListV1 {
             sequence: 0,
             updated_epoch: 0,
             entries: Vec::new(),
+            revoked_digests: Vec::new(),
+            revoked_publishers: Vec::new(),
         }
     }
 
@@ -153,6 +181,29 @@ impl PluginRevocationListV1 {
                 e.reason.as_str(),
                 e.revoked_epoch,
                 e.revoked_versions,
+            );
+        }
+        out.push_str("],\"issued_epoch\":");
+        let _ = write!(out, "{},\"revoked_digests\":[", self.updated_epoch);
+        for (i, d) in self.revoked_digests.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"reason\":\"{}\",\"severity\":\"{}\",\"wasm_sha256\":\"{}\"}}",
+                d.reason, d.severity, d.wasm_sha256
+            );
+        }
+        out.push_str("],\"revoked_publishers\":[");
+        for (i, p) in self.revoked_publishers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"effective_epoch\":{},\"publisher_key\":\"{}\",\"reason\":\"{}\"}}",
+                p.effective_epoch, p.publisher_key, p.reason
             );
         }
         let _ = write!(
@@ -202,75 +253,148 @@ impl PluginRevocationListV1 {
             })?;
         let updated_epoch = obj
             .get("updated_epoch")
+            .or_else(|| obj.get("issued_epoch"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        let raw_entries = obj.get("entries").and_then(|v| v.as_arr()).ok_or_else(|| {
-            PluginError::policy_blocked("PLG_INVALID_REVOCATION_LIST", "missing `entries` array")
-        })?;
-        let mut entries = Vec::with_capacity(raw_entries.len());
-        for item in raw_entries {
-            let Some(eobj) = item.as_obj() else {
-                return Err(PluginError::policy_blocked(
-                    "PLG_INVALID_REVOCATION_LIST",
-                    "revocation entry must be a JSON object",
-                ));
-            };
-            let plugin_id = eobj
-                .get("plugin_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
+        let mut entries = Vec::new();
+        if let Some(raw_entries) = obj.get("entries").and_then(|v| v.as_arr()) {
+            for item in raw_entries {
+                let Some(eobj) = item.as_obj() else {
+                    return Err(PluginError::policy_blocked(
+                        "PLG_INVALID_REVOCATION_LIST",
+                        "revocation entry must be a JSON object",
+                    ));
+                };
+                let plugin_id = eobj
+                    .get("plugin_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PluginError::policy_blocked(
+                            "PLG_INVALID_REVOCATION_LIST",
+                            "missing `plugin_id`",
+                        )
+                    })?
+                    .to_string();
+                let revoked_versions = eobj
+                    .get("revoked_versions")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PluginError::policy_blocked(
+                            "PLG_INVALID_REVOCATION_LIST",
+                            "missing `revoked_versions`",
+                        )
+                    })?
+                    .to_string();
+                if revoked_versions != "*" && VersionReq::parse(&revoked_versions).is_err() {
+                    return Err(PluginError::policy_blocked(
+                        "PLG_INVALID_REVOCATION_LIST",
+                        format!("invalid `revoked_versions` range `{revoked_versions}`"),
+                    ));
+                }
+                let reason_s = eobj.get("reason").and_then(|v| v.as_str()).ok_or_else(|| {
+                    PluginError::policy_blocked("PLG_INVALID_REVOCATION_LIST", "missing `reason`")
+                })?;
+                let reason = RevocationReason::parse(reason_s).ok_or_else(|| {
                     PluginError::policy_blocked(
                         "PLG_INVALID_REVOCATION_LIST",
-                        "missing `plugin_id`",
+                        format!("unknown revocation reason `{reason_s}`"),
                     )
-                })?
-                .to_string();
-            let revoked_versions = eobj
-                .get("revoked_versions")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    PluginError::policy_blocked(
-                        "PLG_INVALID_REVOCATION_LIST",
-                        "missing `revoked_versions`",
-                    )
-                })?
-                .to_string();
-            if revoked_versions != "*" && VersionReq::parse(&revoked_versions).is_err() {
-                return Err(PluginError::policy_blocked(
-                    "PLG_INVALID_REVOCATION_LIST",
-                    format!("invalid `revoked_versions` range `{revoked_versions}`"),
-                ));
+                })?;
+                let advisory_id = eobj
+                    .get("advisory_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let revoked_epoch = eobj
+                    .get("revoked_epoch")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                entries.push(PluginRevocationEntry {
+                    plugin_id,
+                    revoked_versions,
+                    reason,
+                    advisory_id,
+                    revoked_epoch,
+                });
             }
-            let reason_s = eobj.get("reason").and_then(|v| v.as_str()).ok_or_else(|| {
-                PluginError::policy_blocked("PLG_INVALID_REVOCATION_LIST", "missing `reason`")
-            })?;
-            let reason = RevocationReason::parse(reason_s).ok_or_else(|| {
-                PluginError::policy_blocked(
-                    "PLG_INVALID_REVOCATION_LIST",
-                    format!("unknown revocation reason `{reason_s}`"),
-                )
-            })?;
-            let advisory_id = eobj
-                .get("advisory_id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let revoked_epoch = eobj
-                .get("revoked_epoch")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            entries.push(PluginRevocationEntry {
-                plugin_id,
-                revoked_versions,
-                reason,
-                advisory_id,
-                revoked_epoch,
-            });
+        }
+        let mut revoked_digests = Vec::new();
+        if let Some(raw_digests) = obj.get("revoked_digests").and_then(|v| v.as_arr()) {
+            for item in raw_digests {
+                let Some(dobj) = item.as_obj() else {
+                    return Err(PluginError::policy_blocked(
+                        "PLG_INVALID_REVOCATION_LIST",
+                        "`revoked_digests` entry must be a JSON object",
+                    ));
+                };
+                let wasm_sha256 = dobj
+                    .get("wasm_sha256")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PluginError::policy_blocked(
+                            "PLG_INVALID_REVOCATION_LIST",
+                            "missing `wasm_sha256` in `revoked_digests`",
+                        )
+                    })?
+                    .to_string();
+                let reason = dobj
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("revoked digest")
+                    .to_string();
+                let severity = dobj
+                    .get("severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("critical")
+                    .to_ascii_lowercase();
+                revoked_digests.push(RevokedDigestEntry {
+                    wasm_sha256,
+                    reason,
+                    severity,
+                });
+            }
+        }
+        let mut revoked_publishers = Vec::new();
+        if let Some(raw_pubs) = obj.get("revoked_publishers").and_then(|v| v.as_arr()) {
+            for item in raw_pubs {
+                let Some(pobj) = item.as_obj() else {
+                    return Err(PluginError::policy_blocked(
+                        "PLG_INVALID_REVOCATION_LIST",
+                        "`revoked_publishers` entry must be a JSON object",
+                    ));
+                };
+                let publisher_key = pobj
+                    .get("publisher_key")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        PluginError::policy_blocked(
+                            "PLG_INVALID_REVOCATION_LIST",
+                            "missing `publisher_key` in `revoked_publishers`",
+                        )
+                    })?
+                    .to_string();
+                let reason = pobj
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("compromised publisher key")
+                    .to_string();
+                let effective_epoch = pobj
+                    .get("effective_epoch")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                revoked_publishers.push(RevokedPublisherEntry {
+                    publisher_key,
+                    reason,
+                    effective_epoch,
+                });
+            }
         }
         Ok(Self {
             schema: schema.to_string(),
             sequence,
             updated_epoch,
             entries,
+            revoked_digests,
+            revoked_publishers,
         })
     }
 }
@@ -296,6 +420,8 @@ pub struct PluginRevocationSet {
     pub last_seen_sequence: u64,
     /// Active revocation entries from `nexa.plugin.revocation/v1`.
     pub entries: Vec<PluginRevocationEntry>,
+    /// Revoked Wasm binary digests (`revoked_digests`).
+    pub revoked_digests: Vec<RevokedDigestEntry>,
     /// Active security advisories from `nexa.registry.advisory/v1`.
     pub advisories: Vec<AdvisoryV1>,
     /// Explicitly revoked compromised signing key IDs (optional).
@@ -336,6 +462,18 @@ impl PluginRevocationSet {
                 self.entries.push(entry.clone());
             }
         }
+        for d in &list.revoked_digests {
+            if !self
+                .revoked_digests
+                .iter()
+                .any(|x| x.wasm_sha256 == d.wasm_sha256)
+            {
+                self.revoked_digests.push(d.clone());
+            }
+        }
+        for p in &list.revoked_publishers {
+            self.revoked_key_ids.insert(p.publisher_key.clone());
+        }
         Ok(())
     }
 
@@ -358,7 +496,7 @@ impl PluginRevocationSet {
     }
 
     /// Evaluates whether `manifest` (and optional `key_id` / `wasm_sha256`) is blocked by
-    /// either `nexa.plugin.revocation/v1`, `revoked_key_ids`, or an active `nexa.registry.advisory/v1`.
+    /// either `nexa.plugin.revocation/v1`, `revoked_key_ids`, `revoked_digests`, or an active `nexa.registry.advisory/v1`.
     ///
     /// Returns `Ok(None)` only when not revoked and no blocking advisory applies.
     ///
@@ -375,6 +513,27 @@ impl PluginRevocationSet {
                 format!("invalid plugin version `{}`", manifest.version),
             )
         })?;
+
+        // 0. Explicit Wasm binary digest revocation (`revoked_digests`, `PLUGIN_SECURITY.md §8.1`).
+        for rd in &self.revoked_digests {
+            if constant_time_eq(rd.wasm_sha256.as_bytes(), manifest.wasm_sha256.as_bytes()) {
+                let sev = match rd.severity.as_str() {
+                    "critical" => Some(AdvisorySeverity::Critical),
+                    "high" => Some(AdvisorySeverity::High),
+                    "moderate" | "medium" => Some(AdvisorySeverity::Medium),
+                    _ => Some(AdvisorySeverity::Low),
+                };
+                return Ok(Some(RevocationVerdict {
+                    source: PLUGIN_REVOCATION_SCHEMA_V1,
+                    reason: format!(
+                        "plugin `{}` digest `{}` is in `revoked_digests` ({})",
+                        manifest.id, manifest.wasm_sha256, rd.reason
+                    ),
+                    advisory_id: None,
+                    severity: sev,
+                }));
+            }
+        }
 
         // 1. Compromised signing key revocation.
         if let Some(kid) = key_id

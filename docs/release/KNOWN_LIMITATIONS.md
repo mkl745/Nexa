@@ -845,3 +845,44 @@ Honest documented boundaries:
 - **Preserved OPEN questions:** `OQ-CMP-01`, `OQ-CMP-02`, `OQ-PKG-02`, `OQ-REG-01`,
   and `OQ-REG-02` remain explicitly **OPEN**.
 
+## Phase 11G Plugin Security (W9) & Local Registry Conformance (W6)
+
+Phase 11G implements the optional `compiler/nexa-plugin` crate, additive
+`[[build_extensions]]` manifest parsing and fail-closed `E0846` build guard,
+`nexa plugin list|info|verify|trust|revoke` (behind `--features plugins`,
+failing closed with `E0846 PLG_PLUGIN_FEATURE_DISABLED` in default builds),
+`nexa audit --plugins --json` (all builds), and the W6 local registry protocol
+conformance harness (`compiler/nexa-pkg/src/conformance.rs`) without modifying
+frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir` and
+without touching `runtime/nexa-runtime-core/Cargo.toml`. Honest documented
+limitations and residual risks (`ADR-0046`, `WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`):
+
+- **Wasmtime / WASI 0.3 engine is not vendored offline (`E0846 PLG_ENGINE_UNAVAILABLE`).**
+  Offline builds have zero external crates.io dependencies in `nexa-plugin` and
+  zero Wasmtime dependency in `nxr-core`, `nexa-build`, or default `nexa`.
+  `WasmtimeWasi03Engine` fails closed with `E0846` rather than fabricating WASI
+  0.3 execution; real Core Wasm 1.0 execution in tests uses the pure-Rust
+  `#![forbid(unsafe_code)]` `ReferenceCoreWasmSandbox` behind the exact same
+  `CapabilityBroker` and 7-limit `InvocationBudget`. `adapters/wasm-plugin-host/adapter.toml`
+  therefore stays `verification = "designed"`.
+- **No OS-level secondary sandboxing (`OQ-PLG-02` remains OPEN).** Linux
+  Landlock / `seccomp-bpf` / non-root container defense-in-depth around Wasmtime
+  is not yet implemented; Wasm linear memory + capability broker remain the
+  active boundary.
+- **Residual security risks remain explicitly documented (`PLUGIN_SECURITY.md §3.2`).**
+  Sandboxing alone does not eliminate: (1) logic/business-logic bugs inside
+  granted inputs/outputs or diagnostic confusion, (2) host-side bugs in the
+  capability broker or Wasm host itself, (3) wall-clock / fuel exhaustion
+  denial-of-service within configured ceilings, (4) supply-chain compromise of
+  a legitimately signed publisher key, (5) time-of-check-to-time-of-use (TOCTOU)
+  or filesystem race windows outside canonical path checks, and (6) OS/CPU
+  microarchitectural or kernel-level bugs below the user-space boundary.
+- **No public registry service (`REGISTRY_SECURITY.md §13`).** W6 conformance
+  exercises local `file://` fixtures and strictly loopback `127.0.0.1:0` HTTP
+  mock harnesses inside tests; no public registry is deployed or contacted.
+- **Preserved OPEN questions:** `OQ-PLG-02`, `OQ-REG-02`, and all prior Phase
+  11B–11F OPEN questions (`OQ-UI-22..23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`,
+  `OQ-REC-01..02`, `OQ-EDT-01..02`, `OQ-PKG-02`, `OQ-REG-01`, `OQ-CMP-01..02`)
+  remain explicitly **OPEN** (`OQ-PLG-01` offline feasibility/licensing review is
+  completed in `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`).
+

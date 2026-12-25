@@ -222,8 +222,17 @@ fn mandatory_optionality_blocks_nxr_core_and_default_disabled_profile() {
 fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown() {
     let tmp = TempDir::new("revocation");
     let wasm_a = sample_wasm();
+    let wasm_b = build_core_wasm_module(&CoreWasmModuleSpec {
+        imports: vec![],
+        extra_raw_imports: vec![],
+        memory_min_pages: 1,
+        declare_shared_memory: false,
+        local_i32_count: 0,
+        run_opcodes: vec![0x41, 0x07],
+        initial_data: vec![],
+    });
     let (src_a, m_a) = make_tooling_manifest("org.acme.alpha", "1.0.0", &wasm_a);
-    let (src_b, m_b) = make_tooling_manifest("org.acme.beta", "1.1.0", &wasm_a);
+    let (src_b, m_b) = make_tooling_manifest("org.acme.beta", "1.1.0", &wasm_b);
     let (src_c, m_c) = make_tooling_manifest("org.acme.gamma", "2.0.0", &wasm_a);
 
     let mut store = PluginTrustStoreV1::empty();
@@ -251,7 +260,7 @@ fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown
     mgr.load_plugin(LoadPluginRequest {
         profile: opt_in,
         manifest_json: src_b.as_bytes(),
-        wasm_bytes: &wasm_a,
+        wasm_bytes: &wasm_b,
         signature: None,
         lockfile: None,
         use_reference_core_sandbox: true,
@@ -284,6 +293,12 @@ fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown
             advisory_id: Some("NXSA-2026-0099".to_string()),
             revoked_epoch: 2005,
         }],
+        revoked_digests: vec![RevokedDigestEntry {
+            wasm_sha256: m_b.wasm_sha256.clone(),
+            reason: "NXSA-2026-0101: revoked digest supply-chain test".to_string(),
+            severity: "critical".to_string(),
+        }],
+        revoked_publishers: vec![],
     };
     let adv_json = r#"[{
       "schema": "nexa.registry.advisory/v1",
@@ -305,12 +320,12 @@ fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown
     let rev_parsed = PluginRevocationListV1::parse_json(rev_list.to_json().as_bytes()).unwrap();
     assert_eq!(rev_parsed, rev_list);
 
-    // Mid-session revocation IMMEDIATELY tears down alpha while leaving beta untouched!
+    // Mid-session revocation IMMEDIATELY tears down alpha (via entries) AND beta (via `revoked_digests`!)
     let torn_down = mgr
         .apply_revocation_update(&rev_list, &advisories, Some(2006))
         .unwrap();
-    assert_eq!(torn_down, vec!["org.acme.alpha"]);
-    assert_eq!(mgr.active_plugin_ids(), vec!["org.acme.beta"]);
+    assert_eq!(torn_down, vec!["org.acme.alpha", "org.acme.beta"]);
+    assert!(mgr.active_plugin_ids().is_empty());
 
     // Subsequent invocation of alpha fails closed with E0846 PLG_NOT_LOADED / PLG_REVOKED.
     assert_eq!(
@@ -319,6 +334,21 @@ fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown
             .code,
         "E0846"
     );
+    // Re-loading beta (whose digest is in `revoked_digests`) immediately fails closed with E0846 PLG_REVOKED!
+    let e_beta = mgr
+        .load_plugin(LoadPluginRequest {
+            profile: opt_in,
+            manifest_json: src_b.as_bytes(),
+            wasm_bytes: &wasm_b,
+            signature: None,
+            lockfile: None,
+            use_reference_core_sandbox: true,
+            allow_unsigned_bypass: true,
+            now_epoch: Some(2007),
+        })
+        .unwrap_err();
+    assert_eq!(e_beta.code, "E0846");
+    assert_eq!(e_beta.plugin_code, "PLG_REVOKED");
     // Re-loading alpha fails closed with E0846 PLG_REVOKED (even if allow_unsigned_bypass=true!).
     let e_rev = mgr
         .load_plugin(LoadPluginRequest {
@@ -358,6 +388,8 @@ fn revocation_list_rollback_blocking_advisory_no_bypass_and_mid_session_teardown
         sequence: 1,
         updated_epoch: 2010,
         entries: vec![],
+        revoked_digests: vec![],
+        revoked_publishers: vec![],
     };
     let e_rb = mgr
         .apply_revocation_update(&rolled_back, &[], Some(2010))

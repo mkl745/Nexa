@@ -40,7 +40,7 @@ pub use codes::{E0844, E0845, E0846, PluginError};
 pub use host::{
     LoadPluginRequest, LoadedPluginHandle, PLUGIN_REVOCATION_SCHEMA_V1, PluginRevocationEntry,
     PluginRevocationListV1, PluginRevocationSet, PluginSessionManager, RevocationReason,
-    RevocationVerdict,
+    RevocationVerdict, RevokedDigestEntry, RevokedPublisherEntry,
 };
 pub use limits::{InvocationBudget, LimitsObserved};
 pub use manifest::{
@@ -54,8 +54,8 @@ pub use manifest::{
 pub use trust::{
     ApprovedLocalPluginEntry, PLUGIN_SIG_ALG_HMAC_SHA256, PLUGIN_TRUST_STORE_SCHEMA_V1,
     PluginSignatureEvidence, PluginTrustStoreV1, PluginTrustTier, RuntimeProfile, TrustEvaluation,
-    permissions_subset_of, pin_plugin_in_lockfile, sign_plugin_digest_local,
-    verify_plugin_lock_pin,
+    parse_plugin_trust_store_json, permissions_subset_of, pin_plugin_in_lockfile,
+    sign_plugin_digest_local, verify_plugin_lock_pin,
 };
 pub use wasm_validate::{
     AllowedHostImport, CoreWasmImportSpec, CoreWasmModuleSpec, ReferenceCoreWasmSandbox,

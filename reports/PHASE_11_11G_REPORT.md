@@ -4,7 +4,7 @@
 
 - **Work item:** Phase 11 — `11G-plugin` (Workstream 9: Plugin Security / Optional Plugin Host + Workstream 6: Local Registry Protocol Conformance Harness).
 - **Repository / Branch:** `mkl745/Nexa` on `arena/74fa198f-nexa` (PR #46 `OPEN`, branched from `2e24431ef39651d2f42c7e2aa51943c7cecf9c02` of `main`).
-- **Status:** **IN PROGRESS** — Baseline verified; Step 1 (`11G-foundation`) complete; Steps 2–5 (`11G-broker-sandbox`, `11G-trust-audit-revocation`, `11G-cli-and-w6`, `11G-docs-report`) pending.
+- **Status:** **IN PROGRESS** — Baseline verified; Steps 1–4 (`11G-foundation`, `11G-broker-sandbox`, `11G-trust-audit-revocation`, `11G-cli-and-w6`) complete; Step 5 (`11G-docs-report`) pending.
 
 ## 2. Verified Baseline (Start of Phase 11G, commit `1b62d08` — Phase 11F HEAD)
 
@@ -61,4 +61,33 @@
 - **Verification (Rust `1.97.0` & Rust `1.100.1`):**
   - Rust `1.97.0`: `cargo fmt -p nexa-plugin -- --check` clean; `cargo clippy --offline -p nexa-plugin --all-targets -- -D warnings` (`0` warnings, `0` errors); `cargo test --offline -p nexa-plugin --lib --tests` -> **`16 passed / 0 failed`** (`manifest_security` `6/6`, `broker_and_sandbox_security` `6/6`, `trust_audit_revocation_security` `4/4`).
   - Rust `1.100.1`: `cargo test --offline -p nexa-plugin --doc` -> `0 failed`.
+  - Frozen-crate diff vs `9dcc173`: **0 lines**.
+- **Commit:** `5514ae3`.
+
+### Step 4 (`11G-cli-and-w6`) — Optional `nexa plugin` CLI, `nexa audit --plugins` Summary Wiring, and W6 Local Registry Protocol Conformance Harness
+
+- **Delivered:**
+  - `compiler/nexa-plugin/src/{audit,host,lib}.rs`: exposed `RevocationListV1::to_json()`, included `\"plugins_feature_enabled\":true` in `PluginAuditSummaryV1::to_json()`, and re-exported trust/revocation/audit APIs needed by the optional CLI surface.
+  - `compiler/nexa/Cargo.toml` & `compiler/nexa/src/plugin_cli.rs`: added opt-in non-default `plugins = [\"dep:nexa-plugin\"]` feature in `compiler/nexa/Cargo.toml` (default `nexa` keeps zero `nexa-plugin` dependency; `runtime/nexa-runtime-core/Cargo.toml` remains completely untouched). Implemented `nexa plugin list|info|verify|trust|revoke [args] [--json]` wired into `compiler/nexa/src/main.rs` and `print_help()`:
+    - Default build (without `--features plugins`): every `nexa plugin ...` subcommand fails closed deterministically with `E0846` (`PLG_PLUGIN_FEATURE_DISABLED`, exit `1`, canonical JSON diagnostic with `--json`).
+    - `--features plugins` build: executes `list`, `info`, `verify` (fail-closed `PLG_UNTRUSTED_BLOCKED` unless signed/approved/explicit `--trust-plugin-sha256`, plus revocation check), `trust --approve-local`, and `revoke` (`nexa.plugin.revocation/v1` monotonic sequence), while honestly refusing Wasmtime WASI 0.3 execution with `E0846 PLG_ENGINE_UNAVAILABLE`.
+  - `compiler/nexa/src/pkg_cli.rs`: wired `nexa audit --plugins --json` in all builds (default and `--features plugins`) to read `.nexa/audit/plugins.jsonl` via `nexa_plugin::summarize_plugin_audit_log` when `--features plugins` is enabled, and emit honest deterministic `nexa.plugin.audit.summary/v1` JSON in default builds (with `plugins_feature_enabled: false`, never fabricating events).
+  - `compiler/nexa/tests/plugin_cli.rs`: integration tests verifying (1) default build fails closed with `E0846 PLG_PLUGIN_FEATURE_DISABLED` across all 5 `nexa plugin` subcommands + working `nexa audit --plugins --json`, and (2) `--features plugins` end-to-end `list`, `info`, `verify` (untrusted fail-closed & explicit digest trust), `trust --approve-local`, `revoke` (`E0846 PLG_REVOKED`), and `audit --plugins --json`.
+  - `compiler/nexa-pkg/src/conformance.rs` & `compiler/nexa-pkg/src/lib.rs`: implemented W6 local registry protocol conformance harness (`check_package_name_grammar`, `LocalLoopbackMockRegistry` bound strictly to `127.0.0.1:0` loopback — never `0.0.0.0`, never public — `run_local_file_mirror_conformance`, `run_loopback_http_conformance`, and `run_full_registry_conformance_suite` covering rollback `E0840`, expiry `E0840`, tampered signature `E0840`, tampered archive SHA-256 `E0837` and extraction `E0838`, yanked `E0839`, and advisory blocking `E0843`).
+  - `compiler/nexa-pkg/tests/registry_conformance.rs`: 4 W6 conformance integration tests verifying flat lowercase grammar (`OQ-REG-02` stays OPEN), local `file://` mirror & strictly `127.0.0.1:0` loopback HTTP/1.1 protocol conformance, rollback/expiry/signature/archive tamper rejection, and end-to-end yanked/advisory conformance suite.
+  - Updated documentation in `docs/tooling/CLI.md`, `docs/tooling/PACKAGE_MANAGER.md`, `docs/tooling/REGISTRY_SECURITY.md`, `docs/tooling/PLUGIN_SECURITY.md`, and `docs/release/KNOWN_LIMITATIONS.md`.
+- **Verification (Rust `1.97.0` & Rust `1.100.1`):**
+  - Rust `1.97.0`:
+    - `cargo fmt -p nexa-plugin -p nexa-pkg -p nexa -- --check`: clean.
+    - `cargo clippy --offline -p nexa-pkg -p nexa-plugin -p nexa --all-targets -- -D warnings`: `0` warnings, `0` errors.
+    - `cargo clippy --offline -p nexa --features plugins --all-targets -- -D warnings`: `0` warnings, `0` errors.
+    - `cargo test --offline -p nexa-plugin --lib --tests`: **`16 passed / 0 failed`**.
+    - `cargo test --offline -p nexa-pkg --lib --tests`: **`28 passed / 0 failed`** (unit `6/6`, `audit_and_query` `3/3`, `compat_and_migrate` `6/6`, `pubgrub_and_registry` `5/5`, `registry_conformance` `4/4`, `semver_spdx_cfg` `4/4`).
+    - `cargo test --offline -p nexa --test plugin_cli`: **`1 passed / 0 failed`**.
+    - `cargo test --offline -p nexa --features plugins --test plugin_cli`: **`2 passed / 0 failed`**.
+  - Rust `1.100.1`:
+    - `cargo test --offline -p nexa-plugin --doc`: `0 failed`.
+    - `cargo test --offline -p nexa-pkg --test registry_conformance`: **`4 passed / 0 failed`**.
+    - `cargo test --offline -p nexa --test plugin_cli`: **`1 passed / 0 failed`**.
+    - `cargo test --offline -p nexa --features plugins --test plugin_cli`: **`2 passed / 0 failed`**.
   - Frozen-crate diff vs `9dcc173`: **0 lines**.

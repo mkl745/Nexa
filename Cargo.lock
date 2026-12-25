@@ -45,6 +45,7 @@ dependencies = [
  "nexa-nidl 0.1.0",
  "nexa-parser 0.1.0",
  "nexa-pkg 0.1.0",
+ "nexa-plugin 0.1.0",
  "nexa-preview 0.1.0",
  "nexa-recovery 0.1.0",
  "nexa-sema 0.1.0",
@@ -323,6 +324,14 @@ dependencies = [
  "nexa-http 0.1.0",
  "nexa-net 0.1.0",
  "nexa-runtime-core 0.1.0",
+]
+
+[[package]]
+name = "nexa-plugin"
+version = "0.1.0"
+dependencies = [
+ "nexa-build 0.1.0",
+ "nexa-pkg 0.1.0",
 ]
 
 [[package]]

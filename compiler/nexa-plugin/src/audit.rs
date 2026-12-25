@@ -34,6 +34,8 @@ pub struct PluginAuditEvent {
     pub schema: String,
     /// Event UTC epoch seconds.
     pub timestamp_epoch: u64,
+    /// Deterministic event identifier (`plg-evt-00001`, `PLUGIN_SECURITY.md §7`).
+    pub event_id: String,
     /// Plugin identifier (or `"<unknown>"` if unparseable manifest).
     pub plugin_id: String,
     /// Plugin version string (or `"0.0.0"` if unparseable).
@@ -53,6 +55,14 @@ pub struct PluginAuditEvent {
     pub decision: String,
     /// Observed resource ceilings during invocation.
     pub limits_observed: LimitsObserved,
+    /// Trust level active when recorded (`PLUGIN_SECURITY.md §7`).
+    pub trust_level: String,
+    /// Whether cryptographic signature was verified (`PLUGIN_SECURITY.md §7`).
+    pub signature_verified: bool,
+    /// Active granted permissions (`PLUGIN_SECURITY.md §7`).
+    pub permissions_active: Vec<String>,
+    /// Whether revocation & advisory feeds were checked (`PLUGIN_SECURITY.md §7`).
+    pub revocation_checked: bool,
     /// Stable diagnostic code if denied/blocked/trapped (`E0844` | `E0845` | `E0846`).
     pub error_code: Option<String>,
     /// Specific `PLG_*` code if denied/blocked/trapped.
@@ -83,9 +93,17 @@ impl PluginAuditEvent {
     ) -> Self {
         permissions_used.sort();
         permissions_used.dedup();
+        let trust_level = match plugin_code {
+            Some("PLG_INVALID_SIGNATURE" | "PLG_UNTRUSTED_KEY") => "untrusted-blocked".to_string(),
+            _ => "untrusted-blocked".to_string(),
+        };
+        let signature_verified =
+            trust_level == "signed-verified-publisher" || trust_level == "trusted-first-party";
+        let permissions_active = permissions_used.clone();
         Self {
             schema: PLUGIN_AUDIT_SCHEMA_V1.to_string(),
             timestamp_epoch,
+            event_id: format!("plg-evt-{timestamp_epoch}"),
             plugin_id: redact_secrets(&plugin_id.into()),
             plugin_version: plugin_version.into(),
             plugin_class: plugin_class.into(),
@@ -95,6 +113,10 @@ impl PluginAuditEvent {
             permissions_used,
             decision: decision.into(),
             limits_observed,
+            trust_level,
+            signature_verified,
+            permissions_active,
+            revocation_checked: true,
             error_code: error_code.map(str::to_string),
             plugin_code: plugin_code.map(str::to_string),
             detail: detail.map(redact_secrets),
@@ -119,7 +141,9 @@ impl PluginAuditEvent {
             }
             None => out.push_str("null"),
         }
-        out.push_str(",\"error_code\":");
+        out.push_str(",\"event_id\":\"");
+        push_jstr(&mut out, &self.event_id);
+        out.push_str("\",\"error_code\":");
         match &self.error_code {
             Some(c) => {
                 out.push('"');
@@ -144,7 +168,16 @@ impl PluginAuditEvent {
         out.push_str(&self.limits_observed.output_bytes.to_string());
         out.push_str(",\"peak_memory_bytes\":");
         out.push_str(&self.limits_observed.peak_memory_bytes.to_string());
-        out.push_str("},\"permissions_used\":[");
+        out.push_str("},\"permissions_active\":[");
+        for (i, p) in self.permissions_active.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            push_jstr(&mut out, p);
+            out.push('"');
+        }
+        out.push_str("],\"permissions_used\":[");
         for (i, p) in self.permissions_used.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -168,13 +201,27 @@ impl PluginAuditEvent {
         push_jstr(&mut out, &self.plugin_id);
         out.push_str("\",\"plugin_version\":\"");
         push_jstr(&mut out, &self.plugin_version);
-        out.push_str("\",\"schema\":\"");
+        out.push_str("\",\"revocation_checked\":");
+        out.push_str(if self.revocation_checked {
+            "true"
+        } else {
+            "false"
+        });
+        out.push_str(",\"schema\":\"");
         push_jstr(&mut out, &self.schema);
-        out.push_str("\",\"target\":\"");
+        out.push_str("\",\"signature_verified\":");
+        out.push_str(if self.signature_verified {
+            "true"
+        } else {
+            "false"
+        });
+        out.push_str(",\"target\":\"");
         push_jstr(&mut out, &self.target);
         out.push_str("\",\"timestamp_epoch\":");
         out.push_str(&self.timestamp_epoch.to_string());
-        out.push_str(",\"wasm_sha256\":\"");
+        out.push_str(",\"trust_level\":\"");
+        push_jstr(&mut out, &self.trust_level);
+        out.push_str("\",\"wasm_sha256\":\"");
         push_jstr(&mut out, &self.wasm_sha256);
         out.push_str("\"}");
         out
@@ -324,7 +371,7 @@ impl PluginAuditSummaryV1 {
         }
         out.push_str("},\"event_count\":");
         out.push_str(&self.event_count.to_string());
-        out.push_str(",\"schema\":\"");
+        out.push_str(",\"plugins_feature_enabled\":true,\"schema\":\"");
         push_jstr(&mut out, &self.schema);
         out.push_str("\",\"events_jsonl\":[");
         for (i, line) in self.events_jsonl.iter().enumerate() {

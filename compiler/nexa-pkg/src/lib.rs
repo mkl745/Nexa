@@ -20,6 +20,7 @@ pub mod audit;
 pub mod cfg;
 pub mod codes;
 pub mod compat;
+pub mod conformance;
 pub mod features;
 pub mod git;
 pub mod lockfile_v2;
@@ -49,6 +50,11 @@ pub use compat::{
     COMPAT_CHECK_SCHEMA_V1, COMPAT_MANIFEST_SCHEMA_V1, CompatAxesSummary, CompatCheckOptions,
     CompatCheckReportV1, CompatDiag, CompatManifestV1, DeprecatedApiDecl, active_compiler_version,
     check_project_compat,
+};
+pub use conformance::{
+    CONFORMANCE_REPORT_SCHEMA_V1, ConformanceCheckResult, ConformanceReportV1,
+    LocalLoopbackRegistryServer, LocalRegistryHarness, http_get_loopback,
+    run_local_registry_conformance_suite, validate_registry_package_name,
 };
 pub use features::{ResolvedFeatures, resolve_features, resolve_package_features};
 pub use git::{PinnedGitDep, is_valid_git_rev, validate_git_dependency, validate_git_parts};

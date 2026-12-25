@@ -1,6 +1,6 @@
 # Nexa Registry Protocol & Trust Model (Phase 11 — Workstream 6, Design-Only, normative)
 
-> **Document Status:** **DESIGN ONLY** (2026-12-24). Normative protocol and trust-model specification for future ecosystem infrastructure.
+> **Document Status:** Normative protocol and trust-model specification (2026-12-24); local client & protocol conformance harness implemented in Phase 11E/11G (2026-12-26). **No public registry service exists or is operated.**
 > **HONESTY BANNER:** **No public Nexa registry service has been created, deployed, operated, or authorized, and no packages have been published.** Operating a public registry or publishing public packages/services requires separate explicit authorization per Master Prompt Phase 11 Workstream 6 and Contract §9.
 > **Decisions:** [ADR-0015](../decisions/ADR-0015-package-resolver-and-mirror-format.md), [ADR-0044](../decisions/ADR-0044-package-lockfile-v2-and-registry-trust-model.md).
 > **Related Specs:** [PACKAGE_MANAGER.md](PACKAGE_MANAGER.md), [PLUGIN_SECURITY.md](PLUGIN_SECURITY.md), [COMPATIBILITY_STRATEGY.md](../specification/COMPATIBILITY_STRATEGY.md), [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md), [MODULE_SYSTEM.md](../specification/MODULE_SYSTEM.md).
@@ -245,7 +245,12 @@ One compact JSON object per line, one line per published SemVer version in ascen
 
 ## 13. Conformance verification (without operating a public registry)
 
-Phase 11E/11G MAY implement a **local test harness** (local `file://` mirror fixture and loopback ephemeral mock HTTP server inside `cargo test`) to verify client protocol conformance, signature/rollback rejection, yank behavior, and advisory blocking. **It MUST NEVER bind `0.0.0.0`, deploy a public server, register domains, or publish real packages.**
+Phase 11E/11G implement a **local conformance harness** (`compiler/nexa-pkg/src/conformance.rs`, exercised by `compiler/nexa-pkg/tests/registry_conformance.rs`) covering:
+- Flat lowercase package name grammar (`^[a-z][a-z0-9_-]{0,63}$`, reserved name rejection, keeping `OQ-REG-02` namespace policy explicitly **OPEN**).
+- Local `file://` mirror verification (`config.json`, `index-root.json`, `index/<shard>/<pkg>` JSONL, content-addressed `.nxpkg` SHA-256) and ephemeral loopback HTTP/1.1 conformance harness bound **strictly to `127.0.0.1:0`** (loopback only, never `0.0.0.0`, never public).
+- Negative conformance verification rejecting sequence rollback (`E0840`), expired/frozen `index-root.json` (`E0840`), tampered detached signatures (`E0840`), tampered `.nxpkg` digests (`E0837`) and archives (`E0838`), and yanked versions (`E0839`), plus advisory feed blocking (`E0843`).
+
+**It NEVER binds `0.0.0.0`, deploys a public server, registers domains, or publishes real packages.**
 
 ---
 

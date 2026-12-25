@@ -17,6 +17,7 @@ mod debug_profile_cli;
 mod file_mode;
 mod interop_cli;
 mod pkg_cli;
+mod plugin_cli;
 mod repair_cli;
 
 use std::env;
@@ -172,6 +173,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if let Some(code) = interop_cli::run(&raw) {
+        return code;
+    }
+    if let Some(code) = plugin_cli::run(&raw) {
         return code;
     }
     if let Some(code) = pkg_cli::run(&raw) {
@@ -2592,6 +2596,7 @@ fn print_help() {
   nexa update [pkg] [--dry-run] [--minimal-versions] [--allow-recent] [--deny-yanked] [--registry alias=file://...] [--json] [path]
   nexa vendor [--out dir] [--locked|--offline|--frozen] [--target triple] [--registry alias=file://...] [--json] [path]
   nexa audit [--deps|--unsafe|--licenses|--permissions|--plugins] [--deny-vulnerable] [--registry alias=file://...] [--json] [path]
+  nexa plugin list|info|verify|trust|revoke [args] [--json] (optional --features plugins; default fails closed E0846)
   nexa query <deps|targets|symbols> [--features a,b] [--all-features] [--target triple] [--path file] [--registry alias=file://...] [--json] [path]
   nexa compat check|manifest [path] [--target-edition <ed>] [--target-compiler <ver>] [--target <triple>] [--adapters <dir>] [--registry alias=file://...] [--emit-manifest] [--json]
   nexa migrate [path] --check|--dry-run|--apply [--approve] [--to-edition <ed>] [--target <triple>] [--json] | rollback <tx_id> [path] [--json]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)

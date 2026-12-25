@@ -355,6 +355,20 @@ fn run_audit_cmd(args: &[String]) -> ExitCode {
         i += 1;
     }
 
+    let plugins_only = opts.check_plugins
+        && !(opts.check_deps || opts.check_unsafe || opts.check_licenses || opts.check_permissions);
+    if plugins_only {
+        let dir = if project_dir.is_file() {
+            project_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        } else {
+            project_dir
+        };
+        return crate::plugin_cli::run_audit_plugins(&dir, as_json);
+    }
+
     let licenses_only = opts.check_licenses
         && !(opts.check_deps || opts.check_unsafe || opts.check_permissions || opts.check_plugins);
     opts.licenses_only_json = licenses_only && as_json;
