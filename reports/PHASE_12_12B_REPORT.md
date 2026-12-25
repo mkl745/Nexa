@@ -8,13 +8,41 @@
 > **12B primary status:** assigned in §1 at completion (single status per
 > Contract §15); sections below accumulate evidence.
 
-## 1. Status (finalized at completion)
+## 1. Status
 
-_(assigned in the closing commit)_
+**12B primary status: `PASSED_WITH_DOCUMENTED_LIMITATIONS`.**
+**Phase 12 overall: `INCOMPLETE`** (12C–12H not started; no RC declared).
+
+12B gates (plan §5.1/§10): claim matrix complete (C-01…C-22) ✓;
+defects root-caused with dispositions (B-2 fixed fail-closed, §5) ✓;
+reconciliation items closed or recorded unrecoverable (§7) ✓; sandbox
+recipe fixed (§4) ✓; release machinery defined and CI-green (§6) ✓;
+baseline counts reproduced exactly (§2) ✓; frozen-crate diff empty ✓;
+Docs CI green ✓. Documented limitations preventing a plain `PASSED`:
+`BLOCKED-PD-3` (security-disposition standard needs owner sign-off
+before 12H), `BLOCKED-PD-9` (no devices/non-Linux runners), `OQ-EDT-01`
+still OPEN (CLI fail-closed mitigation only), and one observed flaky
+CI studio test (§9). None of these block 12B’s own gate; all are carried
+to their owning milestones in §11.
 
 ## 2. Baseline verification
 
-_(commands and counts recorded in this section at completion)_
+Toolchains provisioned from PyPI wheels per
+`docs/tooling/SANDBOX_RUST_SETUP.md` §1/§2 (1.97.0 `rustc 1.97.0
+(2d8144b78 2026-07-07)`; 1.100.1 `rustc 1.100.1 (20ddd0171 2026-11-25)`),
+at start commit `21871cc` (+ docs-only decisions commit, no code):
+
+| Command | Observed | Phase 11 expected | Verdict |
+|---|---|---|---|
+| 1.97.0 `cargo test --workspace --lib --tests --offline --locked` | **1,228 passed / 0 failed / 123 suites** | 1,228/0/123 | exact match |
+| 1.100.1 `cargo test --workspace --offline --locked` (with `RUSTFLAGS` **and** `RUSTDOCFLAGS` linker override) | **1,298 passed / 0 failed / 159 suites** | 1,298/0/159 | exact match |
+| 1.100.1 `nexa*` subset (Phase 11 method: full − 3 vendored doctest suites; = 1,228 non-doc + 4 nexa doctest passes / 33 doctest suites) | **1,232/0/156** by the same arithmetic (70 doctest passes total − 66 vendored) | 1,232/0/156 | reconciled |
+
+Frozen check: `git diff 21871cc HEAD -- compiler/nexa-parser
+compiler/nexa-sema compiler/nexa-hir` is **empty** at completion.
+Sandbox: 2 vCPU / ~3.9 GiB (label `SB-2C4G`, PD-12); separate
+`CARGO_TARGET_DIR`s per toolchain, `CARGO_INCREMENTAL=0`; disk pressure
+managed by per-toolchain targets (no repo artifacts).
 
 ## 3. PD decisions recorded
 
@@ -183,16 +211,94 @@ all touched files; Docs relative-link check replicated locally:
 
 ## 8. Tests before → after
 
-_(pending)_
+| Suite | Before (12B start) | After (12B head, local sandbox) | Delta explanation |
+|---|---|---|---|
+| 1.97.0 `--lib --tests` | 1,228/0/123 | **1,234/0/123** | +6 fmt regression tests in existing `cli_tests` suite |
+| 1.100.1 full workspace | 1,298/0/159 | **1,304/0/159** | same +6; suites unchanged |
+| `cargo test -p nexa --test cli_tests fmt_` | 3 passed / **3 failed** (pre-fix binary: refusal tests got exit 0) | **6 passed / 0 failed** | fail-before/pass-after per Contract §2 |
+| Scoped fmt/clippy (`-p nexa`, 1.97.0) | clean at base | clean (`--check`, `-D warnings`) | new code formatted/linted |
+| SBOM script (local) | n/a (new) | 53 components, byte-identical rerun | deterministic |
+| Docs link check (local replication of `ci.yml` logic) | 0 broken claimed at base | 0 broken / 253 md files | new docs linked clean |
+
+Branch CI at final head `b5ba75c`: **Nexa CI run 51813104854 SUCCESS**
+(all jobs incl. Docs, MSRV 1.97.0, OQ-1 1.100.1, Interop) and **Release
+Gates run 51813104908 SUCCESS** (supply-chain, SBOM+checksums,
+reproducibility hash-compare, sanitizers). Intermediate reds, retained
+for honesty: Release Gates supply-chain failed twice on `deny.toml`
+schema (invalid `[sources] default`, then 0.22 field renames) before
+green — fixes in `5adcc8a`/`b5ba75c`; Nexa CI MSRV job failed once at
+`5adcc8a` on flaky `studio_l3_serve_enforces_localhost_token_csp_and_token_secrecy`
+(`unwrap()` on `None`, localhost server test) — same tree green at
+`b5ba75c` and in both local full runs; no code changed between those
+heads except `deny.toml`. Flake watch carried to 12C/12D (§11).
 
 ## 9. Commits
 
-_(pending)_
+Branch `arena/fbbedc64-nexa` from `21871cc` (each step = change + report
+section, pushed without force/history rewrite):
+
+| Commit | Step |
+|---|---|
+| `3e8851e` | PD-1…PD-12 decisions (docs-only, first) + report skeleton |
+| `c5ff4b4` | Sandbox `RUSTDOCFLAGS` recipe fix (§4) |
+| `26fc600` | `nexa fmt` fail-closed fix + 6 tests (§5) |
+| `5eb84cf` | Release machinery definitions + hardening (§6) |
+| `8b281bd` | Release docs (SUPPORTED/COMPATIBILITY/CLAIM) + reconciliation (§7) |
+| `5adcc8a` | Supply-chain CI fix: deny.toml key + annotated steps (§6) |
+| `b5ba75c` | deny.toml → cargo-deny 0.22 schema (§6) |
+| _(closing)_ | This report finalization (§§1–2, 8–11) |
+
+Total diff vs `21871cc`: 26 files, +1,358/−20 (plus closing commit);
+frozen crates zero-diff; no new external crates.io dependencies
+(`Cargo.lock` untouched — verified byte-identical regeneration, §6).
 
 ## 10. Gates, limits, preserved OPEN questions
 
-_(pending)_
+**Gate outcomes.** 12B gate: **met** (see §1). Plan §7.1 RC criteria
+status after 12B: #1 claims-match **advanced** (audit done; B-2 fixed;
+remaining corrections routed 12H), #3 baseline-green **met at 12B head**
+(§8), #11 frozen intact **met**; #2/#4/#5/#6/#7/#8/#9/#10 remain for
+12C–12H (machinery now defined/green, evidence sign-off pending);
+**no RC readiness is claimed**.
+
+**Preserved OPEN questions (none resolved, closed, or re-statused):**
+every family in plan §9.1 — `OQ-UI-*` (incl. two-level `OQ-UI-16`),
+`OQ-PRV-01..04`, `OQ-LAY/RND/TXT/GFX/NAV/ANI/A11Y` families,
+`OQ-AGT-01..03`, `OQ-REC-01..02`, `OQ-EDT-01` (OPEN, CLI-mitigated) /
+`OQ-EDT-02`, `OQ-LSP-01/02`, `OQ-PKG-01` (review complete, register OPEN)
+`/ OQ-PKG-02`, `OQ-REG-01/02`, `OQ-CMP-01/02`, `OQ-PLG-01` (decision
+recorded, register OPEN) `/ OQ-PLG-02`, and `OQ-ALLOC-01` (register
+entry now created in `KNOWN_LIMITATIONS.md`, still OPEN/deferred).
+Core debts B-1 (P0.1/P0.2/P0.3/P1.1) unchanged — PD-2 scopes the claim,
+PD-11 keeps 12E-2 blocked. Informational findings added to the record:
+`RUSTSEC-2026-0206`/`RUSTSEC-2026-0192` (unmaintained vendored crates,
+ignored in deny.toml with expiry 2027-12-25, §6).
+
+**Limits of this session.** Sandbox-unverifiable items were verified only
+where CI-on-branch could observe them (release gates, docs, fmt);
+independent rebuild, physical devices, macOS/Windows/iOS, signing, and
+advisory-DB freshness beyond the observed runs remain unverified and
+unclaimed (plan §6). `cargo-audit` version is unpinned (logged in CI);
+remaining `actions/*@v4` tags unpinned (inventoried §6).
 
 ## 11. Handoff to 12C
 
-_(pending)_
+12C may now execute (no 12C work was started here):
+
+1. **Reproducibility evidence at the RC head** — machinery is green;
+   add the independent-rebuild honesty check (R3 stays open without a
+   second builder) and NFR-COR-03 output-identity records.
+2. **Pin the remainder**: exact `cargo-audit` version; SHA-pin remaining
+   `actions/*@v4` tags in `ci.yml`/`android-9g.yml`; re-verify
+   `Cargo.lock` determinism (already byte-identical, §6 — re-run, don’t
+   churn).
+3. **Register seeds for 12D**: two unmaintained-vendored-crate ignores
+   (deny.toml, expiry 2027-12-25); flaky `studio_l3_serve_…` localhost
+   test (failed once at `5adcc8a`, green elsewhere) — track recurrence.
+4. **Decisions needed**: **BLOCKED-PD-3** owner sign-off (disposition
+   standard) before 12H; **BLOCKED-PD-9** device/runner provisioning if
+   any platform claim beyond Linux-host/emulator is wanted.
+5. **Unchanged boundaries**: frozen parser/sema/HIR, PD-11 freeze-lift
+   for 12E-2, PD-1 source-only (no publish/signing enablement), all OPEN
+   OQs above. Next milestone gate remains plan §10 (12C two-build hash +
+   green jobs — definitions already satisfy the “jobs exist” half).
