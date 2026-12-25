@@ -4,7 +4,7 @@
 
 - **Work item:** Phase 11 — `11F-lsp-dbg` (Workstream 7: LSP 3.17/3.18 Stages L1+L2+L3, Honest Stage D1 Debug Info & `nexa debug --status`, Honest Stage P1 Profiler Telemetry & Linux `perf` Probe).
 - **Repository / Branch:** `mkl745/Nexa` on `arena/74fa198f-nexa` (PR #46 `OPEN`, branched from `2e24431ef39651d2f42c7e2aa51943c7cecf9c02` of `main`).
-- **Status:** **IN PROGRESS** — Step 1 (`11F-lsp-core`), Step 2 (`11F-dbg-prof`), and Step 3 (`11F-studio-l3`) complete; Step 4 (`11F-docs-report` full workspace dual-toolchain verification & finalization) pending.
+- **Status:** **COMPLETE** — All four incremental steps (`11F-lsp-core`, `11F-dbg-prof`, `11F-studio-l3`, `11F-docs-report`) implemented, verified across Rust `1.97.0` and `1.100.1`, and pushed to `origin/arena/74fa198f-nexa`. Stopping here per milestone boundary (do NOT start `11G-plugin`).
 
 ## 2. Verified Baseline (Start of Phase 11F, commit `24ca95e` — Phase 11E HEAD)
 
@@ -78,3 +78,41 @@
   - `nexa-preview` unit tests: `62 passed / 0 failed` (incl. all 8 Studio determinism, XSS, CSP, traversal, token-secrecy, and Stage L3 tests).
   - `nexa --test studio_l3_cli` (`3/0`) and `nexa --test cli_tests` (`25/0`): verified green on BOTH Rust `1.97.0` and Rust `1.100.1`.
   - `cargo clippy --offline -p nexa-preview -p nexa --all-targets -- -D warnings` clean; `cargo fmt` clean.
+  - **Commit:** `1aabe7f` (pushed to `origin/arena/74fa198f-nexa`).
+
+### Step 4 (`11F-docs-report`) — Dual-Toolchain Workspace Verification & Acceptance Summary
+
+- **Full dual-toolchain verification (at `1aabe7f` + final doc updates):**
+  - **Rust `1.97.0`** (`/tmp/arena-rust-197/prefix/bin`, `--offline`):
+    - `cargo fmt -p nexa-lsp -p nexa-codegen -p nexa-codegen-c -p nexa-build -p nexa-preview -p nexa -- --check`: **0 diffs** (exit `0`).
+    - `cargo clippy --offline --workspace --all-targets -- -D warnings`: **0 warnings, 0 errors** across the entire workspace (exit `0`).
+    - `cargo test --offline --workspace --lib --tests`: **`1,205 passed / 0 failed`** across **117 suites** (`+27` new tests and `+5` new test suites vs baseline `1,178/0` across 112 suites; zero regressions).
+  - **Rust `1.100.1`** (`/tmp/rust-100-inst/rust/bin`, `--offline`, `RUSTFLAGS`/`RUSTDOCFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"`):
+    - `cargo test --offline --workspace`: **`1,205 passed / 0 failed`** across **117 unit/integration suites**, plus **4 workspace doctests** (`nexa_async` 1, `nexa_pkg` 2, `nexa_runtime_core` 1; **70 doctests** across all 35 workspace+vendor crates) — **`1,209 passed / 0 failed`** across 149 suites (`1,275/0` incl. vendored doctests; zero regressions).
+  - **Live CLI smoke verification (`nexa` built binary):**
+    - `nexa debug --status --json` -> `nexa.debug.status/v1` with honest `dap_server: false`, `nexa_variable_inspection: false`, `ownership_state_inspection: false`, `async_task_stack_decoding: false`, `ui_state_debugger: false`.
+    - `nexa debug --dap` -> `error[E0847]`, exit `1`.
+    - `nexa profile --build --json examples/native/01_hello.nx` -> `nexa.profile.build/v1` with `host_specific_timing: true`, `excluded_from_reproducibility_and_cache_keys: true`, `peak_rss_bytes`, `artifact_sha256`.
+    - `nexa profile cpu -- /bin/true` (restricted sandbox without `perf`) -> `error[E0847]`, exit `1`, zero fabricated output.
+    - `nexa profile heap` -> `error[E0847]`, exit `1` (`OQ-ALLOC-01` OPEN).
+    - `nexa doctor` -> `all checks passed` with optional `host debugger (gdb/lldb)` and `host profiler (linux perf)` reported honestly (`ok: true`).
+- **Frozen-crate & dependency boundary verification:**
+  - `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` -> **0 lines changed**.
+  - `git diff --stat 2e24431 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` -> **0 lines changed**.
+  - `Cargo.lock` diff vs `24ca95e`: adds only workspace member `nexa-lsp 0.1.0` (**0 new external crates**).
+
+## 5. Acceptance Criteria Checklist (Phase 11F — `LSP_DEBUGGER_PROFILER.md §8` & `PHASE_11_PLAN.md §3`)
+
+1. **Headless LSP protocol suite:** Verified — `compiler/nexa-lsp/tests/lsp_protocol.rs` (5/0) + `compiler/nexa/tests/lsp_cli.rs` (2/0) cover `initialize`, `didOpen`/`didChange` (full & incremental UTF-16/UTF-8), `publishDiagnostics`, `documentSymbol`, `workspace/symbol`, `hover`, `definition`, `references`, `completion`, `signatureHelp`, `documentHighlight`, `codeAction` (`T1`/`T2`, `T3` excluded), approval-gated `prepareRename`/`rename` (refusing `extern "C"`, `#[repr(C)]`, NIDL, Core-fenced), `inlayHint`, trivia-preserving `formatting`/`rangeFormatting`, and `-32601 MethodNotFound` for unsupported methods.
+2. **Honest capability flags & negative tests:** Verified — `nexa debug --status --json` reports `dap_server: false` & no Nexa variable/ownership/UI inspection; `nexa debug --dap` fails `E0847` exit `1`; `nexa lsp --no-formatting` / `enableFormatting: false` advertises `documentFormattingProvider: false` and returns `-32601`; `nexa profile cpu` fails `E0847` exit `1` with zero fabricated output when `perf` is absent/restricted; `nexa profile heap|ui|preview` fail `E0847` exit `1`.
+3. **Security boundary:** Verified — `nexa lsp` uses `stdio` only (no TCP socket bound); Studio (`nexa studio` & `--serve`) retains `127.0.0.1` bind only, per-session CSPRNG token (absent from document bytes), strict CSP (`default-src 'self'; script-src 'self'; object-src 'none'`), script-free HTML, HTML/SVG sanitization (including hostile `.nexa/agent-tx/audit.jsonl` fields), and `ADR-0031` mode badges on every section.
+
+## 6. Preserved OPEN Questions, Deferred Scope & Milestone Boundary
+
+- **Preserved OPEN OQs (untouched, never silently closed):** `OQ-UI-22`, `OQ-UI-23`, `OQ-UI-21`, `OQ-UI-16`, `OQ-PRV-01..04`, `OQ-LAY-*`, `OQ-RND-*`, `OQ-A11Y-05`, `OQ-TXT-*`, `OQ-GFX-02/03`, `OQ-LSP-01..02`, `OQ-CMP-*`, `OQ-PKG-*`, `OQ-REG-*`, `OQ-EDT-*`, `OQ-AGT-*`, `OQ-REC-*`, `OQ-ALLOC-01`.
+- **Explicitly deferred (NOT implemented in 11F):**
+  - Stage D2 DAP server (`nexa dap`) — rejected cleanly with `E0847`.
+  - Stage P2 runtime heap/UI profilers (`nexa profile heap|ui`) — rejected cleanly with `E0847`.
+  - Native UI state debugging & writable Studio editor — `OQ-UI-22` & `OQ-PRV-02` remain OPEN.
+  - `nexa-query` Salsa-style incremental engine & native LLVM/Cranelift DWARF emitter — `OQ-LSP-01` & `OQ-LSP-02` remain OPEN.
+- **Next milestone:** `11G-plugin` (W9 Plugin Sandboxing + W6 local registry protocol conformance) — **NOT started** per Phase 11F STOP boundary.

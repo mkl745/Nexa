@@ -88,11 +88,15 @@ Accordingly, this document establishes an **evidence-based capability matrix** g
 | `textDocument/rename` & `textDocument/prepareRename` | Approval-gated workspace rename | Uses `SEMANTIC_EDITING.md §4.2`; refuses `extern "C"`/NIDL/`#[repr(C)]` renames and ADR-0034 Core-fenced symbols |
 | `textDocument/inlayHint` | Inferred Compact local types & return types | Derived from `SemanticModel::functions.local_types` and `inferred_returns` |
 
+> **Status (`11F-lsp-core`):** Stages L1 and L2 implemented in `compiler/nexa-lsp` and wired to `nexa lsp` (`--no-formatting` / `enableFormatting: false` verified in `tests/lsp_protocol.rs` and `compiler/nexa/tests/lsp_cli.rs`).
+
 ### 3.4 Stage L3 — Nexa Studio Integration (`STUDIO.md`)
 
 1. Replaces `studio.rs`'s honest `"Not available — full LSP-backed editor integration is Phase 11"` placeholder once Stage L1+L2 pass headless protocol tests.
 2. Preserves ALL existing `STUDIO.md` security invariants verbatim: `127.0.0.1` bind only, per-session CSPRNG token, strict CSP (no inline scripts/styles), HTML/SVG sanitization, read-only preview inspector (`OQ-UI-22`, `OQ-PRV-02` remain OPEN).
 3. Studio's Recovery History panel MAY consume `.nexa/agent-tx/audit.jsonl` (`nexa.nacr.audit/v1`) from Phase 11C; if no audit log exists, it continues to render an honest empty state (never fabricates recovery entries!).
+
+> **Status (`11F-studio-l3`):** Implemented in `tools/nexa-preview/src/studio.rs` (`nexa.studio.recovery/v1`, `nexa.studio.lsp/v1`) and wired in `compiler/nexa/src/file_mode.rs::cmd_studio` (verified by `nexa-preview` unit tests and `compiler/nexa/tests/studio_l3_cli.rs`).
 
 ---
 
