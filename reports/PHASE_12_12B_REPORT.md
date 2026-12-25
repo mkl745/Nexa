@@ -129,7 +129,43 @@ started, and nothing publishes or signs (PD-1/PD-6).
 
 ## 7. Release documents + documentation reconciliation
 
-_(pending)_
+**Created (Master-required release docs, 12B per PD-1):**
+`docs/release/SUPPORTED_FEATURES.md` (PD-1 source-only scope encoded;
+feature table with evidence pointers and explicit non-supported list),
+`docs/release/COMPATIBILITY_MATRIX.md` (7 `nexa targets` rows verbatim,
+7 adapter rows verbatim, toolchain/interop matrices, PD-12 profile
+labels, honest gaps), `docs/release/CLAIM_MATRIX.md` (W1 audit: 22 claim
+rows C-01…C-22 with source/observed/category/correction).
+`REPRODUCIBLE_BUILDS.md` was created with the machinery step (§6).
+Remaining Master outputs (`RELEASE_READINESS.md`, `SECURITY_REVIEW.md`,
+`PERFORMANCE_REPORT.md`, `PHASE_12_REPORT.md`) stay 12H work — not
+fabricated early.
+
+**Claim-audit verdicts (detail in CLAIM_MATRIX):** doctor target note =
+dated Phase-05 claim (evidence cited; reword queued 12H); doctor
+`SOURCE_DATE_EPOCH` note = implemented/scoped; no unqualified
+memory-safe/production-ready claim found anywhere; quantitative perf
+claims absent (provisional targets only).
+
+**Reconciliation applied (docs-only, additive dated notes; no OQ
+resolved, no ADR status changed):** README status/ADR range corrected
+(stale “Phase 10 not started”); ROADMAP Phase 12 row + diagram corrected
+to PD-5 (LLVM post-RC, C11 RC backend); `RECOVERY_ENGINE.md` and
+`COMPATIBILITY_STRATEGY.md` §6 banners superseded (“not implemented” →
+implemented in 11C/11E); `REGISTRY_SECURITY.md` title de-“Design-Only”-ed;
+`LANGUAGE_SPEC.md` §2.5 + `CLI.md` fmt entries qualified by PD-10;
+`SECURITY_MODEL.md` §7 added (PD-2 claim scope); `KNOWN_LIMITATIONS.md`
+gained PD-10 addendum, the authoritative **`OQ-ALLOC-01` register entry**,
+two-level `OQ-UI-16` note, PD-1/2/4/5 boundaries, and the missing
+`PHASE_10_5_REPORT.md` + count-gap record; pointer notes on `OQ-PKG-01`
+(`PACKAGE_MANAGER.md`), `OQ-PLG-01` (`PLUGIN_SECURITY.md`), and
+`OQ-AGT-02/03` wording divergence (`AGENT_API.md`). Duplicate ADR-0035
+handled per PD-8 (full-filename citation rule; no renumbering).
+Count reconciliation: no 11E/11F logs exist in the repo (search
+recorded); 11E exact final total = unrecoverable gap, 11F delta stands
+as recorded internally explained. Scoped `git diff --check` clean on
+all touched files; Docs relative-link check replicated locally:
+253 md files, 0 broken links.
 
 ## 8. Tests before → after
 

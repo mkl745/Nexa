@@ -1,6 +1,6 @@
 # Nexa Adaptive Compilation and Recovery Engine — NACR (Phase 11 — Workstream 4, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative contract for Phase 11 implementation sub-milestone 11C (safe subset) and 11D (integration). **No NACR engine is implemented in this session.**
+> **Document Status:** Phase 11A design (2026-12-24); NACR Stages A–E implemented in 11C/11D (safe subset; see `reports/PHASE_11_11C_REPORT.md`, `reports/PHASE_11_11D_REPORT.md`). **12B reconciliation (2026-12-25):** the original “design-only / no engine implemented” banner predated implementation and is superseded by this note; normative text below is unchanged. `OQ-REC-01/02` remain OPEN.
 > **Decisions:** [ADR-0005](../decisions/ADR-0005-error-handling-model.md), [ADR-0009](../decisions/ADR-0009-agent-safety-and-auto-recovery.md), [ADR-0031](../decisions/ADR-0031-preview-trust-model-and-mandatory-mode-labelling.md), [ADR-0034](../decisions/ADR-0034-core-ownership-debt-before-semantic-editing.md), [ADR-0043](../decisions/ADR-0043-nacr-stages-partial-builds-and-repair-audit.md).
 > **Related Specs:** [ERROR_SEMANTICS.md](../specification/ERROR_SEMANTICS.md), [AGENT_API.md](../tooling/AGENT_API.md), [SEMANTIC_EDITING.md](../tooling/SEMANTIC_EDITING.md), [CLI.md](../tooling/CLI.md), [PREVIEW_ARCHITECTURE.md](../tooling/PREVIEW_ARCHITECTURE.md), [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md).
 > **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.

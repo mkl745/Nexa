@@ -87,3 +87,22 @@
 2. SLSA & Sigstore Provenance Guide & Reproducible Builds — <https://nhimg.org/slsa-and-build-provenance-guide>
 3. Bytecode Alliance, *WASI 0.3 Launched* — <https://bytecodealliance.org/articles/WASI-0.3>
 4. LSP 3.18 & DAP Security Properties — <https://safeguard.sh/resources/blog/language-server-protocol-lsp-explained-json-rpc-and-editor-trust>
+
+---
+
+## 7. Memory-Safety Claim Scope (Phase 12 decision PD-2, 2026-12-25)
+
+Recorded in `docs/release/PHASE_12_DECISIONS.md` (PD-2). The release
+candidate may claim an **ownership/borrowing checked safe-subset** only.
+That claim covers programs inside the checked ownership/borrowing rules
+as enforced by the (frozen) semantic checker and the documented fail-closed
+gates. It explicitly **does not** claim Rust-equivalent full memory
+safety: the fenced Core debts — non-Copy enum-match ownership (P0.1),
+owned event transfer on dispatch (P0.2), one-shot closure environments
+(P0.3), partial-move drop state (P1.1), and the retained `E0920` gates for
+interior-mutability / recursive-enum `State` shapes — remain fenced
+(`E0920` and related diagnostics) and are outside the claim until each is
+closed with regression + ASan/UBSan/LSan and exact-drop evidence under a
+PD-11 freeze-lift. No document may upgrade this scoped wording to an
+unqualified “memory-safe language” claim for the RC. Threat rows T9/T10
+above (codegen UB, transformer safety) are unaffected by this scoping.
