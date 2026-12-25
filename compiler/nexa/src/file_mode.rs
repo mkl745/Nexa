@@ -257,7 +257,161 @@ fn outline_items(
         .collect()
 }
 
-/// `nexa studio` — the staged developer interface (Workstream 6). Builds
+/// Projects real Stage L1+L2 LSP capabilities from `nexa_lsp::LspServer::build_capabilities_json()`
+/// into `nexa_preview::studio::LspEditorDoc` (Stage L3; strictly read-only, no TCP).
+fn project_lsp_editor_doc(
+    root_dir: &Path,
+    surface: Option<Surface>,
+) -> nexa_preview::studio::LspEditorDoc {
+    use nexa_preview::studio::{LspCapabilityDoc, LspEditorDoc};
+
+    let server = nexa_lsp::LspServer::new(nexa_lsp::ServerConfig {
+        root_dir: root_dir.to_path_buf(),
+        enable_formatting: true,
+        surface,
+    });
+    let caps_json = server.build_capabilities_json().to_canonical_string();
+    let Ok(val) = nexa_http::Value::parse(&caps_json) else {
+        return LspEditorDoc::stage_l1_l2_default();
+    };
+    let nexa_http::Value::Object(map) = val else {
+        return LspEditorDoc::stage_l1_l2_default();
+    };
+    let flag = |k: &str| -> bool { matches!(map.get(k), Some(nexa_http::Value::Bool(true))) };
+    let obj_present = |k: &str| -> bool { matches!(map.get(k), Some(nexa_http::Value::Object(_))) };
+
+    let mut capabilities = Vec::new();
+    capabilities.push(LspCapabilityDoc {
+        name: "textDocument/publishDiagnostics".to_string(),
+        status: "implemented (L1)".to_string(),
+        detail: "verbatim nexa-diag schema v1 codes and spans (on open/change/save)".to_string(),
+    });
+    if flag("documentSymbolProvider") || flag("workspaceSymbolProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/documentSymbol + workspace/symbol".to_string(),
+            status: "implemented (L1)".to_string(),
+            detail: "hierarchical AST items and bounded workspace symbol search".to_string(),
+        });
+    }
+    if flag("hoverProvider") || flag("definitionProvider") || flag("referencesProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/hover + definition + references".to_string(),
+            status: "implemented (L1)".to_string(),
+            detail: "SemanticModel types, ownership modes, and resolved sites".to_string(),
+        });
+    }
+    if obj_present("completionProvider")
+        || obj_present("signatureHelpProvider")
+        || flag("documentHighlightProvider")
+    {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/completion + signatureHelp + documentHighlight".to_string(),
+            status: "implemented (L2)".to_string(),
+            detail: "scope-aware identifiers, `.`/`:` triggers, and borrow/mut/take signatures"
+                .to_string(),
+        });
+    }
+    if obj_present("codeActionProvider") || obj_present("renameProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/codeAction + prepareRename + rename".to_string(),
+            status: "implemented (L2, gated)".to_string(),
+            detail: "T1 preferred / T2 review-required (never T3); approval-gated rename honoring ADR-0034 Core fences".to_string(),
+        });
+    }
+    if flag("inlayHintProvider")
+        || flag("documentFormattingProvider")
+        || flag("documentRangeFormattingProvider")
+    {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/inlayHint + formatting + rangeFormatting".to_string(),
+            status: "implemented (L2)".to_string(),
+            detail:
+                "Compact inferred types and trivia-preserving comment-conserving region formatting"
+                    .to_string(),
+        });
+    }
+
+    let mut unsupported = Vec::new();
+    if !flag("callHierarchyProvider") {
+        unsupported.push("callHierarchyProvider (false)".to_string());
+    }
+    if !flag("typeHierarchyProvider") {
+        unsupported.push("typeHierarchyProvider (false)".to_string());
+    }
+    if matches!(
+        map.get("semanticTokensProvider"),
+        Some(nexa_http::Value::Null) | None
+    ) {
+        unsupported.push("semanticTokensProvider (null)".to_string());
+    }
+    if !flag("codeLensProvider") {
+        unsupported.push("codeLensProvider (false)".to_string());
+    }
+    if !flag("executeCommandProvider") {
+        unsupported.push("executeCommandProvider (false)".to_string());
+    }
+    let dap_false = match map.get("experimental") {
+        Some(nexa_http::Value::Object(exp)) => {
+            matches!(
+                exp.get("dapServer"),
+                Some(nexa_http::Value::Bool(false)) | None
+            )
+        }
+        _ => true,
+    };
+    if dap_false {
+        unsupported.push("dapServer (false — Stage D2 deferred; ADR-0045)".to_string());
+        unsupported.push("nexaVariableInspection (false)".to_string());
+        unsupported.push("ownershipStateInspection (false)".to_string());
+        unsupported.push("uiStateDebugger (false — OQ-UI-22 & OQ-PRV-02 OPEN)".to_string());
+    }
+
+    LspEditorDoc {
+        server_command: format!("nexa lsp --root {}", root_dir.display()),
+        transport: "stdio JSON-RPC 2.0 (Content-Length framed; no TCP socket)".to_string(),
+        protocol_version: "LSP 3.17/3.18".to_string(),
+        read_only_studio_boundary: true,
+        dap_server: !dap_false,
+        capabilities,
+        unsupported_capabilities: unsupported,
+    }
+}
+
+/// Reads real NACR Stage E audit records from `<ws_root>/.nexa/agent-tx/audit.jsonl`
+/// (Stage L3). Returns `(entries, audit_present)` — never fabricates entries when absent.
+fn load_recovery_history(ws_root: &Path) -> (Vec<nexa_preview::studio::RecoveryEntryDoc>, bool) {
+    use nexa_preview::studio::RecoveryEntryDoc;
+
+    let audit_file = ws_root.join(".nexa/agent-tx/audit.jsonl");
+    if !audit_file.is_file() {
+        return (Vec::new(), false);
+    }
+    let Ok(store) = nexa_recovery::TxStore::open(ws_root) else {
+        return (Vec::new(), true);
+    };
+    let Ok(records) = store.read_audit(None) else {
+        return (Vec::new(), true);
+    };
+    const MAX_STUDIO_RECOVERY_ENTRIES: usize = 128;
+    let start = records.len().saturating_sub(MAX_STUDIO_RECOVERY_ENTRIES);
+    let entries = records[start..]
+        .iter()
+        .map(|r| RecoveryEntryDoc {
+            tx_id: r.tx_id.clone(),
+            timestamp_epoch: r.timestamp_epoch,
+            stage: r.stage.as_str().to_string(),
+            tier: r.tier.clone(),
+            trigger: r.trigger.clone(),
+            reason: r.reason.clone(),
+            user_approval_status: r.user_approval_status.as_str().to_string(),
+            rollback_state: r.rollback_state.as_str().to_string(),
+            changed_files: r.changes.iter().map(|c| c.path.clone()).collect(),
+        })
+        .collect();
+    (entries, true)
+}
+
+/// `nexa studio` — the staged developer interface (Workstream 6 / Stage L3). Builds
 /// the deterministic Studio bundle from existing structured surfaces and
 /// optionally serves it behind the §5.4 local boundary.
 pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
@@ -346,6 +500,22 @@ pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
     });
     let project = load_project_doc(&manifest_path, &mut push);
 
+    // 4b. Stage L3 feeds: real NACR audit log (`.nexa/agent-tx/audit.jsonl`, never fabricated)
+    //     and live `nexa lsp` Stage L1+L2 capability matrix (strictly read-only, no TCP).
+    let ws_root = if manifest_path.is_file() {
+        manifest_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        input
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    let (recovery_entries, recovery_audit_present) = load_recovery_history(&ws_root);
+    let lsp_editor = project_lsp_editor_doc(&ws_root, opts.surface);
+
     // 5. Preview evaluation (shared 10B pipeline) — optional component.
     let artifact;
     let mut eval_error: Option<String> = None;
@@ -408,6 +578,10 @@ pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
         project,
         diagnostics_json: &diagnostics_json,
         build_steps: &steps,
+        recovery_entries: &recovery_entries,
+        recovery_audit_path: Some(".nexa/agent-tx/audit.jsonl"),
+        recovery_audit_present,
+        lsp_editor: Some(lsp_editor),
     }) {
         Ok(b) => b,
         Err(e) => {

@@ -4,7 +4,7 @@
 
 - **Work item:** Phase 11 — `11F-lsp-dbg` (Workstream 7: LSP 3.17/3.18 Stages L1+L2+L3, Honest Stage D1 Debug Info & `nexa debug --status`, Honest Stage P1 Profiler Telemetry & Linux `perf` Probe).
 - **Repository / Branch:** `mkl745/Nexa` on `arena/74fa198f-nexa` (PR #46 `OPEN`, branched from `2e24431ef39651d2f42c7e2aa51943c7cecf9c02` of `main`).
-- **Status:** **IN PROGRESS** — Step 1 (`11F-lsp-core`) and Step 2 (`11F-dbg-prof`) complete; Steps 3–4 (`11F-studio-l3`, `11F-docs-report`) pending.
+- **Status:** **IN PROGRESS** — Step 1 (`11F-lsp-core`), Step 2 (`11F-dbg-prof`), and Step 3 (`11F-studio-l3`) complete; Step 4 (`11F-docs-report` full workspace dual-toolchain verification & finalization) pending.
 
 ## 2. Verified Baseline (Start of Phase 11F, commit `24ca95e` — Phase 11E HEAD)
 
@@ -60,3 +60,21 @@
   - `nexa --test debug_profile_cli`: `8 passed / 0 failed` (Stage D1 status + DAP `E0847` rejection + `doctor` + `--debug-map`/`--emit-meta` sibling + determinism/cache-key invariance + `profile --build` + honest `profile cpu` `E0847` with zero fabricated output + deferred/simulated `E0847` negative suite).
   - Existing `nexa --test cli_tests` (`25/0`), `nexa --test lsp_cli` (`2/0`), `nexa-build --tests` (`42/0`): all green on both Rust `1.97.0` and Rust `1.100.1`.
   - `cargo clippy --offline -p nexa-codegen -p nexa-codegen-c -p nexa-build -p nexa --all-targets -- -D warnings` clean; `cargo fmt` clean; 0-line frozen-crate diff vs `9dcc173`.
+  - **Commit:** `61ae28d` (pushed to `origin/arena/74fa198f-nexa`).
+
+### Step 3 (`11F-studio-l3`) — Nexa Studio Stage L3 Integration
+
+- **Delivered (zero frozen-crate edits, zero new external dependencies):**
+  - `tools/nexa-preview/src/studio.rs`:
+    - Added structured Stage L3 document types (`RecoveryEntryDoc`, `LspCapabilityDoc`, `LspEditorDoc`, `RECOVERY_SCHEMA = "nexa.studio.recovery/v1"`, `LSP_EDITOR_SCHEMA = "nexa.studio.lsp/v1"`) preserving `nexa-preview`'s zero-compiler-internals boundary.
+    - Upgraded **Recovery history** panel (Section 10): renders real `.nexa/agent-tx/audit.jsonl` `nexa.nacr.audit/v1` records (chronological, HTML-escaped on every field, bounded to last 128 entries) and displays an honest empty state when absent or empty — never fabricating recovery entries.
+    - Upgraded **Editor (LSP)** panel (Section 11): surfaces real Stage L1+L2 `nexa lsp` capability matrix (`nexa.studio.lsp/v1`), explicitly listing unsupported/deferred capabilities (`dapServer: false`, `callHierarchyProvider: false`, `semanticTokensProvider: null`, `uiStateDebugger: false`) while preserving Studio's read-only boundary (`OQ-UI-22` and `OQ-PRV-02` OPEN).
+    - Preserved ALL security & trust invariants verbatim: `127.0.0.1` bind only, per-session CSPRNG token (never in document bytes), strict CSP (`default-src 'self'; script-src 'self'; object-src 'none'`), script-free & inline-style-free HTML, `escape_html` on all untrusted inputs (including hostile audit log fields), `sanitize_svg` on SVG, and `ADR-0031` mode badges on every section.
+    - Updated `deferred_panels_are_honestly_marked_unavailable` to `recovery_and_editor_panels_are_honest_when_empty_and_render_real_data_when_present` (covering empty honesty, live LSP capability matrix, and XSS neutralization in audit entries) and deliberately updated golden bundle hash from `4c4e3af533427275c959764635611fd6023f83622e01a2e353c00b2350ae99a6` to `f86ef2e185d2a756fbb8a35aec662b5184186f7858073281b4b955f87d704097`.
+  - `compiler/nexa/src/file_mode.rs::cmd_studio`: loads real `.nexa/agent-tx/audit.jsonl` via `nexa_recovery::TxStore::open(&ws_root)` and projects live Stage L1+L2 capabilities directly from `nexa_lsp::LspServer::new(...).build_capabilities_json()`.
+  - Added end-to-end integration & security regression suite `compiler/nexa/tests/studio_l3_cli.rs` (`3 passed / 0 failed`) and updated `compiler/nexa/tests/cli_tests.rs` (`25 passed / 0 failed`).
+  - Updated `docs/tooling/STUDIO.md`.
+- **Verification (Rust `1.97.0` & Rust `1.100.1`):**
+  - `nexa-preview` unit tests: `62 passed / 0 failed` (incl. all 8 Studio determinism, XSS, CSP, traversal, token-secrecy, and Stage L3 tests).
+  - `nexa --test studio_l3_cli` (`3/0`) and `nexa --test cli_tests` (`25/0`): verified green on BOTH Rust `1.97.0` and Rust `1.100.1`.
+  - `cargo clippy --offline -p nexa-preview -p nexa --all-targets -- -D warnings` clean; `cargo fmt` clean.

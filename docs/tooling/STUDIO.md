@@ -1,10 +1,10 @@
-# Nexa Studio (Workstream 6 / Phase 10 10F)
+# Nexa Studio (Workstream 6 / Phase 10 10F + Stage L3 Phase 11F)
 
-Status: staged implementation (Phase 10 10F). Normative sources:
+Status: staged implementation (Phase 10 10F + Stage L3 Phase 11F). Normative sources:
 `PREVIEW_ARCHITECTURE.md` §4 (shared preview contract), §5 (sandbox),
-§5.4 (viewer boundary), §7 W6 row; the 10A design contract (D-10 +
-handoff); ADR-0031/0032/0033; `docs/ui/WEB_VIEWER.md` §3 (trust
-boundary + server hardening).
+§5.4 (viewer boundary), §7 W6 row; `LSP_DEBUGGER_PROFILER.md` §3.4;
+the 10A design contract (D-10 + handoff); ADR-0031/0032/0033/0043/0045;
+`docs/ui/WEB_VIEWER.md` §3 (trust boundary + server hardening).
 
 Implementation: `tools/nexa-preview/src/studio.rs` (bundle generator) +
 `compiler/nexa/src/file_mode.rs::cmd_studio` (session assembly) +
@@ -35,8 +35,8 @@ state-mutation triggers (OQ-PRV-02 OPEN).
 | State inspector | `nexa.ui.state-inspector/v1` state entries (read-only; session-local snapshots only — no network inspector protocol) |
 | TUI output viewer | `frame.txt` (10B frame text) |
 | SVG viewer | The 10E consumer contract (sanitized SVG; provenance comment + mode badge preserved) |
-| Recovery history | **Not available** — NACR / recovery engine is Phase 11; no history is fabricated |
-| Editor (LSP) | **Not available** — full LSP-backed editor integration is Phase 11; the code view is a basic read-only projection |
+| Recovery history | `nexa.studio.recovery/v1` (Stage L3) — real `nexa.nacr.audit/v1` records read from `.nexa/agent-tx/audit.jsonl` (read-only, HTML-escaped, bounded to last 128 entries); renders an honest empty state when absent or empty and never fabricates entries |
+| Editor (LSP) | `nexa.studio.lsp/v1` (Stage L3) — real Stage L1+L2 capability matrix projected from `nexa-lsp::LspServer::build_capabilities_json()` (`nexa lsp` over `stdio`, no TCP, `dap_server: false`); the Studio code view remains strictly read-only (`OQ-UI-22`, `OQ-PRV-02` OPEN) |
 | Provenance & open items | The `nexa.preview.provenance/v1` envelope + the OPEN-question register |
 
 ## 3. CLI
@@ -86,9 +86,7 @@ concurrency. See `docs/ui/WEB_VIEWER.md` §3 for the layered details.
 
 ## 6. Deferred and OPEN (recorded, not resolved)
 
-- **Phase 11:** LSP-backed editor integration (the code view is basic and
-  read-only), NACR / recovery engine (the recovery panel says "not
-  available" and fabricates nothing), the agent API.
+- **Stage L3 delivered (Phase 11F):** Recovery History reads real `.nexa/agent-tx/audit.jsonl` (`nexa.nacr.audit/v1`) with an honest empty state when absent (never fabricated); Editor (LSP) projects the real Stage L1+L2 `nexa lsp` capability matrix over `nexa.studio.lsp/v1`. In-browser code mutation, network inspector endpoints, DAP (Stage D2), and live UI state debugging remain explicitly unimplemented (`ADR-0045`).
 - **OPEN OQs (unchanged):** OQ-UI-21 (workflow), OQ-UI-22 (inspector
   transport/authorization — Studio stays session-local; no Studio
   endpoint protocol is chosen), OQ-UI-23 (fixture codecs/selectors —
