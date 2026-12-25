@@ -8,3 +8,6 @@ tools/oq-txt-02/target/
 
 # Phase 09 9E-impl: vendored text-stack build outputs (crates are workspace-excluded)
 vendor/text-shaper/**/target/
+
+# Phase 11 11C (NACR Stage D): isolated partial build metadata (never production)
+.nexa/partial/

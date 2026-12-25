@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use nexa_ast::Surface;
 use nexa_codegen::{
@@ -25,6 +26,7 @@ use nexa_source::SourceMap;
 use crate::graph::PackageGraph;
 use crate::harness::inject_harness;
 use crate::manifest::BuildError;
+use crate::profiler::BuildPhaseTimingsMs;
 use crate::units::{BuildTarget, LoadedUnits, TargetKind, load_units};
 
 /// What to produce for a compilation.
@@ -71,6 +73,8 @@ pub struct CompileSettings {
     pub emit_c_path: Option<PathBuf>,
     /// Keep temporary build files.
     pub keep_temps: bool,
+    /// Emit `nexa.debug.map/v1` JSON manifest in [`CompileSuccess::debug_map_json`].
+    pub emit_debug_map: bool,
     /// Reproducible-build mode.
     pub reproducible: bool,
     /// `SOURCE_DATE_EPOCH` override.
@@ -126,6 +130,10 @@ pub struct CompileSuccess {
     pub function_count: usize,
     /// Loaded source units (for follow-up queries).
     pub sources: SourceMap,
+    /// Deterministic `nexa.debug.map/v1` JSON manifest (when generated).
+    pub debug_map_json: Option<String>,
+    /// Wall-clock phase timings in milliseconds (host-specific telemetry, never cached).
+    pub timings: BuildPhaseTimingsMs,
 }
 
 /// Compilation failure with renderable diagnostics.
@@ -285,6 +293,31 @@ pub fn compile_target(
     target: &BuildTarget,
     settings: &CompileSettings,
 ) -> Result<CompileSuccess, CompileFailure> {
+    // Fail closed if any package in the graph declares `[[build_extensions]]`
+    // (`PLUGIN_SECURITY.md §2.1`, `ADR-0010`, `ADR-0046`): Wasmtime/WASI 0.3
+    // execution is optional and not vendored in this offline build, and build
+    // extensions must never silently execute native code or be silently skipped.
+    let mut ext_errors = Vec::new();
+    for node in &graph.packages {
+        for ext in &node.manifest.build_extensions {
+            ext_errors.push(BuildError::plain(
+                crate::codes::E0846,
+                format!(
+                    "build extension `{}` in package `{}` cannot execute: Wasmtime/WASI 0.3 plugin hosting is optional and not vendored in this offline build (`ADR-0046`, `OQ-PLG-01`); prefer declarative `[[nidl]]` / `[[assets]]` rules or run `nexa plugin verify`",
+                    ext.id, node.manifest.name
+                ),
+                Some(&node.manifest.manifest_path),
+            ));
+        }
+    }
+    if !ext_errors.is_empty() {
+        return Err(CompileFailure::Build(ext_errors));
+    }
+
+    let t_total = Instant::now();
+    let mut timings = BuildPhaseTimingsMs::default();
+
+    let t_lex = Instant::now();
     let mut sources = SourceMap::new();
     let loaded: LoadedUnits = load_units(
         graph,
@@ -294,6 +327,7 @@ pub fn compile_target(
         &mut sources,
     )
     .map_err(|e| CompileFailure::Build(vec![e]))?;
+    timings.lex_parse = t_lex.elapsed().as_secs_f64() * 1000.0;
     if loaded.diagnostics.has_errors() {
         return Err(CompileFailure::diag(loaded.diagnostics, sources));
     }
@@ -302,6 +336,7 @@ pub fn compile_target(
     let config = analysis_config(graph, settings, &root_features);
     let surface = root_surface(graph, settings);
 
+    let t_sema = Instant::now();
     let mut analysis: AnalysisOutput =
         nexa_sema::analyze_full_with_config(loaded.units, &mut sources, surface, &config);
     if analysis.diagnostics.has_errors() {
@@ -337,10 +372,12 @@ pub fn compile_target(
         }
         analysis = reanalysis;
     }
+    timings.sema = t_sema.elapsed().as_secs_f64() * 1000.0;
 
     let function_count = analysis.model.functions.len();
 
     if settings.emit == EmitRequest::Check {
+        timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
         return Ok(CompileSuccess {
             artifact_path: None,
             sha256: None,
@@ -350,9 +387,12 @@ pub fn compile_target(
             warnings: Vec::new(),
             function_count,
             sources,
+            debug_map_json: None,
+            timings,
         });
     }
 
+    let t_hir = Instant::now();
     let (hir, hir_diags) = lower_to_hir(&analysis);
     if hir_diags.has_errors() {
         return Err(CompileFailure::diag(hir_diags, sources));
@@ -361,7 +401,9 @@ pub fn compile_target(
     if hir_ver.has_errors() {
         return Err(CompileFailure::diag(hir_ver, sources));
     }
+    timings.hir_and_verify = t_hir.elapsed().as_secs_f64() * 1000.0;
     if settings.emit == EmitRequest::Hir {
+        timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
         return Ok(CompileSuccess {
             artifact_path: None,
             sha256: None,
@@ -371,13 +413,18 @@ pub fn compile_target(
             warnings: Vec::new(),
             function_count,
             sources,
+            debug_map_json: None,
+            timings,
         });
     }
 
+    let t_mir = Instant::now();
     let opt_level = settings.effective_opt_level();
     let (verified, opt_stats) = compile_hir_to_verified_mir(&hir, opt_level)
         .map_err(|diags| CompileFailure::diag(diags, sources.clone()))?;
+    timings.mir_and_verify = t_mir.elapsed().as_secs_f64() * 1000.0;
     if settings.emit == EmitRequest::Mir {
+        timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
         return Ok(CompileSuccess {
             artifact_path: None,
             sha256: None,
@@ -387,6 +434,8 @@ pub fn compile_target(
             warnings: Vec::new(),
             function_count,
             sources,
+            debug_map_json: None,
+            timings,
         });
     }
 
@@ -456,6 +505,7 @@ pub fn compile_target(
     cg_opts.debug_info = settings.debug_info();
     cg_opts.line_directives = settings.line_directives;
     cg_opts.strip = settings.strip;
+    cg_opts.emit_debug_map = settings.emit_debug_map;
     cg_opts.sanitizers = settings.sanitizers.clone();
     cg_opts.cc = settings.cc.clone();
     cg_opts.link_args = settings.link_args.clone();
@@ -470,8 +520,11 @@ pub fn compile_target(
     cg_opts.runtime_profile = runtime_profile;
 
     if settings.emit == EmitRequest::C {
+        let t_cg = Instant::now();
         match nexa_codegen_c::emit_c11(&verified, &sources, &cg_opts) {
             Ok((c_src, _warnings)) => {
+                timings.codegen_c = t_cg.elapsed().as_secs_f64() * 1000.0;
+                timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
                 return Ok(CompileSuccess {
                     artifact_path: None,
                     sha256: None,
@@ -481,6 +534,8 @@ pub fn compile_target(
                     warnings: Vec::new(),
                     function_count,
                     sources,
+                    debug_map_json: None,
+                    timings,
                 });
             }
             Err(diags) => return Err(CompileFailure::diag(diags, sources)),
@@ -489,16 +544,23 @@ pub fn compile_target(
 
     let backend = C11Backend;
     match backend.emit_and_link(&verified, &sources, &cg_opts) {
-        Ok(out) => Ok(CompileSuccess {
-            artifact_path: Some(out.artifact_path),
-            sha256: Some(out.sha256),
-            metadata: Some(out.metadata),
-            text: None,
-            tests,
-            warnings: out.warnings,
-            function_count,
-            sources,
-        }),
+        Ok(out) => {
+            timings.codegen_c = out.codegen_c_ms;
+            timings.cc_and_link = out.cc_link_ms;
+            timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
+            Ok(CompileSuccess {
+                artifact_path: Some(out.artifact_path),
+                sha256: Some(out.sha256),
+                metadata: Some(out.metadata),
+                text: None,
+                tests,
+                warnings: out.warnings,
+                function_count,
+                sources,
+                debug_map_json: out.debug_map_json,
+                timings,
+            })
+        }
         Err(diags) => Err(CompileFailure::diag(diags, sources)),
     }
 }

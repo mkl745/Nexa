@@ -45,3 +45,17 @@ This directory records major architectural decisions for **Nexa** made during Ph
 | [ADR-0031](ADR-0031-preview-trust-model-and-mandatory-mode-labelling.md) | Preview Trust Model and Mandatory Mode Labelling (`nexa.preview.provenance/v1`) | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1) |
 | [ADR-0032](ADR-0032-shared-preview-contract.md) | Shared Preview Contract — One Pipeline, Declared Subset (`nexa.preview.subset/v1`), Deterministic Envelope | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1, W2–W7) |
 | [ADR-0033](ADR-0033-preview-sandbox-boundary-and-resource-limits.md) | Preview Sandbox Boundary and Deterministic Resource Limits | **Accepted (Phase 10 W1 design)** | Phase 10 (10A/W1, W2/W4/W5/W7) |
+| [ADR-0034](ADR-0034-core-ownership-debt-before-semantic-editing.md) | Resolve Core Ownership Safety Debt Before Semantic Editing | **Accepted for P0.1 only** (later items Proposed/gated) | Phase 10.5, Phase 11 (`ADR-0034` gate) |
+| [ADR-0035 (Core)](ADR-0035-core-owned-event-transfer.md) | Owned Event Transfer on Generated-Closure Dispatch | **Accepted for P0.2 only** | Phase 10.5 (P0.2) |
+| [ADR-0035 (Renderer)](ADR-0035-native-pixel-renderer-workstream.md) | Add a Native Android Pixel Renderer as an Independent Workstream *(pre-existing dual ADR-0035 number)* | **Accepted for Phase 10.5i only** | Phase 10.5i |
+| [ADR-0036](ADR-0036-one-shot-ui-state-closure-cleanup.md) | One-Shot UI State Closure Environment Cleanup | **Accepted for P0.3 only** | Phase 10.5 (P0.3) |
+| [ADR-0037](ADR-0037-partial-move-remainder-cleanup.md) | Partial-Move Remainder Cleanup for Static Aggregate Paths (P1.1) | **Accepted for Phase 10.5e / P1.1 only** | Phase 10.5e |
+| [ADR-0038](ADR-0038-owned-reassignment-drop-before-write.md) | Drop Initialized Owned Values Before Supported Reassignment (P1.2) | **Accepted for Phase 10.5f / P1.2 only** | Phase 10.5f |
+| [ADR-0039](ADR-0039-ordinary-owned-clone.md) | Ordinary `.clone()` for Supported Owned Types (P2) | **Accepted for Phase 10.5g / ordinary `.clone()` only** | Phase 10.5g |
+| [ADR-0040](ADR-0040-noncopy-state-update.md) | Bounded Non-Copy `State::update` (Phase 10.5h / 9B.1g) | **Accepted for Phase 10.5h / non-Copy `State::update` only** | Phase 10.5h / 9B.1g |
+| [ADR-0041](ADR-0041-agent-api-protocol-and-context-budgets.md) | Agent API Protocol, Versioned Schemas, and Context-Efficient Query Budgets | **Accepted (Phase 11A design)** | Phase 11 (W1, W2 / 11B) |
+| [ADR-0042](ADR-0042-semantic-editing-and-source-preservation.md) | Semantic Editing Contract, Comment Preservation, and ADR-0034 Core Write Gates | **Accepted (Phase 11A design)** | Phase 11 (W3 / 11D) |
+| [ADR-0043](ADR-0043-nacr-stages-partial-builds-and-repair-audit.md) | NACR Recovery Stages A–E, Closed Partial Build States, and Reversible Repair Audit | **Accepted (Phase 11A design)** | Phase 11 (W4 / 11C) |
+| [ADR-0044](ADR-0044-package-lockfile-v2-and-registry-trust-model.md) | Package Lockfile v2, Registry Protocol Trust Model, and Design-Only Registry Boundary | **Accepted (Phase 11A design)** | Phase 11 (W5, W6 / 11E) |
+| [ADR-0045](ADR-0045-lsp-dap-profiler-honest-capability-staging.md) | Staged LSP 3.17/3.18, Honest Debug-Info Boundary, and Profiler Capability Honesty | **Accepted (Phase 11A design)** | Phase 11 (W7 / 11F) |
+| [ADR-0046](ADR-0046-plugin-sandboxing-capabilities-and-revocation.md) | Wasm Component Model Plugin Sandboxing, Capability Broker, and Fail-Closed Revocation | **Accepted (Phase 11A design)** | Phase 11 (W9 / 11G) |

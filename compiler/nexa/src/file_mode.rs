@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use nexa_ast::Surface;
 use nexa_codegen::CodegenBackend as _;
@@ -36,6 +37,8 @@ struct FileOpts {
     output: Option<PathBuf>,
     emit: EmitKind,
     emit_meta: Option<PathBuf>,
+    debug_map: Option<PathBuf>,
+    timings: Option<PathBuf>,
     release: bool,
     opt_level: Option<OptLevel>,
     overflow: nexa_codegen::OverflowMode,
@@ -64,6 +67,8 @@ impl From<&GlobalOpts> for FileOpts {
             output: o.output.clone(),
             emit,
             emit_meta: o.emit_meta.clone(),
+            debug_map: o.debug_map.clone(),
+            timings: o.timings.clone(),
             release: o.release,
             opt_level: o.opt_level,
             overflow: o.overflow,
@@ -130,12 +135,52 @@ pub fn cmd_parse(input: &Path, opts: &GlobalOpts) -> ExitCode {
 
 pub fn cmd_check(input: &Path, opts: &GlobalOpts) -> ExitCode {
     let surface = opts.surface.unwrap_or(Surface::Compact);
+    if opts.keep_going {
+        return crate::repair_cli::run_file_keep_going_check(input, surface, opts.diag_format);
+    }
+    if opts.repair_mode == crate::repair_cli::RepairMode::Syntax
+        && let Err(code) = crate::repair_cli::apply_syntax_repair_single_file(
+            input,
+            surface,
+            "check",
+            opts.diag_format,
+        )
+    {
+        return code;
+    }
+    if opts.repair_mode == crate::repair_cli::RepairMode::Suggest {
+        return crate::repair_cli::run_file_repair_suggest(
+            input,
+            surface,
+            "check",
+            opts.diag_format,
+        );
+    }
+    let ws_root = crate::repair_cli::workspace_root_for_file(input);
     let Ok((mut sources, file, source)) = read_source(input) else {
         return ExitCode::from(2);
     };
     let parsed = parse(file, &source, surface);
     if parsed.diagnostics.has_errors() {
         emit_diagnostics(&parsed.diagnostics, &sources, opts.diag_format);
+        let rel = input
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| input.display().to_string());
+        let err_cnt = parsed
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let _ = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "check",
+            vec![rel],
+            err_cnt,
+            false,
+        );
         return ExitCode::from(1);
     }
     let unit = SourceUnit {
@@ -146,6 +191,23 @@ pub fn cmd_check(input: &Path, opts: &GlobalOpts) -> ExitCode {
     let (model, diagnostics) = nexa_sema::analyze(vec![unit], &mut sources, surface);
     emit_diagnostics(&diagnostics, &sources, opts.diag_format);
     if diagnostics.has_errors() {
+        let rel = input
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| input.display().to_string());
+        let err_cnt = diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let _ = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "check",
+            vec![rel],
+            err_cnt,
+            false,
+        );
         return ExitCode::from(1);
     }
     println!(
@@ -195,7 +257,161 @@ fn outline_items(
         .collect()
 }
 
-/// `nexa studio` — the staged developer interface (Workstream 6). Builds
+/// Projects real Stage L1+L2 LSP capabilities from `nexa_lsp::LspServer::build_capabilities_json()`
+/// into `nexa_preview::studio::LspEditorDoc` (Stage L3; strictly read-only, no TCP).
+fn project_lsp_editor_doc(
+    root_dir: &Path,
+    surface: Option<Surface>,
+) -> nexa_preview::studio::LspEditorDoc {
+    use nexa_preview::studio::{LspCapabilityDoc, LspEditorDoc};
+
+    let server = nexa_lsp::LspServer::new(nexa_lsp::ServerConfig {
+        root_dir: root_dir.to_path_buf(),
+        enable_formatting: true,
+        surface,
+    });
+    let caps_json = server.build_capabilities_json().to_canonical_string();
+    let Ok(val) = nexa_http::Value::parse(&caps_json) else {
+        return LspEditorDoc::stage_l1_l2_default();
+    };
+    let nexa_http::Value::Object(map) = val else {
+        return LspEditorDoc::stage_l1_l2_default();
+    };
+    let flag = |k: &str| -> bool { matches!(map.get(k), Some(nexa_http::Value::Bool(true))) };
+    let obj_present = |k: &str| -> bool { matches!(map.get(k), Some(nexa_http::Value::Object(_))) };
+
+    let mut capabilities = Vec::new();
+    capabilities.push(LspCapabilityDoc {
+        name: "textDocument/publishDiagnostics".to_string(),
+        status: "implemented (L1)".to_string(),
+        detail: "verbatim nexa-diag schema v1 codes and spans (on open/change/save)".to_string(),
+    });
+    if flag("documentSymbolProvider") || flag("workspaceSymbolProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/documentSymbol + workspace/symbol".to_string(),
+            status: "implemented (L1)".to_string(),
+            detail: "hierarchical AST items and bounded workspace symbol search".to_string(),
+        });
+    }
+    if flag("hoverProvider") || flag("definitionProvider") || flag("referencesProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/hover + definition + references".to_string(),
+            status: "implemented (L1)".to_string(),
+            detail: "SemanticModel types, ownership modes, and resolved sites".to_string(),
+        });
+    }
+    if obj_present("completionProvider")
+        || obj_present("signatureHelpProvider")
+        || flag("documentHighlightProvider")
+    {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/completion + signatureHelp + documentHighlight".to_string(),
+            status: "implemented (L2)".to_string(),
+            detail: "scope-aware identifiers, `.`/`:` triggers, and borrow/mut/take signatures"
+                .to_string(),
+        });
+    }
+    if obj_present("codeActionProvider") || obj_present("renameProvider") {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/codeAction + prepareRename + rename".to_string(),
+            status: "implemented (L2, gated)".to_string(),
+            detail: "T1 preferred / T2 review-required (never T3); approval-gated rename honoring ADR-0034 Core fences".to_string(),
+        });
+    }
+    if flag("inlayHintProvider")
+        || flag("documentFormattingProvider")
+        || flag("documentRangeFormattingProvider")
+    {
+        capabilities.push(LspCapabilityDoc {
+            name: "textDocument/inlayHint + formatting + rangeFormatting".to_string(),
+            status: "implemented (L2)".to_string(),
+            detail:
+                "Compact inferred types and trivia-preserving comment-conserving region formatting"
+                    .to_string(),
+        });
+    }
+
+    let mut unsupported = Vec::new();
+    if !flag("callHierarchyProvider") {
+        unsupported.push("callHierarchyProvider (false)".to_string());
+    }
+    if !flag("typeHierarchyProvider") {
+        unsupported.push("typeHierarchyProvider (false)".to_string());
+    }
+    if matches!(
+        map.get("semanticTokensProvider"),
+        Some(nexa_http::Value::Null) | None
+    ) {
+        unsupported.push("semanticTokensProvider (null)".to_string());
+    }
+    if !flag("codeLensProvider") {
+        unsupported.push("codeLensProvider (false)".to_string());
+    }
+    if !flag("executeCommandProvider") {
+        unsupported.push("executeCommandProvider (false)".to_string());
+    }
+    let dap_false = match map.get("experimental") {
+        Some(nexa_http::Value::Object(exp)) => {
+            matches!(
+                exp.get("dapServer"),
+                Some(nexa_http::Value::Bool(false)) | None
+            )
+        }
+        _ => true,
+    };
+    if dap_false {
+        unsupported.push("dapServer (false — Stage D2 deferred; ADR-0045)".to_string());
+        unsupported.push("nexaVariableInspection (false)".to_string());
+        unsupported.push("ownershipStateInspection (false)".to_string());
+        unsupported.push("uiStateDebugger (false — OQ-UI-22 & OQ-PRV-02 OPEN)".to_string());
+    }
+
+    LspEditorDoc {
+        server_command: format!("nexa lsp --root {}", root_dir.display()),
+        transport: "stdio JSON-RPC 2.0 (Content-Length framed; no TCP socket)".to_string(),
+        protocol_version: "LSP 3.17/3.18".to_string(),
+        read_only_studio_boundary: true,
+        dap_server: !dap_false,
+        capabilities,
+        unsupported_capabilities: unsupported,
+    }
+}
+
+/// Reads real NACR Stage E audit records from `<ws_root>/.nexa/agent-tx/audit.jsonl`
+/// (Stage L3). Returns `(entries, audit_present)` — never fabricates entries when absent.
+fn load_recovery_history(ws_root: &Path) -> (Vec<nexa_preview::studio::RecoveryEntryDoc>, bool) {
+    use nexa_preview::studio::RecoveryEntryDoc;
+
+    let audit_file = ws_root.join(".nexa/agent-tx/audit.jsonl");
+    if !audit_file.is_file() {
+        return (Vec::new(), false);
+    }
+    let Ok(store) = nexa_recovery::TxStore::open(ws_root) else {
+        return (Vec::new(), true);
+    };
+    let Ok(records) = store.read_audit(None) else {
+        return (Vec::new(), true);
+    };
+    const MAX_STUDIO_RECOVERY_ENTRIES: usize = 128;
+    let start = records.len().saturating_sub(MAX_STUDIO_RECOVERY_ENTRIES);
+    let entries = records[start..]
+        .iter()
+        .map(|r| RecoveryEntryDoc {
+            tx_id: r.tx_id.clone(),
+            timestamp_epoch: r.timestamp_epoch,
+            stage: r.stage.as_str().to_string(),
+            tier: r.tier.clone(),
+            trigger: r.trigger.clone(),
+            reason: r.reason.clone(),
+            user_approval_status: r.user_approval_status.as_str().to_string(),
+            rollback_state: r.rollback_state.as_str().to_string(),
+            changed_files: r.changes.iter().map(|c| c.path.clone()).collect(),
+        })
+        .collect();
+    (entries, true)
+}
+
+/// `nexa studio` — the staged developer interface (Workstream 6 / Stage L3). Builds
 /// the deterministic Studio bundle from existing structured surfaces and
 /// optionally serves it behind the §5.4 local boundary.
 pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
@@ -284,6 +500,22 @@ pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
     });
     let project = load_project_doc(&manifest_path, &mut push);
 
+    // 4b. Stage L3 feeds: real NACR audit log (`.nexa/agent-tx/audit.jsonl`, never fabricated)
+    //     and live `nexa lsp` Stage L1+L2 capability matrix (strictly read-only, no TCP).
+    let ws_root = if manifest_path.is_file() {
+        manifest_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        input
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    let (recovery_entries, recovery_audit_present) = load_recovery_history(&ws_root);
+    let lsp_editor = project_lsp_editor_doc(&ws_root, opts.surface);
+
     // 5. Preview evaluation (shared 10B pipeline) — optional component.
     let artifact;
     let mut eval_error: Option<String> = None;
@@ -346,6 +578,10 @@ pub fn cmd_studio(input: &Path, opts: &GlobalOpts) -> ExitCode {
         project,
         diagnostics_json: &diagnostics_json,
         build_steps: &steps,
+        recovery_entries: &recovery_entries,
+        recovery_audit_path: Some(".nexa/agent-tx/audit.jsonl"),
+        recovery_audit_present,
+        lsp_editor: Some(lsp_editor),
     }) {
         Ok(b) => b,
         Err(e) => {
@@ -480,14 +716,82 @@ fn static_analysis_artifact() -> nexa_preview::engine::PreviewArtifact {
 }
 
 pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
+    let t_total = Instant::now();
+    let mut timings = nexa_build::BuildPhaseTimingsMs::default();
     let opts = FileOpts::from(gopts);
     let surface = opts.surface.unwrap_or(Surface::Mixed);
+    let ws_root = crate::repair_cli::workspace_root_for_file(input);
+    let rel = input
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| input.display().to_string());
+    if gopts.allow_partial {
+        let report = nexa_build::BuildStateReport::new(
+            "build",
+            nexa_build::BuildState::PreviewOnly,
+            true,
+            nexa_build::DiagnosticSummary {
+                error_count: 1,
+                warning_count: 0,
+                failed_units: vec![rel.clone()],
+                skipped_units: Vec::new(),
+            },
+            Vec::new(),
+            vec![rel.clone()],
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        let _ = nexa_build::write_partial_manifest(&ws_root, &report);
+        eprintln!(
+            "error[E0850]: `nexa build --allow-partial` is forbidden; production builds require `COMPLETE`. build_state: PREVIEW_ONLY (release_eligible: false)"
+        );
+        return ExitCode::from(1);
+    }
+    if gopts.repair_mode == crate::repair_cli::RepairMode::Syntax
+        && let Err(code) = crate::repair_cli::apply_syntax_repair_single_file(
+            input,
+            surface,
+            "build",
+            gopts.diag_format,
+        )
+    {
+        return code;
+    }
+    if gopts.repair_mode == crate::repair_cli::RepairMode::Suggest {
+        return crate::repair_cli::run_file_repair_suggest(
+            input,
+            surface,
+            "build",
+            gopts.diag_format,
+        );
+    }
     let Ok((mut sources, file, source)) = read_source(input) else {
         return ExitCode::from(2);
     };
     let parsed = parse(file, &source, surface);
     if parsed.diagnostics.has_errors() {
         emit_diagnostics(&parsed.diagnostics, &sources, gopts.diag_format);
+        let err_cnt = parsed
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let report = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "build",
+            vec![rel],
+            err_cnt,
+            gopts.keep_going,
+        );
+        if gopts.diag_format == crate::DiagFormat::Text {
+            eprintln!(
+                "build_state: {} (release_eligible: {})",
+                report.build_state.as_str(),
+                report.release_eligible
+            );
+        }
         return ExitCode::from(1);
     }
     let unit = SourceUnit {
@@ -495,9 +799,32 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         module_path: Vec::new(),
         program: parsed.program,
     };
+    let t_sema = Instant::now();
     let analysis = analyze_full(vec![unit], &mut sources, surface);
+    timings.sema = t_sema.elapsed().as_secs_f64() * 1000.0;
     if analysis.diagnostics.has_errors() {
         emit_diagnostics(&analysis.diagnostics, &sources, gopts.diag_format);
+        let err_cnt = analysis
+            .diagnostics
+            .as_slice()
+            .iter()
+            .filter(|d| d.severity == nexa_diag::Severity::Error)
+            .count()
+            .max(1);
+        let report = crate::repair_cli::record_failed_partial_state(
+            &ws_root,
+            "build",
+            vec![rel],
+            err_cnt,
+            gopts.keep_going,
+        );
+        if gopts.diag_format == crate::DiagFormat::Text {
+            eprintln!(
+                "build_state: {} (release_eligible: {})",
+                report.build_state.as_str(),
+                report.release_eligible
+            );
+        }
         return ExitCode::from(1);
     }
 
@@ -522,6 +849,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         return ExitCode::from(1);
     }
 
+    let t_hir = Instant::now();
     let (hir, hir_diags) = lower_to_hir(&analysis);
     if hir_diags.has_errors() {
         emit_diagnostics(&hir_diags, &sources, gopts.diag_format);
@@ -532,6 +860,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         emit_diagnostics(&hir_ver, &sources, gopts.diag_format);
         return ExitCode::from(1);
     }
+    timings.hir_and_verify = t_hir.elapsed().as_secs_f64() * 1000.0;
     if opts.emit == EmitKind::Hir {
         let text = dump_crate(&hir);
         return write_text_output(opts.output.as_deref(), &text);
@@ -547,6 +876,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         BuildProfile::Release => OptLevel::O2,
     });
 
+    let t_mir = Instant::now();
     let (verified, opt_stats): (_, OptStats) = match compile_hir_to_verified_mir(&hir, opt_level) {
         Ok(pair) => pair,
         Err(diags) => {
@@ -554,6 +884,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    timings.mir_and_verify = t_mir.elapsed().as_secs_f64() * 1000.0;
 
     if opts.emit == EmitKind::Mir {
         let text = dump_mir(verified.program());
@@ -589,12 +920,13 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         .unwrap_or_else(|| default_output_path(input, &target, artifact_kind));
 
     let mut cg_opts = CodegenOptions::for_host(out_path, profile);
-    cg_opts.target = target;
+    cg_opts.target = target.clone();
     cg_opts.artifact_kind = artifact_kind;
     cg_opts.opt_level = opt_level;
     cg_opts.overflow = opts.overflow;
     cg_opts.line_directives = !opts.no_line_directives;
     cg_opts.strip = opts.strip;
+    cg_opts.emit_debug_map = opts.debug_map.is_some();
     cg_opts.sanitizers = opts.sanitizers.clone();
     cg_opts.cc = opts.cc.clone();
     cg_opts.link_args = opts.link_args.clone();
@@ -622,14 +954,61 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
             for w in &res.warnings {
                 eprintln!("warning: {w}");
             }
-            if let Some(meta_path) = &opts.emit_meta
-                && let Err(e) = fs::write(meta_path, res.metadata.to_json())
-            {
-                eprintln!(
-                    "nexa: failed to write metadata `{}`: {e}",
-                    meta_path.display()
+            timings.codegen_c = res.codegen_c_ms;
+            timings.cc_and_link = res.cc_link_ms;
+            timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
+            let is_debug_unstripped =
+                profile == BuildProfile::Debug && !opts.strip && !opts.no_line_directives;
+            if let Some(meta_path) = &opts.emit_meta {
+                if let Err(e) = fs::write(meta_path, res.metadata.to_json()) {
+                    eprintln!(
+                        "nexa: failed to write metadata `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+                if is_debug_unstripped
+                    && let Some(dbg_json) = &res.debug_map_json
+                    && let Err(e) =
+                        crate::debug_profile_cli::write_sibling_debug_map(meta_path, dbg_json)
+                {
+                    eprintln!(
+                        "nexa: failed to write debug map beside `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(dbg_path) = &opts.debug_map {
+                let Some(dbg_json) = &res.debug_map_json else {
+                    eprintln!("nexa: debug map unavailable (backend did not emit C11 debug map)");
+                    return ExitCode::from(1);
+                };
+                if let Err(e) = crate::debug_profile_cli::write_debug_map_file(dbg_path, dbg_json) {
+                    eprintln!(
+                        "nexa: failed to write debug map `{}`: {e}",
+                        dbg_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(timings_path) = &opts.timings {
+                let report = crate::debug_profile_cli::build_profile_report_from_single_file(
+                    gopts,
+                    &target,
+                    profile,
+                    source.as_bytes(),
+                    Some(&res.sha256),
+                    timings,
                 );
-                return ExitCode::from(2);
+                if let Err(e) = crate::debug_profile_cli::write_timings_file(timings_path, &report)
+                {
+                    eprintln!(
+                        "nexa: failed to write timings `{}`: {e}",
+                        timings_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
             }
             ExitCode::SUCCESS
         }

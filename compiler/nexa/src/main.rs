@@ -13,8 +13,12 @@
 //! - `doctor`  — check toolchain health
 //! - `targets` — list known compilation targets and their verification tier
 
+mod debug_profile_cli;
 mod file_mode;
 mod interop_cli;
+mod pkg_cli;
+mod plugin_cli;
+mod repair_cli;
 
 use std::env;
 use std::fs;
@@ -53,6 +57,8 @@ pub struct GlobalOpts {
     pub output: Option<PathBuf>,
     pub emit: Option<EmitRequest>,
     pub emit_meta: Option<PathBuf>,
+    pub debug_map: Option<PathBuf>,
+    pub timings: Option<PathBuf>,
     pub release: bool,
     pub profile_name: Option<String>,
     pub opt_level: Option<OptLevel>,
@@ -95,6 +101,9 @@ pub struct GlobalOpts {
     pub preview_port: Option<u16>,
     pub studio_serve: bool,
     pub studio_manifest: Option<PathBuf>,
+    pub repair_mode: repair_cli::RepairMode,
+    pub keep_going: bool,
+    pub allow_partial: bool,
 }
 
 impl Default for GlobalOpts {
@@ -106,6 +115,8 @@ impl Default for GlobalOpts {
             output: None,
             emit: None,
             emit_meta: None,
+            debug_map: None,
+            timings: None,
             release: false,
             profile_name: None,
             opt_level: None,
@@ -148,6 +159,9 @@ impl Default for GlobalOpts {
             preview_port: None,
             studio_serve: false,
             studio_manifest: None,
+            repair_mode: repair_cli::RepairMode::Off,
+            keep_going: false,
+            allow_partial: false,
         }
     }
 }
@@ -159,6 +173,12 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if let Some(code) = interop_cli::run(&raw) {
+        return code;
+    }
+    if let Some(code) = plugin_cli::run(&raw) {
+        return code;
+    }
+    if let Some(code) = pkg_cli::run(&raw) {
         return code;
     }
     match cmd {
@@ -212,6 +232,11 @@ fn main() -> ExitCode {
                 _ => unreachable!(),
             }
         }
+        "repair" => repair_cli::run_repair_cli(&raw[1..]),
+        "agent" => cmd_agent(&raw[1..]),
+        "lsp" => cmd_lsp(&raw[1..]),
+        "debug" => debug_profile_cli::cmd_debug(&raw[1..]),
+        "profile" => debug_profile_cli::cmd_profile(&raw[1..]),
         other => {
             eprintln!("nexa: unknown command `{other}`");
             print_help();
@@ -301,6 +326,16 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 i += 1;
                 let v = args.get(i).ok_or("`--emit-meta` requires a path")?;
                 opts.emit_meta = Some(PathBuf::from(v));
+            }
+            "--debug-map" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--debug-map` requires a path")?;
+                opts.debug_map = Some(PathBuf::from(v));
+            }
+            "--timings" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--timings` requires a path")?;
+                opts.timings = Some(PathBuf::from(v));
             }
             "--release" => opts.release = true,
             "--profile" => {
@@ -477,6 +512,15 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 opts.screenshot_format = v.clone();
             }
             "--all" => opts.all_clean = true,
+            "--repair" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("`--repair` requires off|syntax|suggest")?;
+                opts.repair_mode = repair_cli::RepairMode::parse(v)?;
+            }
+            "--keep-going" => opts.keep_going = true,
+            "--allow-partial" => opts.allow_partial = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown flag `{flag}`"));
             }
@@ -521,6 +565,8 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
         "--manifest" => opts.studio_manifest = Some(PathBuf::from(v)),
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
+        "--debug-map" => opts.debug_map = Some(PathBuf::from(v)),
+        "--timings" => opts.timings = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
         "--opt-level" => opts.opt_level = Some(parse_opt_level(v)?),
         "--overflow" => {
@@ -569,6 +615,7 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
                     .map_err(|_| format!("invalid `--viewport` `{v}`"))?,
             );
         }
+        "--repair" => opts.repair_mode = repair_cli::RepairMode::parse(v)?,
         other => return Err(format!("unknown flag `{other}`")),
     }
     Ok(())
@@ -715,6 +762,7 @@ fn build_system_options(opts: &GlobalOpts) -> Result<SystemOptions, ExitCode> {
     o.cc = opts.cc.clone();
     o.link_args = opts.link_args.clone();
     o.keep_temps = opts.keep_temps;
+    o.emit_debug_map = opts.debug_map.is_some();
     o.reproducible = !opts.no_repro;
     o.source_date_epoch = opts.source_date_epoch;
     o.features = opts.features.clone();
@@ -745,7 +793,7 @@ fn report_build_error(err: &BuildError, format: DiagFormat) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn emit_build_errors(errors: &[BuildError], format: DiagFormat) {
+pub(crate) fn emit_build_errors(errors: &[BuildError], format: DiagFormat) {
     match format {
         DiagFormat::Text => {
             for e in errors {
@@ -889,6 +937,36 @@ fn print_outcome_warnings(outcome: &TargetOutcome, opts: &GlobalOpts) {
 
 fn cmd_build(opts: &GlobalOpts) -> ExitCode {
     let input = project_input(opts.input.as_deref());
+    if opts.allow_partial {
+        // RECOVERY_ENGINE.md §5.1 / ADR-0043: production `nexa build` NEVER emits
+        // partial production binaries and NEVER exits 0 on non-COMPLETE build states.
+        let ws_root = if input.is_dir() {
+            input.canonicalize().unwrap_or_else(|_| input.clone())
+        } else {
+            repair_cli::workspace_root_for_file(&input)
+        };
+        let report = nexa_build::BuildStateReport::new(
+            "build",
+            nexa_build::BuildState::PreviewOnly,
+            true,
+            nexa_build::DiagnosticSummary {
+                error_count: 1,
+                warning_count: 0,
+                failed_units: vec![input.display().to_string()],
+                skipped_units: Vec::new(),
+            },
+            Vec::new(),
+            vec![input.display().to_string()],
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        let _ = nexa_build::write_partial_manifest(&ws_root, &report);
+        eprintln!(
+            "error[{}]: `nexa build --allow-partial` is forbidden; production builds require `COMPLETE` (use `nexa preview --allow-partial` for labeled partial preview). build_state: PREVIEW_ONLY (release_eligible: false)",
+            codes::E0850
+        );
+        return ExitCode::from(1);
+    }
     if !is_package_mode(&input) {
         let Some(file) = opts.input.clone() else {
             eprintln!("nexa: missing input file for `build`");
@@ -896,6 +974,23 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
         };
         return file_mode::cmd_build(&file, opts);
     }
+    if opts.repair_mode == repair_cli::RepairMode::Syntax {
+        let surface = opts.surface.unwrap_or(Surface::Compact);
+        for candidate in ["src/main.nx", "src/lib.nx"] {
+            let p = input.join(candidate);
+            if p.is_file()
+                && let Err(code) = repair_cli::apply_syntax_repair_single_file(
+                    &p,
+                    surface,
+                    "build",
+                    opts.diag_format,
+                )
+            {
+                return code;
+            }
+        }
+    }
+    let t_manifest = std::time::Instant::now();
     let system_opts = match build_system_options(opts) {
         Ok(o) => o,
         Err(code) => return code,
@@ -904,6 +999,9 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
         Ok(p) => p,
         Err(e) => return report_build_error(&e, opts.diag_format),
     };
+    if opts.repair_mode == repair_cli::RepairMode::Suggest {
+        return repair_cli::run_package_repair_suggest(&project, opts, "build");
+    }
     match sync_lockfile(&project, opts.locked) {
         Ok(_status) => {}
         Err(e) => return report_build_error(&e, opts.diag_format),
@@ -915,6 +1013,8 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let ws_root = project.root_dir().to_path_buf();
+    let pkg_name = project.root().manifest.name.clone();
     let system = System::new(project, system_opts);
     let emit = opts
         .emit
@@ -922,12 +1022,43 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
         .unwrap_or(EmitRequest::Artifact(ArtifactKind::Executable));
     let outcomes = match system.build(&select, &emit, opts.output.as_deref()) {
         Ok(o) => o,
-        Err(f) => return handle_compile_failure(f, opts.diag_format),
+        Err(f) => {
+            let err_count = match &f {
+                CompileFailure::Build(errs) => errs.len(),
+                CompileFailure::Diagnostics { diagnostics, .. } => diagnostics
+                    .as_slice()
+                    .iter()
+                    .filter(|d| d.severity == nexa_diag::Severity::Error)
+                    .count()
+                    .max(1),
+            };
+            let report = repair_cli::record_failed_partial_state(
+                &ws_root,
+                "build",
+                vec![pkg_name],
+                err_count,
+                opts.keep_going,
+            );
+            let code = handle_compile_failure(f, opts.diag_format);
+            if opts.diag_format == DiagFormat::Text {
+                eprintln!(
+                    "build_state: {} (release_eligible: {})",
+                    report.build_state.as_str(),
+                    report.release_eligible
+                );
+            }
+            return code;
+        }
     };
-    finish_artifacts(&outcomes, opts)
+    let manifest_ms = t_manifest.elapsed().as_secs_f64() * 1000.0;
+    finish_artifacts(&outcomes, opts, manifest_ms)
 }
 
-fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
+fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts, manifest_ms: f64) -> ExitCode {
+    let is_debug_unstripped = !opts.release
+        && !opts.strip
+        && !opts.no_line_directives
+        && !matches!(opts.profile_name.as_deref(), Some("release"));
     let mut code = ExitCode::SUCCESS;
     for outcome in outcomes {
         print_outcome_warnings(outcome, opts);
@@ -948,6 +1079,32 @@ fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
                     );
                     return ExitCode::from(2);
                 }
+                if is_debug_unstripped
+                    && let Some(dbg_json) = &outcome.debug_map_json
+                    && let Err(e) = debug_profile_cli::write_sibling_debug_map(meta_path, dbg_json)
+                {
+                    eprintln!(
+                        "nexa: failed to write debug map beside `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(dbg_path) = &opts.debug_map {
+                let Some(dbg_json) = &outcome.debug_map_json else {
+                    eprintln!(
+                        "nexa: debug map unavailable for `{}` (backend did not emit C11 debug map)",
+                        outcome.target.label()
+                    );
+                    return ExitCode::from(1);
+                };
+                if let Err(e) = debug_profile_cli::write_debug_map_file(dbg_path, dbg_json) {
+                    eprintln!(
+                        "nexa: failed to write debug map `{}`: {e}",
+                        dbg_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
             }
             let suffix = if artifact.status == CacheStatus::Restored {
                 " (cached)"
@@ -962,17 +1119,60 @@ fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
             );
         }
     }
+    if let Some(timings_path) = &opts.timings {
+        let report =
+            debug_profile_cli::build_profile_report_from_outcomes(opts, outcomes, manifest_ms);
+        if let Err(e) = debug_profile_cli::write_timings_file(timings_path, &report) {
+            eprintln!(
+                "nexa: failed to write timings `{}`: {e}",
+                timings_path.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
     code
 }
 
 fn cmd_check(opts: &GlobalOpts) -> ExitCode {
     let input = project_input(opts.input.as_deref());
+    if opts.keep_going {
+        let bare_dir = input.is_dir() && !input.join("nexa.toml").is_file();
+        if bare_dir || !is_package_mode(&input) {
+            let Some(path) = opts.input.clone() else {
+                eprintln!("nexa: missing input file for `check`");
+                return ExitCode::from(2);
+            };
+            let surface = opts.surface.unwrap_or(Surface::Compact);
+            return repair_cli::run_file_keep_going_check(&path, surface, opts.diag_format);
+        }
+        let project = match Project::load(&input, &opts.features, opts.all_features) {
+            Ok(p) => p,
+            Err(e) => return report_build_error(&e, opts.diag_format),
+        };
+        return repair_cli::run_package_keep_going_check(&project, opts);
+    }
     if !is_package_mode(&input) {
         let Some(file) = opts.input.clone() else {
             eprintln!("nexa: missing input file for `check`");
             return ExitCode::from(2);
         };
         return file_mode::cmd_check(&file, opts);
+    }
+    if opts.repair_mode == repair_cli::RepairMode::Syntax {
+        let surface = opts.surface.unwrap_or(Surface::Compact);
+        for candidate in ["src/main.nx", "src/lib.nx"] {
+            let p = input.join(candidate);
+            if p.is_file()
+                && let Err(code) = repair_cli::apply_syntax_repair_single_file(
+                    &p,
+                    surface,
+                    "check",
+                    opts.diag_format,
+                )
+            {
+                return code;
+            }
+        }
     }
     let system_opts = match build_system_options(opts) {
         Ok(o) => o,
@@ -982,6 +1182,9 @@ fn cmd_check(opts: &GlobalOpts) -> ExitCode {
         Ok(p) => p,
         Err(e) => return report_build_error(&e, opts.diag_format),
     };
+    if opts.repair_mode == repair_cli::RepairMode::Suggest {
+        return repair_cli::run_package_repair_suggest(&project, opts, "check");
+    }
     match sync_lockfile(&project, opts.locked) {
         Ok(_status) => {}
         Err(e) => return report_build_error(&e, opts.diag_format),
@@ -993,10 +1196,30 @@ fn cmd_check(opts: &GlobalOpts) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let ws_root = project.root_dir().to_path_buf();
+    let pkg_name = project.root().manifest.name.clone();
     let system = System::new(project, system_opts);
     let outcomes = match system.check(&select) {
         Ok(o) => o,
-        Err(f) => return handle_compile_failure(f, opts.diag_format),
+        Err(f) => {
+            let err_count = match &f {
+                CompileFailure::Build(errs) => errs.len(),
+                CompileFailure::Diagnostics { diagnostics, .. } => diagnostics
+                    .as_slice()
+                    .iter()
+                    .filter(|d| d.severity == nexa_diag::Severity::Error)
+                    .count()
+                    .max(1),
+            };
+            let _ = repair_cli::record_failed_partial_state(
+                &ws_root,
+                "check",
+                vec![pkg_name],
+                err_count,
+                false,
+            );
+            return handle_compile_failure(f, opts.diag_format);
+        }
     };
     let mut total = 0usize;
     for outcome in &outcomes {
@@ -1040,6 +1263,8 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         output: opts.output.clone(),
         emit: Some(EmitRequest::Artifact(ArtifactKind::Executable)),
         emit_meta: opts.emit_meta.clone(),
+        debug_map: None,
+        timings: None,
         release: opts.release,
         profile_name: opts.profile_name.clone(),
         opt_level: opts.opt_level,
@@ -1065,6 +1290,9 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         bin: opts.bin.clone(),
         filter: None,
         all_clean: false,
+        repair_mode: opts.repair_mode,
+        keep_going: opts.keep_going,
+        allow_partial: opts.allow_partial,
     };
     let system_opts = match build_system_options(&build_opts) {
         Ok(o) => o,
@@ -1465,13 +1693,30 @@ fn cmd_clean(opts: &GlobalOpts) -> ExitCode {
         Err(e) => return report_build_error(&e, opts.diag_format),
     };
     let target_root = project.target_root();
+    let mut cleaned_any = false;
     if target_root.exists() {
         if let Err(e) = fs::remove_dir_all(&target_root) {
             eprintln!("nexa: cannot remove `{}`: {e}", target_root.display());
             return ExitCode::from(2);
         }
         eprintln!("removed {}", target_root.display());
-    } else {
+        cleaned_any = true;
+    }
+    match repair_cli::clean_workspace_partial(project.root_dir()) {
+        Ok(true) => {
+            eprintln!(
+                "removed {}",
+                project.root_dir().join(".nexa/partial").display()
+            );
+            cleaned_any = true;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("nexa: cannot remove partial directory: {}", e.message);
+            return ExitCode::from(2);
+        }
+    }
+    if !cleaned_any {
         eprintln!("nothing to clean ({})", target_root.display());
     }
     if opts.all_clean {
@@ -1702,20 +1947,83 @@ fn evaluate_preview(
     }
 
     let config = PreviewConfig {
-        root_component: component,
+        root_component: component.clone(),
         root_props,
         fixture,
         mocks,
         viewport: opts.preview_viewport,
         ..PreviewConfig::default()
     };
-    let mut session = match PreviewSession::compile(&source, config) {
+    let mut used_partial_isolation = false;
+    let mut session = match PreviewSession::compile(&source, config.clone()) {
         Ok(s) => s,
         Err(diagnostics) => {
-            for d in &diagnostics {
-                eprintln!("nexa: {}: {}", d.kind.error_name(), d.message);
+            if opts.allow_partial {
+                match repair_cli::isolate_partial_preview_component(input, &source, &component) {
+                    Ok((clean_src, report)) => {
+                        used_partial_isolation = true;
+                        eprintln!(
+                            "nexa preview --allow-partial: build_state={} (release_eligible: {}, incomplete: true, badge: {})",
+                            report.build_state.build_state.as_str(),
+                            report.build_state.release_eligible,
+                            report
+                                .build_state
+                                .preview_badge
+                                .as_deref()
+                                .unwrap_or("STATIC ANALYSIS")
+                        );
+                        for o in &report.outcomes {
+                            if !o.previewable {
+                                if o.skipped_due_to.is_empty() {
+                                    eprintln!("  excluded failed component: {}", o.component);
+                                } else {
+                                    eprintln!(
+                                        "  excluded component: {} (skipped_due_to: [{}])",
+                                        o.component,
+                                        o.skipped_due_to.join(", ")
+                                    );
+                                }
+                            }
+                        }
+                        match PreviewSession::compile(&clean_src, config) {
+                            Ok(s) => s,
+                            Err(d2) => {
+                                for d in &d2 {
+                                    eprintln!("nexa: {}: {}", d.kind.error_name(), d.message);
+                                }
+                                return Err(ExitCode::from(1));
+                            }
+                        }
+                    }
+                    Err(boxed_err) => {
+                        let repair_cli::PartialPreviewIsolationFailure {
+                            report,
+                            diagnostics: iso_diags,
+                            sources: iso_sources,
+                        } = *boxed_err;
+                        emit_diagnostics(&iso_diags, &iso_sources, opts.diag_format);
+                        for o in &report.outcomes {
+                            if !o.skipped_due_to.is_empty() {
+                                eprintln!(
+                                    "nexa preview --allow-partial: component `{}` skipped_due_to: [{}]",
+                                    o.component,
+                                    o.skipped_due_to.join(", ")
+                                );
+                            }
+                        }
+                        eprintln!(
+                            "build_state: {} (release_eligible: false; root preview unavailable)",
+                            report.build_state.build_state.as_str()
+                        );
+                        return Err(ExitCode::from(1));
+                    }
+                }
+            } else {
+                for d in &diagnostics {
+                    eprintln!("nexa: {}: {}", d.kind.error_name(), d.message);
+                }
+                return Err(ExitCode::from(1));
             }
-            return Err(ExitCode::from(1));
         }
     };
     let mut artifact = session.render(opts.preview_ticks);
@@ -1763,6 +2071,9 @@ fn evaluate_preview(
             target = target.child(slot, key);
         }
         artifact = session.dispatch_event(target, kind, "[]");
+    }
+    if used_partial_isolation {
+        artifact.provenance.incomplete = true;
     }
     Ok(artifact)
 }
@@ -2101,10 +2412,195 @@ fn cmd_preview(input: &std::path::Path, opts: &GlobalOpts) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `nexa agent serve [--root <dir>] [--allow-writes] [--offline]` — start the
+/// read-only JSON-RPC 2.0 Agent API server over stdin/stdout NDJSON
+/// (`AGENT_API.md` §2.1). Logs go strictly to stderr; stdout carries only
+/// canonical JSON-RPC 2.0 responses; no TCP socket is bound.
+fn cmd_agent(args: &[String]) -> ExitCode {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        eprintln!(
+            "USAGE:\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline]\n\nOPTIONS:\n  --root <dir>      Workspace root directory (default: current directory)\n  --allow-writes    Enable ADR-0009/ADR-0034-gated write/refactor/patch/rollback operations\n  --offline         Force offline operation (default: enabled)\n  -h, --help        Show this help message"
+        );
+        return if args.is_empty() {
+            ExitCode::from(2)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+    if args[0] != "serve" {
+        eprintln!(
+            "nexa: unknown `agent` subcommand `{}` (expected `serve`)",
+            args[0]
+        );
+        return ExitCode::from(2);
+    }
+    let mut root: Option<PathBuf> = None;
+    let mut allow_writes = false;
+    let mut offline = true;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            eprintln!("USAGE:\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline]");
+            return ExitCode::SUCCESS;
+        } else if arg == "--allow-writes" {
+            allow_writes = true;
+            i += 1;
+        } else if arg == "--offline" {
+            offline = true;
+            i += 1;
+        } else if arg == "--root" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            };
+            root = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--root=") {
+            if val.is_empty() {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            }
+            root = Some(PathBuf::from(val));
+            i += 1;
+        } else {
+            eprintln!("nexa: unknown option `{arg}` for `nexa agent serve`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let workspace_root = match root {
+        Some(p) => p,
+        None => match env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                eprintln!("nexa: cannot determine current directory: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let config = nexa_agent::ServerConfig {
+        workspace_root,
+        allow_writes,
+        offline,
+    };
+    let mut server = match nexa_agent::AgentServer::new(config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nexa: agent serve: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    eprintln!(
+        "nexa agent serve: listening on stdio JSON-RPC 2.0 (mode={}, root={})",
+        if allow_writes {
+            "write_enabled"
+        } else {
+            "read_only"
+        },
+        server.boundary().root().display()
+    );
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    if let Err(e) = server.serve_streams(&mut reader, &mut writer) {
+        eprintln!("nexa: agent serve io error: {e}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+/// `nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed]` —
+/// start the LSP 3.17/3.18 JSON-RPC 2.0 language server strictly over stdio
+/// (`LSP_DEBUGGER_PROFILER.md §3.1`, `ADR-0045`). Never binds a TCP socket.
+fn cmd_lsp(args: &[String]) -> ExitCode {
+    let mut root: Option<PathBuf> = None;
+    let mut enable_formatting = true;
+    let mut surface: Option<Surface> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" || arg == "help" {
+            eprintln!(
+                "USAGE:\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed]\n\nOPTIONS:\n  --root <dir>                  Workspace root directory (default: current directory)\n  --no-formatting               Disable trivia-preserving formatting (advertises documentFormattingProvider: false)\n  --surface <compact|pro|mixed> Override surface syntax detection\n  -h, --help                    Show this help message"
+            );
+            return ExitCode::SUCCESS;
+        } else if arg == "--no-formatting" {
+            enable_formatting = false;
+            i += 1;
+        } else if arg == "--root" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            };
+            root = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--root=") {
+            if val.is_empty() {
+                eprintln!("nexa: `--root` requires a directory path");
+                return ExitCode::from(2);
+            }
+            root = Some(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--surface" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("nexa: `--surface` requires compact|pro|mixed");
+                return ExitCode::from(2);
+            };
+            surface = match val.as_str() {
+                "compact" => Some(Surface::Compact),
+                "pro" => Some(Surface::Pro),
+                "mixed" => Some(Surface::Mixed),
+                other => {
+                    eprintln!("nexa: invalid `--surface` `{other}` (expected compact|pro|mixed)");
+                    return ExitCode::from(2);
+                }
+            };
+            i += 2;
+        } else {
+            eprintln!("nexa: unknown option `{arg}` for `nexa lsp`");
+            return ExitCode::from(2);
+        }
+    }
+
+    let root_dir = match root {
+        Some(p) => p,
+        None => match env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                eprintln!("nexa: cannot determine current directory: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let config = nexa_lsp::ServerConfig {
+        root_dir,
+        enable_formatting,
+        surface,
+    };
+    match nexa_lsp::run_stdio_server(config) {
+        Ok(nexa_lsp::ServerExitCode::Clean) => ExitCode::SUCCESS,
+        Ok(nexa_lsp::ServerExitCode::Abnormal) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("nexa: lsp stdio error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [OPTIONS]   (deterministic TUI preview)
-  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list|compat <path> [--verify|--target-nexa <ver>|--framework-ver <v>|--require-verified|--registry-json|--json]
+  nexa fetch [--locked|--offline|--frozen] [--target triple] [--registry alias=file://...] [--json] [path]
+  nexa update [pkg] [--dry-run] [--minimal-versions] [--allow-recent] [--deny-yanked] [--registry alias=file://...] [--json] [path]
+  nexa vendor [--out dir] [--locked|--offline|--frozen] [--target triple] [--registry alias=file://...] [--json] [path]
+  nexa audit [--deps|--unsafe|--licenses|--permissions|--plugins] [--deny-vulnerable] [--registry alias=file://...] [--json] [path]
+  nexa plugin list|info|verify|trust|revoke [args] [--json] (optional --features plugins; default fails closed E0846)
+  nexa query <deps|targets|symbols> [--features a,b] [--all-features] [--target triple] [--path file] [--registry alias=file://...] [--json] [path]
+  nexa compat check|manifest [path] [--target-edition <ed>] [--target-compiler <ver>] [--target <triple>] [--adapters <dir>] [--registry alias=file://...] [--emit-manifest] [--json]
+  nexa migrate [path] --check|--dry-run|--apply [--approve] [--to-edition <ed>] [--target <triple>] [--json] | rollback <tx_id> [path] [--json]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)
+  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed] (LSP 3.17/3.18 over stdio; no TCP)\n  nexa debug --status [--json] (Stage D1 debugger capability status; DAP not implemented -> E0847)\n  nexa profile --build|cpu|heap|ui [OPTIONS] (Stage P1 honest build telemetry & Linux perf CPU profiling)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --debug-map <path>                Write deterministic nexa.debug.map/v1 JSON\n  --timings <path>                  Write host-specific nexa.profile.build/v1 JSON timings\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
   --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
                                     desktop) or WIDTHxHEIGHT dp (default phone)
   --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|

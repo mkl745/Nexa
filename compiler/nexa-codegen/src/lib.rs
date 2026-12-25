@@ -214,6 +214,8 @@ pub struct CodegenOptions {
     pub line_directives: bool,
     /// Strip symbols from executables / shared libraries after linking.
     pub strip: bool,
+    /// Emit deterministic `nexa.debug.map/v1` JSON in [`CodegenOutput::debug_map_json`].
+    pub emit_debug_map: bool,
     /// Sanitizers to enable.
     pub sanitizers: Vec<Sanitizer>,
     /// Final output artifact path.
@@ -263,6 +265,7 @@ impl CodegenOptions {
             debug_info,
             line_directives: true,
             strip,
+            emit_debug_map: false,
             sanitizers: Vec::new(),
             output_path,
             cc: None,
@@ -413,6 +416,12 @@ pub struct CodegenOutput {
     pub metadata: ArtifactMetadata,
     /// Any warnings produced during compilation/linking.
     pub warnings: Vec<String>,
+    /// Deterministic `nexa.debug.map/v1` JSON manifest (when generated).
+    pub debug_map_json: Option<String>,
+    /// Wall-clock milliseconds spent in C11 emission (host-specific telemetry).
+    pub codegen_c_ms: f64,
+    /// Wall-clock milliseconds spent in host C compiler & linker (host-specific telemetry).
+    pub cc_link_ms: f64,
 }
 
 /// Stable internal contract implemented by every Nexa native backend (`ADR-0003`).

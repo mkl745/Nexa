@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+pub mod compat;
+
 pub use nexa_diag::{Diagnostic, Diagnostics, Stage};
 pub use nexa_source::Span;
 

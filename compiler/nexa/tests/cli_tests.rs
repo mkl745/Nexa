@@ -1288,9 +1288,13 @@ utils = { path = "../utils" }
     assert!(html.contains("helper"), "symbol outline shown");
     assert!(html.contains("count"), "state inspector shown");
     assert!(html.contains("preview evaluate"), "build step shown");
-    // Honesty: Phase 11 deferrals are marked, never faked.
-    assert!(html.contains("NACR / recovery engine is Phase 11"));
-    assert!(html.contains("LSP-backed editor integration is Phase 11"));
+    // Honesty (Stage L3): real NACR audit history (honest empty state when absent, never fabricated)
+    // and real Stage L1+L2 LSP capability matrix (Studio stays read-only; DAP deferred).
+    assert!(html.contains("No NACR recovery audit log found"));
+    assert!(html.contains("fabricates none"));
+    assert!(html.contains("nexa lsp --root"));
+    assert!(html.contains("textDocument/publishDiagnostics"));
+    assert!(html.contains("dapServer (false"));
     // Untrusted content escaped; page script-free.
     assert!(!html.contains("<script"), "no scripts in studio page");
     assert!(!html.contains("<b>bold</b>"), "content must be escaped");

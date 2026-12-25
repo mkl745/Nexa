@@ -4,11 +4,13 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+mod debug_map;
 mod emit;
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use nexa_codegen::{
     ArtifactMetadata, CodegenBackend, CodegenOptions, CodegenOutput, E_LINK, TargetSpec,
@@ -18,7 +20,24 @@ use nexa_diag::{Diagnostic, Diagnostics, Stage};
 use nexa_mir::VerifiedMir;
 use nexa_source::SourceMap;
 
+pub use debug_map::{
+    DEBUG_MAP_SCHEMA_V1, DebugMapManifest, DebugSymbolEntry, SourceToCLine, build_debug_map,
+};
 pub use emit::emit_c11;
+
+/// Emits strict ISO C11 source together with a deterministic [`DebugMapManifest`].
+///
+/// # Errors
+/// Returns [`Diagnostics`] if C11 emission fails.
+pub fn emit_c11_with_debug_map(
+    mir: &VerifiedMir,
+    sources: &SourceMap,
+    options: &CodegenOptions,
+) -> Result<(String, Vec<String>, DebugMapManifest), Diagnostics> {
+    let (c_src, exported_symbols) = emit_c11(mir, sources, options)?;
+    let map = build_debug_map(mir, sources, &c_src, options);
+    Ok((c_src, exported_symbols, map))
+}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -43,7 +62,19 @@ impl CodegenBackend for C11Backend {
         sources: &SourceMap,
         options: &CodegenOptions,
     ) -> Result<CodegenOutput, Diagnostics> {
+        let t_cg = Instant::now();
         let (c_src, exported_symbols) = emit_c11(mir, sources, options)?;
+        let codegen_c_ms = t_cg.elapsed().as_secs_f64() * 1000.0;
+
+        let should_build_debug_map = options.emit_debug_map
+            || (options.profile == nexa_codegen::BuildProfile::Debug
+                && options.line_directives
+                && !options.strip);
+        let debug_map_json = if should_build_debug_map {
+            Some(build_debug_map(mir, sources, &c_src, options).to_json())
+        } else {
+            None
+        };
 
         if let Some(c_out) = &options.emit_c_path {
             if let Some(parent) = c_out.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -95,7 +126,9 @@ impl CodegenBackend for C11Backend {
             })?;
         }
 
+        let t_link = Instant::now();
         let link_res = compile_c_artifact(&toolchain, &temp_c, options);
+        let cc_link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
         if options.emit_c_path.is_none() && !options.keep_temps {
             let _ = fs::remove_file(&temp_c);
             if let Some(dir) = &scratch_dir {
@@ -155,6 +188,9 @@ impl CodegenBackend for C11Backend {
             emitted_c: Some(c_src),
             metadata,
             warnings,
+            debug_map_json,
+            codegen_c_ms,
+            cc_link_ms,
         })
     }
 }

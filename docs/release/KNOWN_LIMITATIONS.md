@@ -694,3 +694,259 @@ pipeline (`docs/ui/SVG_PREVIEW.md` §8). Documented limitations:
   carried on every artifact.
 - The same 10B limitation set applies (keyed `view for` E0913 unlowerable —
   respected, not worked around; mock/fixture/inspector OPEN items unchanged).
+
+## Phase 11B read-only Agent API & Context-Efficient Operations
+
+`nexa agent serve` and `compiler/nexa-agent` implement the Phase 11B read-only
+JSON-RPC 2.0 stdio server (`docs/tooling/AGENT_API.md`). Documented limitations
+and boundaries:
+
+- **Read-only in 11B; write/refactor/patch operations remain deferred to 11C/11D.**
+  All mutating methods (`edit/refactor`, `patch/preview`, `patch/apply`,
+  `patch/rollback`) fail deterministically with `AGT_WRITES_DISABLED` (`-32003`)
+  in default `read_only` mode and `AGT_UNSUPPORTED_CAPABILITY` (`-32011`) when
+  `--allow-writes` is passed in 11B. `build/incremental` with `repair: "syntax"`
+  also fails with `AGT_WRITES_DISABLED`.
+- **Strictly stdio JSON-RPC 2.0; no TCP listener or Unix domain socket.**
+  No network port is opened; shared warm LSP/Agent socket transport remains OPEN
+  under `OQ-AGT-01`.
+- **Frozen front end untouched; diagnostics & overlays consume public AST/sema
+  APIs only.** `compiler/nexa-parser`, `compiler/nexa-sema`, and
+  `compiler/nexa-hir` remain completely unmodified.
+- **Preview requests remain read-only and deterministic.** `preview/request`
+  reuses `nexa-preview` SVG sanitization and redacted `nexa.ui.state-inspector/v1`
+  with mandatory `SIMULATED PREVIEW` / `STATIC ANALYSIS` badges; `OQ-UI-22`,
+  `OQ-UI-23`, and `OQ-PRV-01..04` remain explicitly OPEN.
+- **No git-revision diffing in `symbols/changed`.** In 11B, `symbols/changed`
+  compares explicit `baseline_files` or an in-session `baseline_digest` cached in
+  the bounded per-server `baseline_cache` (up to 32 snapshots); git-revision and
+  `.nexa/agent-tx/` baseline resolution land in Phase 11C/11D.
+
+## Phase 11C NACR Recovery Stages A–E (`compiler/nexa-recovery`, `compiler/nexa-build`, CLI)
+
+Phase 11C implements the bounded safe subset of NACR across Stages A–E
+(`docs/compiler/RECOVERY_ENGINE.md`, `ADR-0043`) without modifying frozen
+`compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`. Honest
+documented limitations and open questions:
+
+- **Frozen front end untouched (`OQ-REC-02` remains OPEN).** Stage A/B/C operate
+  strictly over existing public APIs of `nexa-lexer`, `nexa-parser`, and
+  `nexa-sema`. Intra-package `--keep-going` isolates at package/target boundaries
+  and per-file parse boundaries (`isolate_source_files`); deeper per-module
+  partial `SemanticModel` extraction inside frozen `nexa-sema` remains explicitly
+  **OPEN** under `OQ-REC-02`.
+- **VCS tracking and GC policy for `.nexa/agent-tx/` (`OQ-REC-01` remains OPEN).**
+  `.nexa/partial/` is added to `.gitignore` and cleaned by `nexa clean`, while
+  `.nexa/agent-tx/` snapshots and `audit.jsonl` are preserved on disk across
+  `nexa clean`. Whether `.nexa/agent-tx/` should be git-ignored by default or
+  optionally committed in team repositories, and snapshot retention/GC policy,
+  remain explicitly **OPEN** under `OQ-REC-01`.
+- **Bounded deterministic `T1` syntax ruleset.** `--repair=syntax` applies only
+  unambiguous deterministic syntax fixes (`confidence >= 0.95`: unclosed
+  delimiters/comments, Pro missing `;`, match-arm `=>`, list commas, non-NFC
+  identifiers) and refuses to touch string literals or security-sensitive regions
+  (`unsafe`, FFI, auth/authz/crypto/payments/persistence/concurrency). Unfixable
+  errors always remain errors and exit non-zero; arbitrary grammar synthesis is
+  not implemented or claimed.
+- **No automated `T2` or `T3` semantic edits.** Stage B `T2` suggestions are
+  strictly advisory and require explicit `--approve` / `--approval-token` via
+  `nexa repair apply`; `T3` (auth/authz/crypto/payments/persistence/concurrency/
+  `unsafe`/FFI/`E0401`–`E0421`/`E0501`–`E0503`/`E0601`–`E0603`/`E0920`) and
+  `ADR-0034` semantic-editing debt items are hard-blocked (`blocked_t3` /
+  `blocked_adr0034`).
+- **No production partial builds.** `DEGRADED`, `PREVIEW_ONLY`, and `FAILED`
+  never emit production artifacts, never write production `nexa-build::cas`,
+  always set `release_eligible: false`, and exit non-zero on `nexa build`
+  (`--allow-partial` is refused on `nexa build` with `E0850`).
+- **Agent API mutating write-gating (`patch/preview`, `patch/apply`,
+  `patch/rollback`, `build/incremental` syntax repair) remains deferred to 11D.**
+  In 11C, `preview/request` `allow_partial: true` integrates Stage C/D component
+  isolation, while `nexa agent serve` remains read-only by default (`11D` wires
+  `.nexa/agent-tx/` and `BuildState` into write-gated Agent RPC methods).
+- **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`,
+  `OQ-AGT-01`, `OQ-REC-01`, and `OQ-REC-02` remain explicitly **OPEN**.
+
+## Phase 11D Semantic Editing & Write-Gated Agent API (`compiler/nexa-edit`, `compiler/nexa-agent`, `compiler/nexa`)
+
+Phase 11D implements `compiler/nexa-edit` (all 7 semantic editing operations, lossless token-trivia overlay, ADR-0009/ADR-0034 gates, and `TxStore`-backed apply/rollback) and wires all 21 Agent API methods (including `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`, `symbols/changed(baseline_tx_id)`, and NACR `build/incremental(repair="suggest"|"syntax")`) behind `nexa agent serve --allow-writes`. Honest documented limitations and boundaries:
+
+- **Frozen front end untouched (`nexa-parser`, `nexa-sema`, `nexa-hir`).** `nexa-edit` builds `LosslessSourceIndex` read-only over `nexa-lexer`, `nexa-parser`, and `nexa-sema` (`ADR-0042 §2`).
+- **Whole-file `nexa fmt` still drops comments (`OQ-EDT-01` remains OPEN).** `compiler/nexa-format` is intentionally unmodified in 11D; `format_affected_region` in `nexa-edit` preserves 100% of comments and literals for localized formatting, while whole-file `nexa fmt` remains unchanged until `OQ-EDT-01` is resolved.
+- **`extract_function` scope & ADR-0034 Core fences (`OQ-EDT-02` remains OPEN).** `extract_function` supports pure synchronous Copy / explicit-borrow slices in Compact and Pro surfaces. Slices touching `State<T>`, `Shared`, `Mutex`, `RefCell`, `LocalCell`, `Box`, ownership-sensitive modes or non-Copy types, `async fn`/`.await`, `defer`, `return`/`break`/`continue`/`?`, UI `component` (`state`/`view`), `extern` blocks, multi-return borrow origins (`E0411`), or `unsafe` fail closed with `AGT_CORE_WRITE_GATED` (`-32006`) or `AGT_TIER3_BLOCKED` (`-32008`).
+- **Conservative `T1` vs `T2` tiering on declarations.** Adding a private (non-`pub`) declaration is `T1`; adding a `pub` declaration, renaming a symbol, or changing a type is `T2` and requires explicit `approved: true` or non-empty `approval_token` (`AGT_APPROVAL_REQUIRED`, `-32007`). `T3` edits (`extern "C"` / `#[repr(C)]` rename, `unsafe`, raw pointers, builtins, security-sensitive code) are always hard-blocked (`AGT_TIER3_BLOCKED`, `-32008`) even when an approval token is supplied.
+- **Manual user-edit protection on rollback.** `patch/rollback` and `rollback_workspace_transaction` verify current file SHA-256 against the recorded post-image digest before restoring; any post-apply manual user edit causes fail-closed refusal (`AGT_PREIMAGE_MISMATCH`, `-32009`) with user edits preserved untouched.
+- **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-EDT-01..02`, and `OQ-REC-01..02` all remain explicitly **OPEN**.
+
+## Phase 11E Package Manager (W5: `compiler/nexa-pkg`, additive `compiler/nexa-build`, CLI)
+
+Phase 11E implements the W5 package manager (`docs/tooling/PACKAGE_MANAGER.md`,
+`docs/tooling/REGISTRY_SECURITY.md`, `ADR-0015`, `ADR-0044`) without modifying
+frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`.
+Honest documented boundaries:
+
+- **No public registry service or remote publishing.** All registry resolution,
+  fetch, update, vendor, and audit functionality operates strictly against local
+  `file://` `nexa-index/v1` mirrors (and local path / pinned git commit metadata).
+  No public registry is deployed, contacted, or claimed.
+- **Pure-Rust deterministic `.nxpkg` archive format (`E0837`/`E0838`).**
+  Archive packing and extraction use a self-contained `#![forbid(unsafe_code)]`
+  POSIX ustar tar encoder/decoder and a pure-Rust zstd decoder supporting raw
+  and RLE blocks (sufficient for deterministic zero-code-execution packages and
+  adversarial conformance fixtures); full FSE/Huffman zstd decompression and
+  external tar/zstd subprocesses are intentionally not implemented.
+- **Local mirror signing & trust boundary.** `nexa-index/v1` supports
+  deterministic local HMAC-SHA256 (`hmac-sha256-local-v1`) detached signatures,
+  pinned key verification, rollback sequence protection (`E0840`), freeze/expiry
+  validation, and `min-publish-age` cooldown (`E0841`). Remote Sigstore OIDC
+  identity verification (`sigstore_issuer`) is parsed in config schema but not
+  executed against external Fulcio/Rekor services (`OQ-REG-01`/`OQ-REG-02` remain
+  explicitly **OPEN**).
+- **Plugin audit scope.** `nexa audit --plugins` inspects local plugin
+  directories read-only and reports honest `unverified-local-dev` status; full
+  plugin installation, signature enforcement, and runtime sandboxing belong to
+  Phase 11G (`PLUGIN_SECURITY.md`).
+- **Preserved OPEN questions:** `OQ-PKG-02`, `OQ-REG-01`, and `OQ-REG-02`
+  remain explicitly **OPEN** (`OQ-PKG-01` license review gate is completed in
+  `docs/release/PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`).
+
+## Phase 11E Compatibility & Migration (W8: `nexa-adapter/src/compat.rs`, `nexa-pkg/src/{compat,migrate}.rs`)
+
+Phase 11E implements Workstream 8 (`COMPATIBILITY_STRATEGY.md §6`) without
+modifying frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`.
+Honest documented boundaries:
+
+- **Read-only `#[deprecated]` scanning outside frozen `nexa-sema` (`OQ-CMP-01` OPEN).**
+  `nexa compat check` and `nexa migrate` parse `.nx` files read-only via frozen
+  `nexa-parser` and inspect `#[deprecated(...)]` attributes in `nexa-pkg` rather
+  than adding a new lint pass inside frozen `nexa-sema`. Normal `nexa build` /
+  `nexa check` invocations outside `nexa compat` do not yet emit `W0801` unless
+  a future freeze-lift ADR resolves `OQ-CMP-01`.
+- **SemVer range grammar (`OQ-CMP-02` OPEN).** Both `nexa-adapter/src/compat.rs`
+  and `nexa-pkg/src/compat.rs` currently implement a pure-Rust SemVer 2.0
+  comparator parser (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`), while formal
+  cross-spec grammar unification across `nexa.toml` and `adapter.toml` remains
+  explicitly tracked as `OQ-CMP-02` (alongside `OQ-PKG-02`).
+- **Automated migration scope (`nexa migrate --apply`).** Disk-mutating `--apply`
+  is strictly limited to deterministic, byte-reversible, comment-preserving `T1`
+  migrations (unambiguous `#[deprecated(..., replacement = "...")]` symbol
+  renames and `nexa.lock` v1→v2 upgrades) applied atomically via `nexa-edit` and
+  `.nexa/agent-tx/` (`nexa.nacr.audit/v1`). Heuristic `T2` migrations without a
+  unique replacement remain advisory (`W0801`) and are never auto-applied. `T3`
+  edits (`unsafe`, `extern`, FFI/ABI, auth/crypto/payments/persistence/concurrency)
+  and retained `ADR-0034` Core ownership fences (`State<...>`, UI `component`) are
+  hard-blocked (`E0848`) even when `--approve` is passed. Whole-file Compact↔Pro
+  reformatting over commented files remains excluded until `OQ-EDT-01` is resolved.
+- **Adapter & target verification honesty.** Only `c-abi` and
+  `x86_64-unknown-linux-gnu` carry `verified` tier in this repository.
+  `python-embedded` (`experimental`), `android-jni`/`flutter`/`kotlin-jvm`/`react-native`/`wasm-plugin-host`
+  (`designed`), and non-host target triples (`aarch64-unknown-linux-gnu` `experimental`;
+  Windows/macOS/Android `planned`) are never reported as verified-compatible or
+  listed in `targets_verified`.
+- **Preserved OPEN questions:** `OQ-CMP-01`, `OQ-CMP-02`, `OQ-PKG-02`, `OQ-REG-01`,
+  and `OQ-REG-02` remain explicitly **OPEN**.
+
+## Phase 11G Plugin Security (W9) & Local Registry Conformance (W6)
+
+Phase 11G implements the optional `compiler/nexa-plugin` crate, additive
+`[[build_extensions]]` manifest parsing and fail-closed `E0846` build guard,
+`nexa plugin list|info|verify|trust|revoke` (behind `--features plugins`,
+failing closed with `E0846 PLG_PLUGIN_FEATURE_DISABLED` in default builds),
+`nexa audit --plugins --json` (all builds), and the W6 local registry protocol
+conformance harness (`compiler/nexa-pkg/src/conformance.rs`) without modifying
+frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir` and
+without touching `runtime/nexa-runtime-core/Cargo.toml`. Honest documented
+limitations and residual risks (`ADR-0046`, `WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`):
+
+- **Wasmtime / WASI 0.3 engine is not vendored offline (`E0846 PLG_ENGINE_UNAVAILABLE`).**
+  Offline builds have zero external crates.io dependencies in `nexa-plugin` and
+  zero Wasmtime dependency in `nxr-core`, `nexa-build`, or default `nexa`.
+  `WasmtimeWasi03Engine` fails closed with `E0846` rather than fabricating WASI
+  0.3 execution; real Core Wasm 1.0 execution in tests uses the pure-Rust
+  `#![forbid(unsafe_code)]` `ReferenceCoreWasmSandbox` behind the exact same
+  `CapabilityBroker` and 7-limit `InvocationBudget`. `adapters/wasm-plugin-host/adapter.toml`
+  therefore stays `verification = "designed"`.
+- **No OS-level secondary sandboxing (`OQ-PLG-02` remains OPEN).** Linux
+  Landlock / `seccomp-bpf` / non-root container defense-in-depth around Wasmtime
+  is not yet implemented; Wasm linear memory + capability broker remain the
+  active boundary.
+- **Residual security risks remain explicitly documented (`PLUGIN_SECURITY.md §3.2`).**
+  Sandboxing alone does not eliminate: (1) logic/business-logic bugs inside
+  granted inputs/outputs or diagnostic confusion, (2) host-side bugs in the
+  capability broker or Wasm host itself, (3) wall-clock / fuel exhaustion
+  denial-of-service within configured ceilings, (4) supply-chain compromise of
+  a legitimately signed publisher key, (5) time-of-check-to-time-of-use (TOCTOU)
+  or filesystem race windows outside canonical path checks, and (6) OS/CPU
+  microarchitectural or kernel-level bugs below the user-space boundary.
+- **No public registry service (`REGISTRY_SECURITY.md §13`).** W6 conformance
+  exercises local `file://` fixtures and strictly loopback `127.0.0.1:0` HTTP
+  mock harnesses inside tests; no public registry is deployed or contacted.
+- **Preserved OPEN questions:** `OQ-PLG-02`, `OQ-REG-02`, and all prior Phase
+  11B–11F OPEN questions (`OQ-UI-22..23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`,
+  `OQ-REC-01..02`, `OQ-EDT-01..02`, `OQ-PKG-02`, `OQ-REG-01`, `OQ-CMP-01..02`)
+  remain explicitly **OPEN** (`OQ-PLG-01` offline feasibility/licensing review is
+  completed in `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`).
+
+## Phase 11H closure audit and re-audit (2026-12-24)
+
+The initial 11H audit was audit-only. A subsequent, separately authorized
+re-audit made only the narrow `needless_bool` fix in
+`compiler/nexa-build/src/manifest.rs` and did not resolve an OQ or start Phase
+12. The current primary status is
+**`PASSED_WITH_DOCUMENTED_LIMITATIONS`** under Contract §15; plain `PASSED` is
+not selected because the limitations below remain explicit, bounded, assigned,
+and downstream release/dependency gates.
+
+- Post-fix fresh Rust 1.97.0 `--lib --tests` verification passed **1,228 / 0
+  across 123 suites**. Post-fix Rust 1.100.1 verification passed **1,232 / 0
+  across 156 required `nexa*` suites including doctests**, and **1,298 / 0
+  across 159 suites including vendored doctests**. These match the required
+  baselines; there is no fresh count delta.
+- **Former CI blocker resolved.** The original `cddf8dd` audit jobs `160080687858`
+  and `160080676195`, and the initial `c3be097` report runs `51790232624` and
+  `51790228651`, failed `Clippy -D warnings` at
+  `compiler/nexa-build/src/manifest.rs:1565` with `clippy::needless_bool`; their
+  later test, doctest, and CLI-smoke steps were skipped. Focused commit
+  `c34305126c217156320b5514c991344d0867e8aa` replaced the boolean-literal guard
+  with the equivalent boolean expression, with no semantic change. Post-fix push
+  run `51791965508` and pull-request run `51791971199` both completed **SUCCESS**
+  at `c343051`; OQ-1 jobs `160115167569` and `160115185379` passed Rust 1.100.1
+  Clippy, tests, doctests, and CLI smoke. Android manual jobs remained skipped.
+  Local Rust 1.100.1 Clippy was not provisioned; CI is the observed authority.
+- The six residual risks in `docs/tooling/PLUGIN_SECURITY.md` §3.2 remain in
+  force: (1) host capability-broker bugs, (2) compiler/build output poisoning,
+  (3) supply-chain compromise of the plugin or its signing key, (4) side
+  channels and resource amplification, (5) underlying Wasmtime/host-OS
+  vulnerabilities, and (6) confused-deputy/privilege escalation through
+  Agent/LSP. Sandboxing alone does not eliminate them.
+- Wasmtime/WASI 0.3 execution is not vendored offline. `WasmtimeWasi03Engine`
+  fails closed with `E0846 PLG_ENGINE_UNAVAILABLE`,
+  `wasmtime_runtime_available: false`, and `wasi03_component_execution: false`;
+  the pure-Rust Core Wasm reference sandbox is not a substitute for that engine.
+  `adapters/wasm-plugin-host/adapter.toml` remains `verification = "designed"`.
+- No public Nexa registry was created, deployed, contacted, or authorized.
+  Conformance uses only `file://` mirrors and ephemeral `127.0.0.1:0` loopback
+  mocks. Default `nexa build` remains `--repair=off`; partial builds never
+  release or poison production CAS.
+- Preserved OPEN items include `OQ-UI-16`, `OQ-UI-21`, `OQ-UI-22`, `OQ-UI-23`,
+  `OQ-PRV-01..04`, the inherited LAY/RND/TXT/GFX/NAV/ANI families (including
+  `OQ-NAV-01..06` and `OQ-ANI-01..04`), `OQ-PLG-02`, `OQ-REG-01/02`,
+  `OQ-CMP-01/02`, `OQ-PKG-02`, `OQ-EDT-01/02`, `OQ-AGT-01..03`,
+  `OQ-REC-01/02`, `OQ-LSP-01/02`, and `OQ-ALLOC-01`. `OQ-PKG-01` has a formal
+  clean-room license review record, while older tables still label it OPEN;
+  `OQ-PLG-01` has a feasibility/packaging review record, but engine execution
+  remains unavailable. `OQ-UI-16` also has conflicting older documentation;
+  `OQ-ALLOC-01` lacks an authoritative register entry. The re-audit did not
+  adjudicate any of these conflicts or gaps. See
+  `reports/PHASE_11_REPORT.md` §15 for the full preservation register.
+- Retained Core-debt gates, the 10.5 limitations, deferred D2 DAP and P2
+  heap/UI profilers (`E0847`), whole-file comment-preserving formatting, and
+  the native-renderer/preview limitations remain unchanged. The 11E report's
+  missing final full-workspace counts, 11F historical count discrepancy, stale
+  implementation-status banners, and Cargo lockfile format churn are recorded
+  as release-evidence/hygiene follow-up items, not silently repaired here.
+  Frozen parser/sema/HIR paths, the runtime-core manifest, and the wasm-plugin-
+  host adapter manifest remain unchanged by the focused fix.
+
+The full seven-criteria evidence table, 11A–11H commit matrix, historical and
+current CI ledgers, reproduction commands, and Phase 12 handoff gates are in
+`reports/PHASE_11_REPORT.md`.

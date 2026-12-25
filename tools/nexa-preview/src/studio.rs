@@ -31,6 +31,10 @@ pub const STUDIO_SCHEMA: &str = "nexa.studio.session/v1";
 pub const PROJECT_SCHEMA: &str = "nexa.studio.project/v1";
 /// Symbol outline document schema.
 pub const OUTLINE_SCHEMA: &str = "nexa.studio.outline/v1";
+/// Recovery history document schema (Stage L3 projection of `nexa.nacr.audit/v1`).
+pub const RECOVERY_SCHEMA: &str = "nexa.studio.recovery/v1";
+/// Editor (LSP) capability matrix schema (Stage L3 projection of `nexa lsp`).
+pub const LSP_EDITOR_SCHEMA: &str = "nexa.studio.lsp/v1";
 /// TUI frame document name in the bundle.
 pub const TUI_DOC: &str = "frame.txt";
 
@@ -119,6 +123,118 @@ pub struct BuildStep {
     pub detail: String,
 }
 
+/// One NACR recovery audit entry projected from `.nexa/agent-tx/audit.jsonl`
+/// (`nexa.nacr.audit/v1`, Stage L3). All string fields are treated as untrusted
+/// and HTML-escaped on output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryEntryDoc {
+    /// Transaction identifier (`tx-YYYYMMDD-NNNN`).
+    pub tx_id: String,
+    /// Unix epoch timestamp (seconds).
+    pub timestamp_epoch: u64,
+    /// NACR stage (`A`–`E`).
+    pub stage: String,
+    /// ADR-0009 repair tier (`T0`–`T3`).
+    pub tier: String,
+    /// Trigger description (`cli:--repair=syntax`, `agent:patch/apply`, …).
+    pub trigger: String,
+    /// Human-readable reason (untrusted — escaped on output).
+    pub reason: String,
+    /// Closed approval status enum.
+    pub user_approval_status: String,
+    /// Rollback state at audit time.
+    pub rollback_state: String,
+    /// Affected file paths (untrusted — escaped on output).
+    pub changed_files: Vec<String>,
+}
+
+/// One LSP capability row in the Stage L3 Editor (LSP) panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCapabilityDoc {
+    /// LSP method or capability name.
+    pub name: String,
+    /// Honest status (`implemented` or `unsupported / deferred`).
+    pub status: String,
+    /// Short boundary detail.
+    pub detail: String,
+}
+
+/// Structured Stage L3 Editor (LSP) capability matrix and stdio server metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspEditorDoc {
+    /// Launch command for external editors/IDES (`nexa lsp --root <dir>`).
+    pub server_command: String,
+    /// Transport description (`stdio JSON-RPC 2.0 (Content-Length framed; no TCP socket)`).
+    pub transport: String,
+    /// Supported LSP protocol versions (`LSP 3.17/3.18`).
+    pub protocol_version: String,
+    /// Studio itself stays read-only (`true`; `OQ-UI-22` & `OQ-PRV-02` OPEN).
+    pub read_only_studio_boundary: bool,
+    /// DAP server status (always `false` in Phase 11 — `ADR-0045`).
+    pub dap_server: bool,
+    /// Advertised Stage L1/L2 capabilities.
+    pub capabilities: Vec<LspCapabilityDoc>,
+    /// Explicitly unsupported / deferred capabilities (advertised `false` / `null`).
+    pub unsupported_capabilities: Vec<String>,
+}
+
+impl LspEditorDoc {
+    /// Default Stage L1+L2 capability matrix matching `nexa lsp` (`ADR-0045`).
+    #[must_use]
+    pub fn stage_l1_l2_default() -> Self {
+        Self {
+            server_command: "nexa lsp --root .".to_string(),
+            transport: "stdio JSON-RPC 2.0 (Content-Length framed; no TCP socket)".to_string(),
+            protocol_version: "LSP 3.17/3.18".to_string(),
+            read_only_studio_boundary: true,
+            dap_server: false,
+            capabilities: vec![
+                LspCapabilityDoc {
+                    name: "textDocument/publishDiagnostics".to_string(),
+                    status: "implemented (L1)".to_string(),
+                    detail: "verbatim nexa-diag schema v1 codes and spans".to_string(),
+                },
+                LspCapabilityDoc {
+                    name: "textDocument/documentSymbol + workspace/symbol".to_string(),
+                    status: "implemented (L1)".to_string(),
+                    detail: "hierarchical AST items and bounded workspace search".to_string(),
+                },
+                LspCapabilityDoc {
+                    name: "textDocument/hover + definition + references".to_string(),
+                    status: "implemented (L1)".to_string(),
+                    detail: "SemanticModel types, ownership modes, and resolved sites".to_string(),
+                },
+                LspCapabilityDoc {
+                    name: "textDocument/completion + signatureHelp + documentHighlight".to_string(),
+                    status: "implemented (L2)".to_string(),
+                    detail: "scope-aware identifiers, member/path triggers, borrow/mut/take".to_string(),
+                },
+                LspCapabilityDoc {
+                    name: "textDocument/codeAction + prepareRename + rename".to_string(),
+                    status: "implemented (L2, gated)".to_string(),
+                    detail: "T1 preferred / T2 review-required (never T3); approval-gated rename honoring ADR-0034 Core fences".to_string(),
+                },
+                LspCapabilityDoc {
+                    name: "textDocument/inlayHint + formatting + rangeFormatting".to_string(),
+                    status: "implemented (L2)".to_string(),
+                    detail: "Compact inferred types and trivia-preserving comment-conserving region formatting".to_string(),
+                },
+            ],
+            unsupported_capabilities: vec![
+                "callHierarchyProvider (false)".to_string(),
+                "typeHierarchyProvider (false)".to_string(),
+                "semanticTokensProvider (null)".to_string(),
+                "codeLensProvider (false)".to_string(),
+                "executeCommandProvider (false)".to_string(),
+                "dapServer (false — Stage D2 deferred; ADR-0045)".to_string(),
+                "nexaVariableInspection (false)".to_string(),
+                "ownershipStateInspection (false)".to_string(),
+                "uiStateDebugger (false — OQ-UI-22 & OQ-PRV-02 OPEN)".to_string(),
+            ],
+        }
+    }
+}
+
 /// All inputs of one Studio session (structured surfaces only).
 #[derive(Debug)]
 pub struct StudioInput<'a> {
@@ -146,6 +262,15 @@ pub struct StudioInput<'a> {
     pub diagnostics_json: &'a str,
     /// Build status + log steps of this session.
     pub build_steps: &'a [BuildStep],
+    /// Real NACR recovery audit entries read from `.nexa/agent-tx/audit.jsonl`
+    /// (empty when absent — never fabricated).
+    pub recovery_entries: &'a [RecoveryEntryDoc],
+    /// Display path of the inspected NACR audit log (e.g. `.nexa/agent-tx/audit.jsonl`).
+    pub recovery_audit_path: Option<&'a str>,
+    /// Whether `.nexa/agent-tx/audit.jsonl` existed on disk when this bundle was built.
+    pub recovery_audit_present: bool,
+    /// Real Stage L1+L2 LSP capability matrix & stdio server metadata.
+    pub lsp_editor: Option<LspEditorDoc>,
 }
 
 /// The deterministic Studio bundle documents.
@@ -311,7 +436,7 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
     html.push_str("</head>\n<body>\n");
     html.push_str("<header>\n<h1>Nexa Studio — staged developer interface</h1>\n");
     html.push_str(&format!(
-        "<p>{badge} Read-only simulated session. No pixel-perfect native claim; no state mutation (OQ-PRV-02 OPEN). LSP editor integration, NACR recovery history, and the agent API are Phase 11 — not implemented here.</p>\n",
+        "<p>{badge} Read-only simulated session. No pixel-perfect native claim; no state mutation (OQ-PRV-02 OPEN, OQ-UI-22 OPEN). Stage L3 surfaces live Stage L1+L2 <code>nexa lsp</code> capabilities and real <code>.nexa/agent-tx/audit.jsonl</code> NACR recovery history (honest empty state when absent; never fabricated). In-browser code mutation, DAP (Stage D2), and live UI state debugging remain unimplemented (ADR-0045).</p>\n",
         badge = mode_label(badge, "studio shell")
     ));
     html.push_str("</header>\n<main>\n");
@@ -392,20 +517,24 @@ fn studio_html(input: &StudioInput<'_>, svg_doc: &str) -> String {
         &format!("<div>{}</div>\n<p class=\"dim\">Provenance comment and mode badge preserved; sanitizer drops script/handler/URL constructs.</p>\n", svg_inline(svg_doc)),
     ));
 
-    // 10. Recovery history — honest Phase 11 deferral, no fake content.
+    // 10. Recovery history (Stage L3 — real `.nexa/agent-tx/audit.jsonl` or honest empty state).
     html.push_str(&section(
         "Recovery history",
         badge,
-        "not available",
-        "<p class=\"unavailable\">Not available — NACR / recovery engine is Phase 11. This panel renders no history and fabricates none.</p>\n",
+        if input.recovery_entries.is_empty() {
+            "empty / NACR audit log"
+        } else {
+            "NACR Stage E audit log (read-only)"
+        },
+        &recovery_panel(input),
     ));
 
-    // 11. Editor / LSP — honest Phase 11 deferral.
+    // 11. Editor / LSP (Stage L3 — real Stage L1+L2 capability matrix, read-only Studio boundary).
     html.push_str(&section(
         "Editor (LSP)",
         badge,
-        "not available",
-        "<p class=\"unavailable\">Not available — full LSP-backed editor integration is Phase 11. The code view above is a basic read-only projection only.</p>\n",
+        "Stage L1+L2 stdio server (read-only Studio boundary)",
+        &lsp_editor_panel(input),
     ));
 
     // 12. Provenance summary + OPEN items.
@@ -501,7 +630,7 @@ fn project_panel(input: &StudioInput<'_>) -> String {
 fn code_panel(input: &StudioInput<'_>) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "<p class=\"dim\">Read-only source view of <code>{}</code> (sha256 {}). Full LSP-backed editor integration is Phase 11 (deferred).</p>\n",
+        "<p class=\"dim\">Read-only source view of <code>{}</code> (sha256 {}). Connect external editors to <code>nexa lsp</code> over stdio (Stage L1+L2); Studio remains read-only (OQ-UI-22 and OQ-PRV-02 remain OPEN).</p>\n",
         escape_html(&input.source.path),
         escape_html(&input.source.sha256),
     ));
@@ -653,6 +782,97 @@ fn state_panel(input: &StudioInput<'_>) -> String {
     out
 }
 
+fn recovery_panel(input: &StudioInput<'_>) -> String {
+    let audit_label = input
+        .recovery_audit_path
+        .unwrap_or(".nexa/agent-tx/audit.jsonl");
+    let mut out = String::new();
+    out.push_str(&format!(
+        "<p class=\"dim\">Read-only projection of NACR Stage E audit records (<code>nexa.nacr.audit/v1</code>) from <code>{}</code>. Studio renders recorded transactions verbatim and never fabricates recovery entries.</p>\n",
+        escape_html(audit_label)
+    ));
+    if input.recovery_entries.is_empty() {
+        if input.recovery_audit_present {
+            out.push_str(&format!(
+                "<p class=\"unavailable\">No NACR recovery transactions recorded in <code>{}</code> (audit log exists and is empty; fabricates none).</p>\n",
+                escape_html(audit_label)
+            ));
+        } else {
+            out.push_str(&format!(
+                "<p class=\"unavailable\">No NACR recovery audit log found at <code>{}</code> (no recovery transactions recorded in this workspace; fabricates none).</p>\n",
+                escape_html(audit_label)
+            ));
+        }
+        return out;
+    }
+    out.push_str(&format!(
+        "<p>Recorded NACR transactions: <b>{}</b> (most recent shown in chronological order).</p>\n",
+        input.recovery_entries.len()
+    ));
+    let rows: Vec<Vec<String>> = input
+        .recovery_entries
+        .iter()
+        .map(|e| {
+            vec![
+                e.tx_id.clone(),
+                e.stage.clone(),
+                e.tier.clone(),
+                e.trigger.clone(),
+                e.user_approval_status.clone(),
+                e.rollback_state.clone(),
+                e.reason.clone(),
+                e.changed_files.join(", "),
+            ]
+        })
+        .collect();
+    out.push_str(&table(
+        &[
+            "tx_id", "stage", "tier", "trigger", "approval", "rollback", "reason", "files",
+        ],
+        &rows,
+    ));
+    out
+}
+
+fn lsp_editor_panel(input: &StudioInput<'_>) -> String {
+    let mut out = String::new();
+    let Some(doc) = &input.lsp_editor else {
+        out.push_str(
+            "<p class=\"unavailable\">LSP capability metadata not supplied for this session. Launch <code>nexa lsp --root .</code> over stdio for Stage L1+L2 language intelligence; Studio remains read-only (OQ-UI-22 and OQ-PRV-02 OPEN).</p>\n",
+        );
+        return out;
+    };
+    out.push_str(&format!(
+        "<p>Language server: <code>{}</code> ({}, {}). The Studio code view above remains <b>read-only</b> — in-browser mutation triggers and network inspector protocols are not implemented (OQ-UI-22 and OQ-PRV-02 remain OPEN).</p>\n",
+        escape_html(&doc.server_command),
+        escape_html(&doc.protocol_version),
+        escape_html(&doc.transport),
+    ));
+    out.push_str("<h3>Implemented LSP capabilities (Stage L1+L2)</h3>\n");
+    if doc.capabilities.is_empty() {
+        out.push_str("<p class=\"dim\">No LSP capabilities supplied.</p>\n");
+    } else {
+        let rows: Vec<Vec<String>> = doc
+            .capabilities
+            .iter()
+            .map(|c| vec![c.name.clone(), c.status.clone(), c.detail.clone()])
+            .collect();
+        out.push_str(&table(&["capability", "status", "notes"], &rows));
+    }
+    out.push_str("<h3>Explicitly unsupported / deferred capabilities (ADR-0045)</h3>\n");
+    if doc.unsupported_capabilities.is_empty() {
+        out.push_str("<p class=\"dim\">None listed.</p>\n");
+    } else {
+        let rows: Vec<Vec<String>> = doc
+            .unsupported_capabilities
+            .iter()
+            .map(|u| vec![u.clone(), "unsupported / deferred".to_string()])
+            .collect();
+        out.push_str(&table(&["capability", "status"], &rows));
+    }
+    out
+}
+
 fn provenance_panel(input: &StudioInput<'_>) -> String {
     let p = &input.artifact.provenance;
     let mut rows = vec![
@@ -677,7 +897,7 @@ fn provenance_panel(input: &StudioInput<'_>) -> String {
     }
     let mut out = table(&["field", "value"], &rows);
     out.push_str(
-        "<h3>Open items (recorded, not resolved)</h3>\n<p class=\"dim\">OQ-UI-21 (workflow), OQ-UI-22 (inspector transport/authorization), OQ-UI-23 (fixture codecs/selectors), OQ-PRV-01 (PNG), OQ-PRV-02 (mutation triggers), OQ-PRV-03 (hot reload), OQ-PRV-04 (native harness grants). Phase 11 deferrals: LSP editor, NACR recovery history, agent API.</p>\n",
+        "<h3>Open items (recorded, not resolved)</h3>\n<p class=\"dim\">OQ-UI-21 (workflow), OQ-UI-22 (inspector transport/authorization), OQ-UI-23 (fixture codecs/selectors), OQ-PRV-01 (PNG), OQ-PRV-02 (mutation triggers), OQ-PRV-03 (hot reload), OQ-PRV-04 (native harness grants). Stage D2 DAP, native UI state debugging, and in-browser code mutation remain deferred/unimplemented (ADR-0045).</p>\n",
     );
     out
 }
@@ -787,6 +1007,79 @@ fn session_json(input: &StudioInput<'_>, svg_doc: &str) -> String {
         ("incomplete".to_string(), V::Bool(p.incomplete)),
     ]);
 
+    let recovery_entries_val: Vec<V> = input
+        .recovery_entries
+        .iter()
+        .map(|e| {
+            obj(vec![
+                ("tx_id".to_string(), s(&e.tx_id)),
+                (
+                    "timestamp_epoch".to_string(),
+                    V::Number(e.timestamp_epoch as f64),
+                ),
+                ("stage".to_string(), s(&e.stage)),
+                ("tier".to_string(), s(&e.tier)),
+                ("trigger".to_string(), s(&e.trigger)),
+                ("reason".to_string(), s(&e.reason)),
+                (
+                    "user_approval_status".to_string(),
+                    s(&e.user_approval_status),
+                ),
+                ("rollback_state".to_string(), s(&e.rollback_state)),
+                (
+                    "changed_files".to_string(),
+                    V::Array(e.changed_files.iter().map(|f| s(f)).collect()),
+                ),
+            ])
+        })
+        .collect();
+    let recovery_history = obj(vec![
+        ("schema".to_string(), s(RECOVERY_SCHEMA)),
+        (
+            "audit_path".to_string(),
+            input.recovery_audit_path.map_or(V::Null, s),
+        ),
+        (
+            "audit_present".to_string(),
+            V::Bool(input.recovery_audit_present),
+        ),
+        (
+            "count".to_string(),
+            V::Number(input.recovery_entries.len() as f64),
+        ),
+        ("entries".to_string(), V::Array(recovery_entries_val)),
+    ]);
+    let lsp_editor = match &input.lsp_editor {
+        Some(doc) => {
+            let caps: Vec<V> = doc
+                .capabilities
+                .iter()
+                .map(|c| {
+                    obj(vec![
+                        ("name".to_string(), s(&c.name)),
+                        ("status".to_string(), s(&c.status)),
+                        ("detail".to_string(), s(&c.detail)),
+                    ])
+                })
+                .collect();
+            let unsup: Vec<V> = doc.unsupported_capabilities.iter().map(|u| s(u)).collect();
+            obj(vec![
+                ("schema".to_string(), s(LSP_EDITOR_SCHEMA)),
+                ("server_command".to_string(), s(&doc.server_command)),
+                ("transport".to_string(), s(&doc.transport)),
+                ("protocol_version".to_string(), s(&doc.protocol_version)),
+                (
+                    "read_only_studio_boundary".to_string(),
+                    V::Bool(doc.read_only_studio_boundary),
+                ),
+                ("dap_server".to_string(), V::Bool(doc.dap_server)),
+                ("capabilities".to_string(), V::Array(caps)),
+                ("unsupported_capabilities".to_string(), V::Array(unsup)),
+            ])
+        }
+        None => V::Null,
+    };
+
     let doc = obj(vec![
         ("schema".to_string(), s(STUDIO_SCHEMA)),
         ("project".to_string(), project),
@@ -815,6 +1108,8 @@ fn session_json(input: &StudioInput<'_>, svg_doc: &str) -> String {
             crate::web::parse_json_value(input.diagnostics_json),
         ),
         ("build_steps".to_string(), V::Array(steps)),
+        ("recovery_history".to_string(), recovery_history),
+        ("lsp_editor".to_string(), lsp_editor),
         (
             "viewport".to_string(),
             crate::web::viewport_value(input.viewport, input.theme, input.bounds),
@@ -839,14 +1134,21 @@ fn session_json(input: &StudioInput<'_>, svg_doc: &str) -> String {
             "deferred".to_string(),
             obj(vec![
                 (
-                    "lsp_editor".to_string(),
-                    s("phase-11: not implemented (basic read-only code view only)"),
+                    "in_browser_editor_mutation".to_string(),
+                    s(
+                        "not implemented (Studio remains read-only; connect external editors to nexa lsp over stdio; OQ-UI-22 & OQ-PRV-02 OPEN)",
+                    ),
                 ),
                 (
-                    "recovery_history".to_string(),
-                    s("phase-11: not available (NACR / recovery engine) — no history fabricated"),
+                    "dap_and_live_ui_debugger".to_string(),
+                    s("not implemented in this release (Stage D2 deferred; ADR-0045)"),
                 ),
-                ("agent_api".to_string(), s("phase-11: not implemented")),
+                (
+                    "agent_api_studio_endpoint".to_string(),
+                    s(
+                        "implemented via stdio `nexa agent serve`; Studio remains read-only without network mutation endpoints",
+                    ),
+                ),
             ]),
         ),
         ("provenance".to_string(), provenance),
@@ -945,6 +1247,10 @@ mod tests {
             project,
             diagnostics_json: r#"[{"code":"E0516","message":"nav is out-of-subset"}]"#,
             build_steps: steps,
+            recovery_entries: &[],
+            recovery_audit_path: Some(".nexa/agent-tx/audit.jsonl"),
+            recovery_audit_present: false,
+            lsp_editor: Some(LspEditorDoc::stage_l1_l2_default()),
         }
     }
 
@@ -1120,19 +1426,69 @@ mod tests {
     }
 
     #[test]
-    fn deferred_panels_are_honestly_marked_unavailable() {
+    fn recovery_and_editor_panels_are_honest_when_empty_and_render_real_data_when_present() {
         let (bundle, _, _, _) = sample_bundle(false);
         let html = &bundle.html;
-        // Recovery history: Phase 11, no fake content.
-        assert!(html.contains("Not available — NACR / recovery engine is Phase 11"));
+        // Empty recovery history: honest empty state, never fabricates entries.
+        assert!(html.contains("No NACR recovery audit log found"));
         assert!(html.contains("fabricates none"));
-        // LSP editor: Phase 11 deferral.
-        assert!(html.contains("full LSP-backed editor integration is Phase 11"));
-        // Agent API deferred marker in the structured document.
-        assert!(bundle.json.contains("phase-11: not implemented"));
-        // No invented recovery entries anywhere.
-        assert!(!bundle.json.contains("recovery_entries"));
-        assert!(!html.contains("recovery_entry"));
+        assert!(bundle.json.contains("\"audit_present\":false"));
+        assert!(bundle.json.contains("\"count\":0"));
+        // Editor (LSP): real Stage L1+L2 capability matrix, read-only Studio boundary, DAP false.
+        assert!(html.contains("nexa lsp --root ."));
+        assert!(html.contains("textDocument/publishDiagnostics"));
+        assert!(html.contains("dapServer (false"));
+        assert!(html.contains("OQ-UI-22 and OQ-PRV-02 remain OPEN"));
+        assert!(bundle.json.contains("\"schema\":\"nexa.studio.lsp/v1\""));
+        assert!(bundle.json.contains("\"read_only_studio_boundary\":true"));
+        assert!(bundle.json.contains("\"dap_server\":false"));
+
+        // Now verify real NACR recovery entries render safely with HTML/XSS neutralization.
+        let artifact = sample_artifact();
+        let svg = crate::svg::render_svg(
+            artifact.root.as_ref().unwrap(),
+            &crate::svg::SvgPipelineConfig {
+                viewport: ViewportSpec {
+                    width_dp: 200,
+                    height_dp: 200,
+                },
+                theme: "nexa-light".to_string(),
+                bounds: false,
+                badge: true,
+            },
+            None,
+            &artifact.provenance,
+        )
+        .unwrap();
+        let source = sample_source();
+        let outline = vec![];
+        let steps = vec![];
+        let entries = vec![RecoveryEntryDoc {
+            tx_id: "tx-20261224-0001".to_string(),
+            timestamp_epoch: 1_797_523_200,
+            stage: "E".to_string(),
+            tier: "T1".to_string(),
+            trigger: "cli:--repair=syntax <b>xss</b>".to_string(),
+            reason: "inserted missing `)` <script>alert(9)</script>".to_string(),
+            user_approval_status: "auto_applied_t1".to_string(),
+            rollback_state: "available".to_string(),
+            changed_files: vec!["src/main.nx".to_string()],
+        }];
+        let mut input = sample_input(&artifact, &svg, "", &source, &outline, None, &steps);
+        input.recovery_entries = &entries;
+        input.recovery_audit_present = true;
+        let with_hist = render_studio_bundle(&input).unwrap();
+        assert!(with_hist.html.contains("tx-20261224-0001"));
+        assert!(with_hist.html.contains("inserted missing `)`"));
+        assert!(!with_hist.html.contains("<script"));
+        assert!(!with_hist.html.contains("<b>xss</b>"));
+        assert!(
+            with_hist
+                .html
+                .contains("&lt;script&gt;alert(9)&lt;/script&gt;")
+        );
+        assert!(with_hist.json.contains("\"count\":1"));
+        assert!(with_hist.json.contains("tx-20261224-0001"));
     }
 
     #[test]
@@ -1159,7 +1515,7 @@ mod tests {
         assert_eq!(a.tui, b.tui);
         let hash = bundle_fingerprint(&a);
         assert_eq!(
-            hash, "4c4e3af533427275c959764635611fd6023f83622e01a2e353c00b2350ae99a6",
+            hash, "f86ef2e185d2a756fbb8a35aec662b5184186f7858073281b4b955f87d704097",
             "studio documents changed — review and update the golden hash deliberately"
         );
     }
