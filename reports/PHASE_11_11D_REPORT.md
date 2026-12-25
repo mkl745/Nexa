@@ -56,4 +56,26 @@ Checkout aligned cleanly to `origin/arena/74fa198f-nexa` (`tracked_on_remote=111
 
 ---
 
-*(Step 2, Step 3, and Final Verification sections appended in subsequent gated commits.)*
+## 3. Step 2 — Semantic Refactorings (`11D-A` T2 & `11D-B` ADR-0034 Gates) & Atomic Transaction Store
+
+### Implemented
+- `compiler/nexa-edit/src/operations/semantic.rs`:
+  - `rename_symbol`: Lexically scoped symbol/field/local/param rename across declarations and resolved `SemanticModel` references; never mutates comments or string/char literals; expands Compact struct literal shorthands (`Point { x }` -> `Point { x: coord }` / `Point { coord_x: x }`) and struct pattern shorthands (`let Point { x } = p` -> `let Point { coord_x: x } = p`); preserves unrelated lexical scopes and shadowed bindings; supports Unicode XID NFC identifiers and Compact/Pro parity; rejects symbol collisions (`E0101`/`E0102`), builtins (`AGT_TIER3_BLOCKED`), and FFI `extern "C"`/`#[repr(C)]` (`AGT_TIER3_BLOCKED`).
+  - `change_type`: Type annotation edit for `fn::param`, `fn->return`, `Struct::field`, `fn::local`, `const`, `type` aliases with Compact/Pro syntax validation (`validate_type_syntax`) and `nexa-sema` re-check; plans ordinary compatible primitive/Copy type changes as `T2` (`approval_required: true`); fails closed with `AGT_CORE_WRITE_GATED` on `State<...>`, `Shared`, `Mutex`, `RefCell`, `LocalCell`, `Box`, `borrow`/`mut`/`take` ownership-sensitive types, non-Copy `String`/`Vec`/struct/enum, and retained Core fence diagnostics (`E0920`, `E0601`, `E0603`, `E0801`, `E04xx`, `E05xx`); hard-blocks raw pointers, `unsafe`, and FFI `extern`/`#[repr(C)]` (`AGT_TIER3_BLOCKED`).
+  - `extract_function`: Pure synchronous Copy/explicit-borrow slice extraction in Compact and Pro surfaces; preserves comments inside extracted slice and outside verbatim; handles live-out single-`let` bindings cleanly; fails closed with `AGT_CORE_WRITE_GATED` on `defer`, `return`/`break`/`continue`/`?`, `async fn`/`.await`, UI `component` (`state`/`view`), `extern` blocks, `State`/ownership-sensitive or non-Copy inputs/live-outs/returns, and omitted multi-live bindings; hard-blocks `unsafe` and security-sensitive T3 symbols (`AGT_TIER3_BLOCKED`).
+- `compiler/nexa-edit/src/operations/structured.rs`:
+  - `plan_structured_patch` & `render_plan_post_sources`: Multi-file `apply_structured_patch` (`nexa.agent.patch/v1`) enforcing `preimage_sha256` (`AGT_PREIMAGE_MISMATCH`), UTF-8 char boundaries (`AGT_INVALID_REQUEST`), non-overlapping edits (`AGT_INVALID_PROPOSAL`), comment conservation, `draft_preview_only: true` (in-memory preview only, persist refused), and atomic whole-patch rejection of mixed `T1+T3` (`AGT_TIER3_BLOCKED`) or `T1+CoreFence` / retained Core diagnostics (`AGT_CORE_WRITE_GATED`). Localized internal body edits inside `pub fn` stay `T1` while public signature/header edits elevate to `T2` (`ADR-0009 §1`).
+- `compiler/nexa-edit/src/tx.rs`:
+  - Workspace path containment (`resolve_workspace_rel_path`: rejects `..`, absolute escapes, symlinks outside root -> `AGT_PATH_ESCAPE`; secret denylist `.env`, `*.pem`, `id_rsa`, credentials -> `AGT_SECRET_REDACTED`).
+  - `apply_edit_plan_to_workspace`: Enforces fail-closed `ADR-0009` & `ADR-0034` gates (`T1`/`T0` allowed; `T2` requires explicit `approved: true` or non-empty `approval_token` else `AGT_APPROVAL_REQUIRED`; `T3` ALWAYS rejected even with approval token -> `AGT_TIER3_BLOCKED`; `GatedByCoreFence` -> `AGT_CORE_WRITE_GATED`; `draft_preview_only` -> refused); delegates atomic snapshot/journal/audit persistence to `nexa_recovery::TxStore` (`.nexa/agent-tx/`, `nexa.nacr.audit/v1`).
+  - `rollback_workspace_transaction`: Delegates byte-exact restore to `TxStore::rollback_tx`; protects manual user edits made after apply (refuses rollback with `AGT_PREIMAGE_MISMATCH` + `diff_hint` and preserves user edits untouched).
+
+### Step 2 Verification
+- `cargo test -p nexa-edit --lib --tests` (Rust `1.97.0`): **17 passed / 0 failed** (`10` in `localized_editing.rs` + `7` in `semantic_editing_and_gates.rs`; delta `+7` tests, `+1` suite).
+- `cargo clippy -p nexa-edit --all-targets -- -D warnings` (Rust `1.97.0`): **0 warnings, 0 errors**.
+- `cargo fmt -p nexa-edit -- --check`: **clean**.
+- Frozen-crate audit: `git diff --stat 2928774..HEAD -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.
+
+---
+
+*(Step 3 and Final Verification sections appended in subsequent gated commits.)*

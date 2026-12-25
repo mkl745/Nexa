@@ -154,8 +154,11 @@ pub fn ast_type_to_source(ty: &Type, source: &str, target: SurfaceTarget) -> Str
     }
 }
 
-/// Validates that a type snippet parses cleanly under `target` (`Compact`, `Pro`, or `Mixed`)
-/// using a synthetic function wrapper (`fn __probe() -> <type_str> {}`).
+/// Validates that a type snippet parses cleanly under `target` (`Compact`, `Pro`, or `Mixed`).
+///
+/// Uses a valid Nexa identifier (`nexa_type_probe`, since `E0001` forbids leading `_` identifiers)
+/// and handles both plain types (`I64`, `State<I32>`, `*const I32`) and reference-mode-prefixed
+/// types (`borrow State<I64>`, `mut I32`) in both Compact and Pro surfaces.
 pub fn validate_type_syntax(
     file_id: FileId,
     type_str: &str,
@@ -167,12 +170,26 @@ pub fn validate_type_syntax(
             "type annotation must not be empty",
         ));
     }
-    // Also reject raw `unsafe`/pointer-only checks cleanly later in gates; first validate syntax.
-    let probe = format!("fn __nexa_type_probe() -> {trimmed} {{}}");
+    // Strip optional leading ownership mode (`borrow `, `mut `, `take `) if supplied, so we can parse the underlying Type AST cleanly.
+    let bare_ty = strip_leading_mode_word(trimmed);
+    let probe = match target {
+        SurfaceTarget::Pro => {
+            format!("fn nexa_type_probe(borrow x: {bare_ty}) -> I32 {{ return 0; }}")
+        }
+        SurfaceTarget::Compact | SurfaceTarget::Mixed => {
+            format!("fn nexa_type_probe(x: {bare_ty}) -> I32 {{ 0 }}")
+        }
+    };
     let parsed = nexa_parser::parse(file_id, &probe, target.to_ast_surface());
     if parsed.program.recovered || parsed.diagnostics.has_errors() {
+        let first_msg = parsed
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == nexa_diag::Severity::Error)
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .unwrap_or_else(|| "parse error".to_string());
         return Err(EditError::invalid_request(format!(
-            "invalid Nexa type syntax `{trimmed}` for {} surface",
+            "invalid Nexa type syntax `{trimmed}` for {} surface ({first_msg})",
             target.to_style().as_str()
         )));
     }
@@ -180,9 +197,9 @@ pub fn validate_type_syntax(
         kind: nexa_ast::ItemKind::Function(f),
         ..
     }) = parsed.program.items.first()
-        && let Some(ret) = &f.return_type
+        && let Some(p) = f.params.first()
     {
-        return Ok(ret.clone());
+        return Ok(p.ty.clone());
     }
     Err(EditError::invalid_request(format!(
         "could not parse type `{trimmed}`"
