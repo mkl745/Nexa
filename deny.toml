@@ -3,19 +3,27 @@
 # registry-sourced crates (53 packages in Cargo.lock, 0 `source =` lines);
 # any registry/git source appearing in the lockfile must fail this gate.
 # License allow-list derived from `cargo metadata` at 12B (see
-# docs/release/REPRODUCIBLE_BUILDS.md). SPDX identifiers only.
+# docs/release/REPRODUCIBLE_BUILDS.md). Schema targets cargo-deny 0.22.x
+# (pinned in .github/workflows/release-gates.yml).
 
 [advisories]
 # RustSec advisory DB (fetched by CI runners; unreachable from the offline sandbox).
-db-urls = ["https://github.com/rustsec/advisory-db"]
-# All severities fail; unmaintained/unsound/yanked are reported, not hidden.
-vulnerability = "deny"
-unmaintained = "warn"
-unsound = "warn"
+db-urls = ["https://github.com/RustSec/advisory-db"]
 yanked = "warn"
+# 0.22 schema: these are scopes, not lint levels. "all" = fail on any match;
+# the two known informational notices are ignored explicitly below.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # Vendored text-stack crates are unmaintained upstream (informational
+    # only; no vulnerability, no patched release). Pinned offline copies;
+    # revisit in the 12D findings register / post-RC text-stack upgrade
+    # (alternatives: harfrust, skrifa). Expiry forces re-review.
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
+]
 
 [licenses]
-default = "deny"
 confidence-threshold = 0.8
 allow = [
     "MIT",
@@ -24,26 +32,11 @@ allow = [
     "Unicode-DFS-2016",
     "Unicode-3.0",
 ]
-# Deprecated SPDX forms present in vendored manifests
-# (unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-normalization 0.1.23
-# declare "MIT/Apache-2.0"). Clarify to the modern OR-expression.
-# NOTE: if a vendored crate's license files move, cargo-deny reports it here
-# and this block must be updated deliberately (12C verification).
-[[licenses.clarify]]
-name = "unicode-bidi-mirroring"
-version = "0.4.0"
-expression = "MIT/Apache-2.0"
-license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
-[[licenses.clarify]]
-name = "unicode-ccc"
-version = "0.4.0"
-expression = "MIT/Apache-2.0"
-license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
-[[licenses.clarify]]
-name = "unicode-normalization"
-version = "0.1.23"
-expression = "MIT/Apache-2.0"
-license-files = [{ path = "LICENSE-MIT" }, { path = "LICENSE-APACHE" }]
+# NOTE: vendored unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0 and
+# unicode-normalization 0.1.23 declare the deprecated "MIT/Apache-2.0"
+# expression. No [[licenses.clarify]] entries are used: if cargo-deny
+# rejects the deprecated form, its diagnostic prints the file hashes
+# needed for clarification — add entries then, deliberately.
 
 [sources]
 unknown-registry = "deny"
