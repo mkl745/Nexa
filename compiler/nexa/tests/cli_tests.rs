@@ -1423,3 +1423,139 @@ fn cli_studio_broken_source_reports_diagnostics_and_writes_bundle() {
     // The diagnostics projection carries parser codes/spans.
     assert!(json.contains("E0"), "diagnostic codes present");
 }
+
+// ── Phase 12B / PD-10: whole-file `nexa fmt` must never silently delete
+// comments (plan B-2, Contract §13; OQ-EDT-01 mitigated fail-closed). ──
+
+#[test]
+fn fmt_refuses_commented_file_in_place_and_leaves_it_untouched() {
+    let dir = tmp_dir("fmt_comment");
+    let f = dir.join("sample.nx");
+    let src = "// leading comment must survive\nfn add(a: I32, b: I32) = a+b*2 // trailing comment\n/// doc comment\nfn main() = add(1, 2)\n";
+    fs::write(&f, src).unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&r.stderr).contains("comment"),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        src,
+        "commented file must be byte-identical after refusal"
+    );
+}
+
+#[test]
+fn fmt_refuses_commented_file_stdout_mode() {
+    let dir = tmp_dir("fmt_comment_stdout");
+    let f = dir.join("sample.nx");
+    fs::write(&f, "/* block */ fn answer() = 42\n").unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt", "--stdout"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert!(
+        r.stdout.is_empty(),
+        "stdout={}",
+        String::from_utf8_lossy(&r.stdout)
+    );
+}
+
+#[test]
+fn fmt_refuses_commented_file_check_mode() {
+    let dir = tmp_dir("fmt_comment_check");
+    let f = dir.join("sample.nx");
+    let src = "fn a() = 1\n// trailing file comment\n";
+    fs::write(&f, src).unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt", "--check"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(fs::read_to_string(&f).unwrap(), src);
+}
+
+#[test]
+fn fmt_refuses_block_doc_and_nested_comments() {
+    let dir = tmp_dir("fmt_comment_kinds");
+    let f = dir.join("sample.nx");
+    let src = "/* outer /* nested */ still comment */\n/// doc line\nfn a() = 1\n";
+    fs::write(&f, src).unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(
+        r.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(fs::read_to_string(&f).unwrap(), src);
+}
+
+#[test]
+fn fmt_formats_comment_free_file() {
+    let dir = tmp_dir("fmt_plain");
+    let f = dir.join("sample.nx");
+    fs::write(&f, "fn add(a: I32, b: I32) = a+b*2\n").unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let out = fs::read_to_string(&f).unwrap();
+    assert!(out.contains("(a + (b * 2))"), "formatted={out}");
+}
+
+#[test]
+fn fmt_allows_comment_markers_inside_string_literals() {
+    let dir = tmp_dir("fmt_string_commentlike");
+    let f = dir.join("sample.nx");
+    fs::write(&f, "fn label() = \"// not a comment /* also not */\"\n").unwrap();
+    let r = Command::new(nexa_bin())
+        .args(["fmt", "--stdout"])
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        out.contains("\"// not a comment /* also not */\""),
+        "stdout={out}"
+    );
+}

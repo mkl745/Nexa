@@ -52,7 +52,40 @@ builds pass. This closes plan item R-6 (sandbox recipe) in 12B.
 
 ## 5. `nexa fmt` comment-deletion fix (PD-10 / B-2)
 
-_(pending)_
+**Reproduction (baseline binary, pre-fix):** input with leading `//`,
+trailing `//`, and `///` doc comments → `nexa fmt sample.nx` exited **0**
+and deleted all three comments (12A observation confirmed byte-for-byte).
+**Root cause:** `compiler/nexa-format::format_program` prints from the
+surface-neutral AST, which carries no trivia — comments never enter the
+AST — and `cmd_fmt` (`compiler/nexa/src/main.rs`) never inspected the
+source text before printing/writing. `format_program` has exactly one
+production caller (`cmd_fmt`); LSP/agent formatting already avoids it
+(ADR-0042, `nexa-edit::format_affected_region`).
+
+**Approach decision (PD-10):** `format_affected_region` does **not** apply
+as a whole-file formatter — it is a trivia-preserving region-whitespace
+normalizer (preserves the token stream exactly), so it cannot canonicalize
+AST printing or convert surfaces; routing whole-file `fmt` through it
+would silently change the command contract. Per the brief’s fallback,
+`cmd_fmt` is now **fail-closed**: after a clean parse it counts comments
+via lexer token-leading trivia (`count_source_comments`, literals
+excluded by construction) and, if any exist, prints
+`nexa: refusing to format … would delete N comment(s) … (OQ-EDT-01)` and
+exits 1 **in all modes** (in-place, `--check`, `--stdout`), leaving the
+file byte-identical. Comment-free files format exactly as before. The
+internal printer is unchanged; the only production caller is guarded.
+
+**Regression tests** (`compiler/nexa/tests/cli_tests.rs`, +6): refusal
+in-place (byte-identical after), refusal `--stdout` (empty stdout),
+refusal `--check`, refusal for block/nested/doc comments, comment-free
+formatting still canonicalizes, and `//`/`/* */` inside string literals
+still format (no false positive). **Fail-before:** the three refusal
+tests failed on the pre-fix binary (exit 0); **pass-after:** 6/6.
+Manual repro post-fix: exit 1, file unchanged, plain file formats.
+Scoped `cargo fmt -p nexa --check` and `cargo clippy -p nexa --all-targets
+-D warnings` clean (Rust 1.97.0). `OQ-EDT-01` remains **OPEN** (mitigated
+at the CLI boundary, not resolved — no frozen crate touched:
+`nexa-format` is not frozen, but no change to it was needed either).
 
 ## 6. Release machinery setup (PD-6 / PD-7)
 
