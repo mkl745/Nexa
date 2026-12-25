@@ -19,17 +19,29 @@
 #![deny(missing_docs)]
 #![warn(missing_debug_implementations)]
 
+pub mod audit;
 pub mod broker;
 pub mod codes;
+pub mod host;
 pub mod limits;
 pub mod manifest;
+pub mod trust;
 pub mod wasm_validate;
 
+pub use audit::{
+    PLUGIN_AUDIT_REL_PATH, PLUGIN_AUDIT_SCHEMA_V1, PluginAuditEvent, PluginAuditLog,
+    PluginAuditSummaryV1, current_epoch_secs, summarize_plugin_audit_log,
+};
 pub use broker::{
     BrokerAuditRecord, CapabilityBroker, ValidatedPatchProposal, format_permissions_brief,
     is_forbidden_direct_write_path, is_secret_file_path, matches_glob, redact_secrets,
 };
 pub use codes::{E0844, E0845, E0846, PluginError};
+pub use host::{
+    LoadPluginRequest, LoadedPluginHandle, PLUGIN_REVOCATION_SCHEMA_V1, PluginRevocationEntry,
+    PluginRevocationListV1, PluginRevocationSet, PluginSessionManager, RevocationReason,
+    RevocationVerdict,
+};
 pub use limits::{InvocationBudget, LimitsObserved};
 pub use manifest::{
     ClockPolicy, DEFAULT_BUILD_EXT_WALL_MS, DEFAULT_INTERACTIVE_WALL_MS, DEFAULT_MAX_DIAGNOSTICS,
@@ -38,6 +50,12 @@ pub use manifest::{
     PLUGIN_HOST_ABI_V1, PLUGIN_MANIFEST_SCHEMA_V1, PluginClass, PluginLimits, PluginManifestV1,
     PluginPermissions, RandomPolicy, StrictJson as JsonValue, active_nexa_version,
     parse_json_strict, parse_plugin_manifest_json,
+};
+pub use trust::{
+    ApprovedLocalPluginEntry, PLUGIN_SIG_ALG_HMAC_SHA256, PLUGIN_TRUST_STORE_SCHEMA_V1,
+    PluginSignatureEvidence, PluginTrustStoreV1, PluginTrustTier, RuntimeProfile, TrustEvaluation,
+    permissions_subset_of, pin_plugin_in_lockfile, sign_plugin_digest_local,
+    verify_plugin_lock_pin,
 };
 pub use wasm_validate::{
     AllowedHostImport, CoreWasmImportSpec, CoreWasmModuleSpec, ReferenceCoreWasmSandbox,

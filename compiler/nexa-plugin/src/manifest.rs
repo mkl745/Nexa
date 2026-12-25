@@ -300,6 +300,12 @@ impl PluginManifestV1 {
         Ok(())
     }
 
+    /// Computes canonical `sha256:<64-hex>` digest over [`Self::to_json`].
+    #[must_use]
+    pub fn canonical_sha256(&self) -> String {
+        nexa_pkg::sha256_prefixed(self.to_json().as_bytes())
+    }
+
     /// Deterministic canonical JSON serialization (`PLUGIN_SECURITY.md §2.2`).
     #[must_use]
     pub fn to_json(&self) -> String {

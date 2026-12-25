@@ -49,3 +49,16 @@
   - Rust `1.97.0`: `cargo fmt -p nexa-plugin -- --check` clean; `cargo clippy --offline -p nexa-plugin --all-targets -- -D warnings` (`0` warnings, `0` errors); `cargo test --offline -p nexa-plugin --lib --tests` -> **`12 passed / 0 failed`** (`manifest_security` `6/6` + `broker_and_sandbox_security` `6/6`).
   - Rust `1.100.1`: `cargo test --offline -p nexa-plugin --doc` -> `0 failed`.
   - Frozen-crate diff vs `9dcc173`: **0 lines**.
+- **Commit:** `a404e73`.
+
+### Step 3 (`11G-trust-audit-revocation`) — 4-Tier Trust Policy, `nexa.lock` v2 Pinning, Audit JSONL & Fail-Closed Revocation / Advisory Blocking
+
+- **Delivered:**
+  - `compiler/nexa-plugin/src/trust.rs`: normative 4-tier trust model (`trusted-first-party`, `signed-verified-publisher`, `explicit-user-approved-local`, `untrusted-blocked`), detached HMAC-SHA256 publisher signature verification and constant-time digest comparison reusing `nexa_pkg::registry`, explicit local approval store pinned by Wasm SHA-256 + canonical manifest SHA-256 + permission subset, `nexa.lock` v2 digest pinning (`pin_plugin_in_lockfile` / `verify_plugin_lock_pin`), and mandatory optionality profile gate (`RuntimeProfile::CoreRuntimeProfile` unconditionally rejects with `E0846` `PLG_PLUGIN_DISABLED_IN_CORE`; default profile rejects with `E0846` `PLG_PLUGIN_DISABLED`).
+  - `compiler/nexa-plugin/src/audit.rs`: canonical `nexa.plugin.audit/v1` event schema, append-only `.nexa/audit/plugins.jsonl` writer (`PluginAuditLog`) with automatic `[REDACTED]` secret scrubbing on all targets/details, and `summarize_plugin_audit_log` producing `nexa.plugin.audit.summary/v1`.
+  - `compiler/nexa-plugin/src/host.rs`: signed monotonic-sequence `nexa.plugin.revocation/v1` parser/serializer with fail-closed rollback rejection (`E0846` `PLG_REVOCATION_ROLLBACK`), `nexa.registry.advisory/v1` integration hard-blocking `Critical`/`High` advisories with **NO `--allow-unsigned` bypass**, and `PluginSessionManager` enforcing every lifecycle gate + immediate mid-session teardown upon revocation/advisory updates and pre-invocation revocation re-checks.
+  - `compiler/nexa-plugin/tests/trust_audit_revocation_security.rs`: 4 adversarial security test suites covering 4-tier trust/forgery/tamper/lockfile pinning, mandatory optionality, revocation rollback/no-bypass/mid-session teardown, and canonical secret-redacted audit logging + honest Wasmtime refusal.
+- **Verification (Rust `1.97.0` & Rust `1.100.1`):**
+  - Rust `1.97.0`: `cargo fmt -p nexa-plugin -- --check` clean; `cargo clippy --offline -p nexa-plugin --all-targets -- -D warnings` (`0` warnings, `0` errors); `cargo test --offline -p nexa-plugin --lib --tests` -> **`16 passed / 0 failed`** (`manifest_security` `6/6`, `broker_and_sandbox_security` `6/6`, `trust_audit_revocation_security` `4/4`).
+  - Rust `1.100.1`: `cargo test --offline -p nexa-plugin --doc` -> `0 failed`.
+  - Frozen-crate diff vs `9dcc173`: **0 lines**.
