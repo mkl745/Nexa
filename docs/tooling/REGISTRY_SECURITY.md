@@ -258,4 +258,4 @@ Phase 11E/11G implement a **local conformance harness** (`compiler/nexa-pkg/src/
 
 - All 10 Master Prompt Phase 11 Workstream 6 elements are normatively specified with versioned schemas (`§2`–`§11`).
 - Full alignment with `ADR-0015` (`nexa-index/v1`) and `SECURITY_MODEL.md` (T2, T3, T5, T12).
-- Explicit honesty: **design-only; no public registry service exists or is authorized.**
+- Explicit honesty: **no public registry service exists or is authorized** (the protocol/trust specification governs any future public registry; Phase 11E/11G implement strictly local `file://` and loopback `127.0.0.1:0` conformance only).

@@ -26,7 +26,7 @@ Plus versioned schemas (`nexa.plugin.manifest/v1`, `nexa.plugin.audit/v1`, `nexa
 ### 1.2 Normative basis & honest current repository state
 
 - **What exists today (2026-12-24):**
-  - `adapters/wasm-plugin-host/adapter.toml` (`id = "wasm-plugin-host"`, `strategy = "wasm-component"`, `sandboxed = true`, `permissions = ["clock", "random"]`, `verification = "designed"` — **designed only, NOT implemented**).
+  - `adapters/wasm-plugin-host/adapter.toml` (`id = "wasm-plugin-host"`, `strategy = "wasm-component"`, `sandboxed = true`, `permissions = ["clock", "random"]`, `verification = "designed"` — **designed only as of 11A, and still `verification = "designed"` in 11G because Wasmtime / WASI 0.3 is not vendored offline**).
   - `nexa-adapter` (`compiler/nexa-adapter/src/lib.rs`) enforces `sandboxed = true` on `wasm-component` manifests (`ADR-0007`).
   - `Cargo.toml` currently contains **no Wasmtime dependency** (modular dependency policy, Contract §6: *"Plugin support must be optional"*).
 - **What exists as of Phase 11G (2026-12-26):**

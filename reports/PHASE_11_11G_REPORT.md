@@ -4,7 +4,7 @@
 
 - **Work item:** Phase 11 — `11G-plugin` (Workstream 9: Plugin Security / Optional Plugin Host + Workstream 6: Local Registry Protocol Conformance Harness).
 - **Repository / Branch:** `mkl745/Nexa` on `arena/74fa198f-nexa` (PR #46 `OPEN`, branched from `2e24431ef39651d2f42c7e2aa51943c7cecf9c02` of `main`).
-- **Status:** **IN PROGRESS** — Baseline verified; Steps 1–4 (`11G-foundation`, `11G-broker-sandbox`, `11G-trust-audit-revocation`, `11G-cli-and-w6`) complete; Step 5 (`11G-docs-report`) pending.
+- **Status:** **COMPLETE** — All 5 steps (`11G-foundation`, `11G-broker-sandbox`, `11G-trust-audit-revocation`, `11G-cli-and-w6`, `11G-docs-report`) complete, dual-toolchain verified (`1.97.0` & `1.100.1`), and pushed to `origin/arena/74fa198f-nexa` (PR #46 `OPEN`). **Stopped at Phase 11G completion per stop rule (`11H-closure` and Phase 11 closure NOT started).**
 
 ## 2. Verified Baseline (Start of Phase 11G, commit `1b62d08` — Phase 11F HEAD)
 
@@ -91,3 +91,59 @@
     - `cargo test --offline -p nexa --test plugin_cli`: **`1 passed / 0 failed`**.
     - `cargo test --offline -p nexa --features plugins --test plugin_cli`: **`2 passed / 0 failed`**.
   - Frozen-crate diff vs `9dcc173`: **0 lines**.
+- **Commit:** `3680c7a`.
+
+### Step 5 (`11G-docs-report`) — Dual-Toolchain Full Verification, Minimal-Build Isolation Proof, Docs Audit & Report Finalization
+
+- **Delivered:**
+  - Finalized normative doc alignment across `docs/tooling/CLI.md`, `docs/tooling/PROJECT_MANIFEST.md`, `docs/tooling/PACKAGE_MANAGER.md`, `docs/tooling/REGISTRY_SECURITY.md`, `docs/tooling/PLUGIN_SECURITY.md`, `docs/decisions/ADR-0046-plugin-sandboxing-capabilities-and-revocation.md`, `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`, and `docs/release/KNOWN_LIMITATIONS.md`, confirming every honest boundary, residual risk, and preserved OPEN question is explicitly documented.
+  - Minimal-build isolation verification (`cargo tree --offline`):
+    - `nexa-runtime-core` (`runtime/nexa-runtime-core`): **zero dependencies** (`nexa-runtime-core v0.1.0` alone; `runtime/nexa-runtime-core/Cargo.toml` has 0-line diff vs `9dcc173`).
+    - `nexa-build`: **zero `nexa-plugin` or `wasmtime` dependencies**.
+    - Default `nexa` (without `--features plugins`): **zero `nexa-plugin` or `wasmtime` dependencies**; `nexa-plugin` is pulled in ONLY when explicitly built with `--features plugins` (and even then has **zero `wasmtime` dependency**).
+    - `Cargo.lock`: **zero `wasmtime` entries**.
+    - `adapters/wasm-plugin-host/adapter.toml`: `verification = "designed"` (0-line diff vs `9dcc173` and `2e24431`).
+  - Frozen-crate & isolation-boundary diff proof (`git diff --stat 9dcc173` and `git diff --stat 2e24431`): **0 lines** across `compiler/nexa-parser`, `compiler/nexa-sema`, `compiler/nexa-hir`, `runtime/nexa-runtime-core/Cargo.toml`, and `adapters/wasm-plugin-host/adapter.toml`.
+- **Full Dual-Toolchain Verification (Rust `1.97.0` & Rust `1.100.1`, default & `--features plugins`):**
+  - **Rust `1.97.0` (`rustc 1.97.0 (2d8144b78 2026-07-07)`, `cargo 1.97.0 (c980f4866 2026-06-30)`):**
+    - `cargo fmt -p nexa-plugin -p nexa-pkg -p nexa-build -p nexa -- --check`: **clean**.
+    - `cargo clippy --offline -p nexa-plugin -p nexa-pkg -p nexa-build -p nexa --all-targets -- -D warnings`: **`0` warnings, `0` errors**.
+    - `cargo clippy --offline -p nexa --features plugins --all-targets -- -D warnings`: **`0` warnings, `0` errors**.
+    - `cargo test --offline --workspace --lib --tests`: **`1,228 passed / 0 failed across 123 suites`** (vs Phase 11F baseline `1,205/0` across 117 suites: exact delta `+23 passed / +6 suites` — `nexa-build` +2, `nexa-plugin` +16 across 3 suites, `nexa-pkg` `registry_conformance` +4 across 1 suite, `nexa` `plugin_cli` +1 across 1 suite).
+    - `cargo test --offline -p nexa --features plugins --test plugin_cli`: **`2 passed / 0 failed`**.
+  - **Rust `1.100.1` (`rustc 1.100.1 (20ddd0171 2026-11-25)`, `cargo 1.100.1 (3acc79c0c 2026-11-05)`, `RUSTFLAGS`/`RUSTDOCFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"`):**
+    - `cargo test --offline --workspace`:
+      - Unit + integration (non-vendor): **`1,228 passed / 0 failed across 123 suites`**.
+      - `nexa*` doctests (33 `nexa*` crates, incl. `nexa_plugin`): **`4 passed / 0 failed across 33 suites`** (`nexa_async` 1, `nexa_pkg` 2, `nexa_runtime_core` 1).
+      - Total `nexa*` workspace: **`1,232 passed / 0 failed across 156 suites`** (vs Phase 11F baseline `1,209/0` across 149 suites: exact delta `+23 passed / +7 suites`, adding 33rd `nexa*` crate `nexa_plugin`).
+      - Vendored doctests (`tinyvec`, `unicode_ident`, `unicode_normalization`): **`66 passed / 0 failed across 3 suites`** -> Full workspace incl. vendored doctests: **`1,298 passed / 0 failed across 159 suites`**.
+    - `cargo test --offline -p nexa --features plugins --test plugin_cli`: **`2 passed / 0 failed`**.
+
+## 5. Acceptance Criteria Traceability (Workstream 9 & Workstream 6)
+
+| Criterion | Implementation & Verified Evidence |
+|---|---|
+| W9 §11.1 Capability enforcement | `compiler/nexa-plugin/src/broker.rs` + `tests/broker_and_sandbox_security.rs` (`6/6`): undeclared `fs_read`/`fs_write`/`env`/`net`/`propose_patch`, `..` traversal, symlink escape, secret redaction, SLSA Build L3 net denial, and ADR-0009/ADR-0034 confused-deputy blocks fail closed with `E0844` and emit secret-redacted audit records. |
+| W9 §11.2 Resource limit containment | `compiler/nexa-plugin/src/limits.rs` + `wasm_validate.rs` + `tests/broker_and_sandbox_security.rs` (`6/6`): fuel exhaustion, `max_memory_bytes` OOM, `max_wall_ms` liveness timeout, `max_host_calls`, `max_output_bytes`, `max_diagnostics`, and `max_payload_depth` fail cleanly with `E0845` without crashing host. |
+| W9 §11.3 Trust & integrity | `compiler/nexa-plugin/src/{manifest,trust,wasm_validate}.rs` + `tests/{manifest_security,trust_audit_revocation_security}.rs`: strict `nexa.plugin.manifest/v1` JSON, 4-tier trust, detached HMAC-SHA256 signature verification, `nexa.lock` v2 digest pinning, untrusted/tampered/mismatched plugins blocked fail-closed (`E0846`). |
+| W9 §11.4 Revocation | `compiler/nexa-plugin/src/host.rs` + `tests/trust_audit_revocation_security.rs` (`4/4`) + `tests/plugin_cli.rs` (`2/2`): monotonic `nexa.plugin.revocation/v1` blocks revoked digests/keys (`E0846 PLG_REVOKED`), blocks rollback (`PLG_REVOCATION_ROLLBACK`), blocks `Critical`/`High` advisories with **no `--allow-unsigned` bypass**, and tears down active `PluginSessionManager` sessions immediately mid-session. |
+| W9 §11.5 Audit completeness | `compiler/nexa-plugin/src/audit.rs` + `compiler/nexa/src/pkg_cli.rs` + `tests/plugin_cli.rs`: canonical append-only `.nexa/audit/plugins.jsonl` with `[REDACTED]` scrubbing, `nexa audit --plugins --json` emitting `nexa.plugin.audit.summary/v1` across both default and `--features plugins` builds. |
+| `[[build_extensions]]` & mandatory optionality | `compiler/nexa-build/src/{manifest,pipeline}.rs` + `compiler/nexa/src/plugin_cli.rs` + `tests/plugin_cli.rs`: native `.so`/`.dll`/`.dylib` rejected at parse time (`E0846`); build fails closed (`E0846`) instead of silently skipping; default `nexa plugin ...` fails closed (`E0846 PLG_PLUGIN_FEATURE_DISABLED`); zero `nexa-plugin`/Wasmtime dep in `nexa-runtime-core`, `nexa-build`, and default `nexa`. |
+| W6 local registry protocol conformance | `compiler/nexa-pkg/src/conformance.rs` + `tests/registry_conformance.rs` (`4/4`): flat lowercase name grammar (`OQ-REG-02` stays OPEN), local `file://` mirror & strictly `127.0.0.1:0` loopback HTTP/1.1 mock harness (never `0.0.0.0`, never public), rollback/expiry/sig/archive tamper/yank/advisory rejection. |
+
+## 6. Honest Boundaries, Residual Risks & Preserved OPEN Questions
+
+- **Wasmtime / WASI 0.3 not vendored offline (`E0846 PLG_ENGINE_UNAVAILABLE`):** Per `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md` and `ADR-0046` Phase 11G addendum, Wasmtime is not vendored in offline builds. `WasmtimeWasi03Engine` fails closed honestly with `E0846`, `wasmtime_runtime_available: false`, and `wasi03_component_execution: false`; Core Wasm 1.0 tests execute via the pure-Rust `#![forbid(unsafe_code)]` `ReferenceCoreWasmSandbox`. `adapters/wasm-plugin-host/adapter.toml` stays `verification = "designed"`.
+- **All 6 residual risks (`PLUGIN_SECURITY.md §3.2`) remain explicitly documented in `docs/release/KNOWN_LIMITATIONS.md`:**
+  1. Logic/business-logic bugs within legitimately granted inputs/outputs or misleading diagnostics.
+  2. Host-side defects in the capability broker or Wasm host itself.
+  3. Denial-of-service within configured fuel/wall/memory ceilings.
+  4. Supply-chain compromise of a legitimately signed publisher key.
+  5. TOCTOU / filesystem race windows outside canonical path containment.
+  6. OS/CPU microarchitectural or kernel-level bugs below user-space sandbox boundaries.
+- **No public registry service (`REGISTRY_SECURITY.md §13`):** W6 conformance runs strictly against local `file://` mirrors and ephemeral `127.0.0.1:0` loopback HTTP harnesses inside tests; no public registry was created, deployed, contacted, or authorized.
+- **Preserved OPEN Questions:** `OQ-PLG-02` (OS-level Landlock / `seccomp-bpf` secondary sandboxing), `OQ-REG-02` (package namespace policy), and all prior Phase 09–11F OPEN questions (`OQ-UI-20..23`, `OQ-PRV-01..04`, `OQ-TXT-03`, `OQ-GFX-02..03`, `OQ-A11Y-05`, `OQ-AGT-01..03`, `OQ-REC-01..02`, `OQ-EDT-01..02`, `OQ-PKG-02`, `OQ-REG-01`, `OQ-CMP-01..02`) remain explicitly **OPEN** (`OQ-PLG-01` offline feasibility/licensing review is documented in `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`).
+
+## 7. Explicit Stop Notice
+
+Phase 11G (`11G-plugin`) is **COMPLETE** and pushed to `origin/arena/74fa198f-nexa` (PR #46 `OPEN`). Per the stop rule for this work item, **`11H-closure` and Phase 11 closure have NOT been started.**
