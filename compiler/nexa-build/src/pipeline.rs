@@ -293,6 +293,27 @@ pub fn compile_target(
     target: &BuildTarget,
     settings: &CompileSettings,
 ) -> Result<CompileSuccess, CompileFailure> {
+    // Fail closed if any package in the graph declares `[[build_extensions]]`
+    // (`PLUGIN_SECURITY.md §2.1`, `ADR-0010`, `ADR-0046`): Wasmtime/WASI 0.3
+    // execution is optional and not vendored in this offline build, and build
+    // extensions must never silently execute native code or be silently skipped.
+    let mut ext_errors = Vec::new();
+    for node in &graph.packages {
+        for ext in &node.manifest.build_extensions {
+            ext_errors.push(BuildError::plain(
+                crate::codes::E0846,
+                format!(
+                    "build extension `{}` in package `{}` cannot execute: Wasmtime/WASI 0.3 plugin hosting is optional and not vendored in this offline build (`ADR-0046`, `OQ-PLG-01`); prefer declarative `[[nidl]]` / `[[assets]]` rules or run `nexa plugin verify`",
+                    ext.id, node.manifest.name
+                ),
+                Some(&node.manifest.manifest_path),
+            ));
+        }
+    }
+    if !ext_errors.is_empty() {
+        return Err(CompileFailure::Build(ext_errors));
+    }
+
     let t_total = Instant::now();
     let mut timings = BuildPhaseTimingsMs::default();
 

@@ -34,7 +34,7 @@ pub use codes::{
     E0802, E0803, E0804, E0805, E0806, E0807, E0808, E0809, E0810, E0811, E0812, E0813, E0814,
     E0815, E0816, E0817, E0818, E0819, E0820, E0821, E0822, E0823, E0824, E0825, E0826, E0827,
     E0828, E0830, E0831, E0832, E0833, E0834, E0835, E0836, E0837, E0838, E0839, E0840, E0841,
-    E0842, E0843, E0847, W0844,
+    E0842, E0843, E0844, E0845, E0846, E0847, W0844,
 };
 pub use debug_status::{
     DEBUG_STATUS_SCHEMA_V1, DebugStatusReport, HostDebuggerProbe, probe_host_debugger,
@@ -47,8 +47,8 @@ pub use lockfile::{
     write_lockfile_atomic,
 };
 pub use manifest::{
-    AdvisoryPolicy, BuildError, Dependency, DeprecatedLintLevel, LintsDecl, Manifest,
-    PermissionDecl, RuntimeProfile, SecurityPolicyDecl, TargetDecl, find_manifest,
+    AdvisoryPolicy, BuildError, BuildExtensionRule, Dependency, DeprecatedLintLevel, LintsDecl,
+    Manifest, PermissionDecl, RuntimeProfile, SecurityPolicyDecl, TargetDecl, find_manifest,
     is_valid_git_rev, looks_like_semver_req, parse_manifest, validate_package_name,
     validate_semver,
 };

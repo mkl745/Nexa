@@ -23,6 +23,7 @@ members = [
     "compiler/nexa-edit",
     "compiler/nexa-agent",
     "compiler/nexa-lsp",
+    "compiler/nexa-plugin",
     "compiler/nexa",
     "runtime/nexa-runtime-core",
     "runtime/nexa-async",
@@ -75,6 +76,7 @@ nexa-recovery = { path = "compiler/nexa-recovery" }
 nexa-edit = { path = "compiler/nexa-edit" }
 nexa-agent = { path = "compiler/nexa-agent" }
 nexa-lsp = { path = "compiler/nexa-lsp" }
+nexa-plugin = { path = "compiler/nexa-plugin" }
 nexa-runtime-core = { path = "runtime/nexa-runtime-core" }
 nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }

@@ -42,8 +42,8 @@ pub use audit::{
 pub use cfg::{CfgExpr, TargetContext, parse_cfg_expr};
 pub use codes::{
     E0120, E0803, E0805, E0806, E0807, E0815, E0816, E0817, E0823, E0833, E0834, E0835, E0836,
-    E0837, E0838, E0839, E0840, E0841, E0842, E0843, E0848, I0801, PkgDiagnostic, PkgError, W0801,
-    W0802, W0803, W0844,
+    E0837, E0838, E0839, E0840, E0841, E0842, E0843, E0844, E0845, E0846, E0848, I0801,
+    PkgDiagnostic, PkgError, W0801, W0802, W0803, W0844,
 };
 pub use compat::{
     COMPAT_CHECK_SCHEMA_V1, COMPAT_MANIFEST_SCHEMA_V1, CompatAxesSummary, CompatCheckOptions,

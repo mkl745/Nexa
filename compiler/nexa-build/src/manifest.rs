@@ -380,6 +380,21 @@ pub struct AssetRule {
     pub name: Option<String>,
 }
 
+/// A declared Wasm build extension (`[[build_extensions]]`, `PLUGIN_SECURITY.md §2.1`).
+///
+/// Build extensions MUST be sandboxed Wasm components with zero network and
+/// zero secret env capabilities (`ADR-0010`, `ADR-0046`, SLSA Build L3).
+/// Native `.so`/`.dll`/`.dylib` extensions and non-empty `net`/`env` are rejected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildExtensionRule {
+    /// Logical extension identifier (e.g. `org.example.nidl-codegen-extra`).
+    pub id: String,
+    /// Relative path to the `nexa.plugin.manifest/v1` JSON file inside the package root.
+    pub manifest: PathBuf,
+    /// Optional relative path to declared output directory (must not escape package root).
+    pub output_dir: Option<PathBuf>,
+}
+
 /// Parsed package manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -433,6 +448,8 @@ pub struct Manifest {
     pub nidl: Vec<NidlRule>,
     /// Asset rules.
     pub assets: Vec<AssetRule>,
+    /// Declared Wasm build extensions (`[[build_extensions]]`, `PLUGIN_SECURITY.md §2.1`).
+    pub build_extensions: Vec<BuildExtensionRule>,
     /// Profile overrides (`[profile.dev]` / `[profile.release]`).
     pub profile_dev: ProfileOverrides,
     /// Release profile overrides.
@@ -546,7 +563,7 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
     }
 
     // Reject unknown top-level keys early (typo protection).
-    const KNOWN_TOP: [&str; 17] = [
+    const KNOWN_TOP: [&str; 18] = [
         "manifest_version",
         "schema",
         "package",
@@ -562,6 +579,7 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
         "runtime",
         "nidl",
         "assets",
+        "build_extensions",
         "profile",
         "workspace",
     ];
@@ -1084,6 +1102,105 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
         }
     }
 
+    let mut build_extensions = Vec::new();
+    if let Some(ext_value) = doc.get("build_extensions") {
+        let ValueKind::Array(items) = &ext_value.kind else {
+            return Err(BuildError::plain(
+                codes::E0803,
+                "`[[build_extensions]]` must be an array of tables",
+                Some(path),
+            ));
+        };
+        for item in items {
+            let table = expect_table(item, "build_extensions", path, source)?;
+            for key in table.entries.keys() {
+                if !["id", "manifest", "output_dir"].contains(&key.as_str()) {
+                    return Err(BuildError::plain(
+                        codes::E0818,
+                        format!("unknown `[[build_extensions]]` key `{key}`"),
+                        Some(path),
+                    ));
+                }
+            }
+            let Some(id_val) = table.get("id") else {
+                return Err(BuildError::plain(
+                    codes::E0803,
+                    "`[[build_extensions]]` entry requires `id`",
+                    Some(path),
+                ));
+            };
+            let id = expect_string(id_val, "build_extensions.id", path, source)?;
+            if id.trim().is_empty() {
+                return Err(BuildError::plain(
+                    codes::E0846,
+                    "`[[build_extensions]]` `id` must not be empty",
+                    Some(path),
+                ));
+            }
+            let Some(manifest_val) = table.get("manifest") else {
+                return Err(BuildError::plain(
+                    codes::E0803,
+                    "`[[build_extensions]]` entry requires `manifest`",
+                    Some(path),
+                ));
+            };
+            let manifest_rel =
+                expect_string(manifest_val, "build_extensions.manifest", path, source)?;
+            let mp = Path::new(&manifest_rel);
+            if mp.is_absolute()
+                || mp
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(BuildError::plain(
+                    codes::E0819,
+                    format!(
+                        "`[[build_extensions]]` manifest path `{manifest_rel}` escapes package root"
+                    ),
+                    Some(path),
+                ));
+            }
+            let lower = manifest_rel.to_ascii_lowercase();
+            if lower.ends_with(".so")
+                || lower.ends_with(".dll")
+                || lower.ends_with(".dylib")
+                || lower.ends_with(".exe")
+            {
+                return Err(BuildError::plain(
+                    codes::E0846,
+                    format!(
+                        "`[[build_extensions]]` `{id}` references native binary `{manifest_rel}` — untrusted native in-process plugins are forbidden (`ADR-0007`, `ADR-0046`)"
+                    ),
+                    Some(path),
+                ));
+            }
+            let output_dir = match table.get("output_dir") {
+                Some(v) => {
+                    let s = expect_string(v, "build_extensions.output_dir", path, source)?;
+                    let op = Path::new(&s);
+                    if op.is_absolute()
+                        || op
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Err(BuildError::plain(
+                            codes::E0819,
+                            format!("`[[build_extensions]]` output_dir `{s}` escapes package root"),
+                            Some(path),
+                        ));
+                    }
+                    Some(PathBuf::from(s))
+                }
+                None => None,
+            };
+            build_extensions.push(BuildExtensionRule {
+                id,
+                manifest: PathBuf::from(manifest_rel),
+                output_dir,
+            });
+        }
+    }
+
     let mut profile_dev = ProfileOverrides::default();
     let mut profile_release = ProfileOverrides::default();
     if let Some(profile_value) = doc.get("profile") {
@@ -1196,6 +1313,7 @@ pub fn parse_manifest(path: &Path, source: &str) -> Result<Manifest, BuildError>
         runtime,
         nidl,
         assets,
+        build_extensions,
         profile_dev,
         profile_release,
         workspace_members,
@@ -1968,5 +2086,60 @@ members = ["crates/*"]
         assert!(validate_semver("1.2", p, "", ByteSpan::default()).is_err());
         assert!(validate_semver("1.2.3-", p, "", ByteSpan::default()).is_err());
         assert!(validate_semver("1.2.3+", p, "", ByteSpan::default()).is_err());
+    }
+
+    #[test]
+    fn build_extensions_parse_valid_and_reject_native_or_escape() {
+        let m = parse_ok(
+            r#"
+[package]
+name = "ext_app"
+version = "0.1.0"
+edition = "2027"
+
+[[build_extensions]]
+id = "org.example.codegen"
+manifest = "plugins/codegen/plugin.json"
+output_dir = "target/generated"
+"#,
+        );
+        assert_eq!(m.build_extensions.len(), 1);
+        assert_eq!(m.build_extensions[0].id, "org.example.codegen");
+        assert_eq!(
+            m.build_extensions[0].manifest,
+            PathBuf::from("plugins/codegen/plugin.json")
+        );
+        assert_eq!(
+            m.build_extensions[0].output_dir,
+            Some(PathBuf::from("target/generated"))
+        );
+
+        // Native .so/.dll/.dylib extension MUST fail closed with E0846.
+        let native_src = r#"
+[package]
+name = "bad_native"
+version = "0.1.0"
+edition = "2027"
+
+[[build_extensions]]
+id = "evil"
+manifest = "plugins/evil.so"
+"#;
+        let err = parse_manifest(Path::new("/tmp/x/nexa.toml"), native_src).unwrap_err();
+        assert_eq!(err.code, codes::E0846);
+
+        // Path traversal escape MUST fail closed with E0819.
+        let escape_src = r#"
+[package]
+name = "bad_escape"
+version = "0.1.0"
+edition = "2027"
+
+[[build_extensions]]
+id = "evil"
+manifest = "../outside/plugin.json"
+"#;
+        let err2 = parse_manifest(Path::new("/tmp/x/nexa.toml"), escape_src).unwrap_err();
+        assert_eq!(err2.code, codes::E0819);
     }
 }

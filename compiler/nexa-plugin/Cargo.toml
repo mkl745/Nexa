@@ -1,0 +1,21 @@
+[package]
+name = "nexa-plugin"
+description = "Optional Nexa plugin security host: deny-by-default capability broker, resource limits, trust/signature policy, audit, and fail-closed revocation (Phase 11G, W9, ADR-0046)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Reserved opt-in feature for future audited Wasmtime/WASI 0.3 integration
+# (OQ-PLG-01 review: Wasmtime is NOT vendored in offline builds; see
+# docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md and ADR-0046 addendum).
+wasmtime-backend = []
+
+[lints]
+workspace = true
+
+[dependencies]
+nexa-build.workspace = true
+nexa-pkg.workspace = true

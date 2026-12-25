@@ -86,6 +86,12 @@ pub const E0841: &str = "E0841";
 pub const E0842: &str = "E0842";
 /// Security advisory or audit policy violation (`PACKAGE_MANAGER.md §13.2`).
 pub const E0843: &str = "E0843";
+/// Plugin permission denied (undeclared `fs_read`, `fs_write`, `net`, `env`, or `propose_patch`; `PLUGIN_SECURITY.md §9`).
+pub const E0844: &str = "E0844";
+/// Plugin resource limit exceeded (memory, fuel, wall timeout, host-call cap, output cap; `PLUGIN_SECURITY.md §9`).
+pub const E0845: &str = "E0845";
+/// Plugin trust / signature / ABI mismatch, revoked, or sandbox engine unavailable (`PLUGIN_SECURITY.md §9`).
+pub const E0846: &str = "E0846";
 /// Deprecated package or version resolved (`REGISTRY_SECURITY.md §7.2`).
 pub const W0844: &str = "W0844";
 /// Debug Adapter Protocol (`DAP`), native CPU `perf`, heap profiler, or simulated preview

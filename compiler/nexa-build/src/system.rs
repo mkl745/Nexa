@@ -863,3 +863,59 @@ fn display_clean(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix("./").unwrap_or(&text).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codes;
+    use crate::test_support::TempTree;
+
+    #[test]
+    fn declared_build_extensions_fail_closed_with_e0846_on_build() {
+        let dir = TempTree::new("build_ext_fail_closed");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("nexa.toml"),
+            r#"
+[package]
+name = "ext_fail_closed"
+version = "0.1.0"
+edition = "2027"
+
+[targets]
+bin = [{ name = "ext_fail_closed", path = "src/main.nx" }]
+
+[[build_extensions]]
+id = "org.example.codegen"
+manifest = "plugins/codegen/plugin.json"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/main.nx"),
+            "fn main() -> I32 { return 0 }\n",
+        )
+        .unwrap();
+
+        let project = load_project(dir.path(), &[], false).expect("project loads");
+        let system = System::new(project, SystemOptions::for_target(TargetSpec::host()));
+        let err = match system.build(
+            &TargetSelect::Default,
+            &EmitRequest::Artifact(ArtifactKind::Executable),
+            None,
+        ) {
+            Ok(_) => panic!("build with [[build_extensions]] must fail closed"),
+            Err(e) => e,
+        };
+        match err {
+            CompileFailure::Build(errs) => {
+                assert_eq!(errs.len(), 1);
+                assert_eq!(errs[0].code, codes::E0846);
+                assert!(errs[0].message.contains("org.example.codegen"));
+            }
+            CompileFailure::Diagnostics { .. } => {
+                panic!("expected E0846 Build failure, got Diagnostics");
+            }
+        }
+    }
+}
