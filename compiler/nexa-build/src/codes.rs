@@ -88,6 +88,10 @@ pub const E0842: &str = "E0842";
 pub const E0843: &str = "E0843";
 /// Deprecated package or version resolved (`REGISTRY_SECURITY.md §7.2`).
 pub const W0844: &str = "W0844";
+/// Debug Adapter Protocol (`DAP`), native CPU `perf`, heap profiler, or simulated preview
+/// profiler requested on a target/host where the capability is unavailable or restricted
+/// (`ADR-0045`, `LSP_DEBUGGER_PROFILER.md §4.2, §5.2`).
+pub const E0847: &str = "E0847";
 /// Deprecated symbol, API, or CLI flag used (`COMPATIBILITY_STRATEGY.md §6.5`).
 pub const W0801: &str = "W0801";
 /// Adapter or dependency version near end of declared compatibility range (`COMPATIBILITY_STRATEGY.md §6.5`).

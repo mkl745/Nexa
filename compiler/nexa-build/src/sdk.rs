@@ -285,6 +285,64 @@ pub fn doctor(cc_override: Option<&Path>, target: &TargetSpec) -> DoctorReport {
         hint: None,
     });
 
+    // 6. Optional host C debuggers (gdb/lldb) — informational only, never fails `nexa doctor`.
+    let gdb = crate::debug_status::probe_host_debugger("gdb");
+    let lldb = crate::debug_status::probe_host_debugger("lldb");
+    let dbg_summary = match (&gdb.path, &lldb.path) {
+        (Some(g), Some(l)) => format!(
+            "optional: gdb ({}), lldb ({}) [host C-debugger only; Nexa DAP not implemented]",
+            g.display(),
+            l.display()
+        ),
+        (Some(g), None) => format!(
+            "optional: gdb ({}), lldb (not found) [host C-debugger only; Nexa DAP not implemented]",
+            g.display()
+        ),
+        (None, Some(l)) => format!(
+            "optional: gdb (not found), lldb ({}) [host C-debugger only; Nexa DAP not implemented]",
+            l.display()
+        ),
+        (None, None) => {
+            "optional: gdb (not found), lldb (not found) [host C-debugger only; Nexa DAP not implemented]"
+                .into()
+        }
+    };
+    checks.push(DoctorCheck {
+        name: "host debugger (gdb/lldb)".into(),
+        ok: true,
+        detail: dbg_summary,
+        source: "PATH".into(),
+        hint: Some(
+            "optional — required only for manual host C debugging; Nexa DAP (D2) is deferred"
+                .into(),
+        ),
+    });
+
+    // 7. Optional Linux `perf` CPU profiler — informational only, never fails `nexa doctor`.
+    let perf_probe = crate::profiler::probe_linux_perf();
+    let perf_detail = if perf_probe.probe_permitted {
+        format!(
+            "optional: available ({}, perf_event_paranoid={:?})",
+            perf_probe.perf_version.as_deref().unwrap_or("perf"),
+            perf_probe.perf_event_paranoid
+        )
+    } else {
+        format!(
+            "optional: unavailable — {}",
+            perf_probe
+                .unavailable_reason
+                .as_deref()
+                .unwrap_or("perf not found or restricted")
+        )
+    };
+    checks.push(DoctorCheck {
+        name: "host profiler (linux perf)".into(),
+        ok: true,
+        detail: perf_detail,
+        source: "PATH+kernel".into(),
+        hint: Some("optional — required only for `nexa profile cpu`; `nexa profile --build` works without perf".into()),
+    });
+
     DoctorReport { checks }
 }
 

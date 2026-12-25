@@ -13,6 +13,7 @@
 //! - `doctor`  — check toolchain health
 //! - `targets` — list known compilation targets and their verification tier
 
+mod debug_profile_cli;
 mod file_mode;
 mod interop_cli;
 mod pkg_cli;
@@ -55,6 +56,8 @@ pub struct GlobalOpts {
     pub output: Option<PathBuf>,
     pub emit: Option<EmitRequest>,
     pub emit_meta: Option<PathBuf>,
+    pub debug_map: Option<PathBuf>,
+    pub timings: Option<PathBuf>,
     pub release: bool,
     pub profile_name: Option<String>,
     pub opt_level: Option<OptLevel>,
@@ -111,6 +114,8 @@ impl Default for GlobalOpts {
             output: None,
             emit: None,
             emit_meta: None,
+            debug_map: None,
+            timings: None,
             release: false,
             profile_name: None,
             opt_level: None,
@@ -226,6 +231,8 @@ fn main() -> ExitCode {
         "repair" => repair_cli::run_repair_cli(&raw[1..]),
         "agent" => cmd_agent(&raw[1..]),
         "lsp" => cmd_lsp(&raw[1..]),
+        "debug" => debug_profile_cli::cmd_debug(&raw[1..]),
+        "profile" => debug_profile_cli::cmd_profile(&raw[1..]),
         other => {
             eprintln!("nexa: unknown command `{other}`");
             print_help();
@@ -315,6 +322,16 @@ pub fn parse_args(args: &[String], positional_input: bool) -> Result<GlobalOpts,
                 i += 1;
                 let v = args.get(i).ok_or("`--emit-meta` requires a path")?;
                 opts.emit_meta = Some(PathBuf::from(v));
+            }
+            "--debug-map" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--debug-map` requires a path")?;
+                opts.debug_map = Some(PathBuf::from(v));
+            }
+            "--timings" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--timings` requires a path")?;
+                opts.timings = Some(PathBuf::from(v));
             }
             "--release" => opts.release = true,
             "--profile" => {
@@ -544,6 +561,8 @@ fn merge_eq_flag(opts: &mut GlobalOpts, k: &str, v: &str) -> Result<(), String> 
         "--manifest" => opts.studio_manifest = Some(PathBuf::from(v)),
         "--emit" => opts.emit = Some(parse_emit(v)?),
         "--emit-meta" => opts.emit_meta = Some(PathBuf::from(v)),
+        "--debug-map" => opts.debug_map = Some(PathBuf::from(v)),
+        "--timings" => opts.timings = Some(PathBuf::from(v)),
         "--profile" => opts.profile_name = Some(v.to_string()),
         "--opt-level" => opts.opt_level = Some(parse_opt_level(v)?),
         "--overflow" => {
@@ -739,6 +758,7 @@ fn build_system_options(opts: &GlobalOpts) -> Result<SystemOptions, ExitCode> {
     o.cc = opts.cc.clone();
     o.link_args = opts.link_args.clone();
     o.keep_temps = opts.keep_temps;
+    o.emit_debug_map = opts.debug_map.is_some();
     o.reproducible = !opts.no_repro;
     o.source_date_epoch = opts.source_date_epoch;
     o.features = opts.features.clone();
@@ -769,7 +789,7 @@ fn report_build_error(err: &BuildError, format: DiagFormat) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn emit_build_errors(errors: &[BuildError], format: DiagFormat) {
+pub(crate) fn emit_build_errors(errors: &[BuildError], format: DiagFormat) {
     match format {
         DiagFormat::Text => {
             for e in errors {
@@ -966,6 +986,7 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
             }
         }
     }
+    let t_manifest = std::time::Instant::now();
     let system_opts = match build_system_options(opts) {
         Ok(o) => o,
         Err(code) => return code,
@@ -1025,10 +1046,15 @@ fn cmd_build(opts: &GlobalOpts) -> ExitCode {
             return code;
         }
     };
-    finish_artifacts(&outcomes, opts)
+    let manifest_ms = t_manifest.elapsed().as_secs_f64() * 1000.0;
+    finish_artifacts(&outcomes, opts, manifest_ms)
 }
 
-fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
+fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts, manifest_ms: f64) -> ExitCode {
+    let is_debug_unstripped = !opts.release
+        && !opts.strip
+        && !opts.no_line_directives
+        && !matches!(opts.profile_name.as_deref(), Some("release"));
     let mut code = ExitCode::SUCCESS;
     for outcome in outcomes {
         print_outcome_warnings(outcome, opts);
@@ -1049,6 +1075,32 @@ fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
                     );
                     return ExitCode::from(2);
                 }
+                if is_debug_unstripped
+                    && let Some(dbg_json) = &outcome.debug_map_json
+                    && let Err(e) = debug_profile_cli::write_sibling_debug_map(meta_path, dbg_json)
+                {
+                    eprintln!(
+                        "nexa: failed to write debug map beside `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(dbg_path) = &opts.debug_map {
+                let Some(dbg_json) = &outcome.debug_map_json else {
+                    eprintln!(
+                        "nexa: debug map unavailable for `{}` (backend did not emit C11 debug map)",
+                        outcome.target.label()
+                    );
+                    return ExitCode::from(1);
+                };
+                if let Err(e) = debug_profile_cli::write_debug_map_file(dbg_path, dbg_json) {
+                    eprintln!(
+                        "nexa: failed to write debug map `{}`: {e}",
+                        dbg_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
             }
             let suffix = if artifact.status == CacheStatus::Restored {
                 " (cached)"
@@ -1061,6 +1113,17 @@ fn finish_artifacts(outcomes: &[TargetOutcome], opts: &GlobalOpts) -> ExitCode {
                 artifact.path.display(),
                 suffix
             );
+        }
+    }
+    if let Some(timings_path) = &opts.timings {
+        let report =
+            debug_profile_cli::build_profile_report_from_outcomes(opts, outcomes, manifest_ms);
+        if let Err(e) = debug_profile_cli::write_timings_file(timings_path, &report) {
+            eprintln!(
+                "nexa: failed to write timings `{}`: {e}",
+                timings_path.display()
+            );
+            return ExitCode::from(2);
         }
     }
     code
@@ -1196,6 +1259,8 @@ fn cmd_run(opts: &GlobalOpts) -> ExitCode {
         output: opts.output.clone(),
         emit: Some(EmitRequest::Artifact(ArtifactKind::Executable)),
         emit_meta: opts.emit_meta.clone(),
+        debug_map: None,
+        timings: None,
         release: opts.release,
         profile_name: opts.profile_name.clone(),
         opt_level: opts.opt_level,
@@ -2530,7 +2595,7 @@ fn print_help() {
   nexa query <deps|targets|symbols> [--features a,b] [--all-features] [--target triple] [--path file] [--registry alias=file://...] [--json] [path]
   nexa compat check|manifest [path] [--target-edition <ed>] [--target-compiler <ver>] [--target <triple>] [--adapters <dir>] [--registry alias=file://...] [--emit-manifest] [--json]
   nexa migrate [path] --check|--dry-run|--apply [--approve] [--to-edition <ed>] [--target <triple>] [--json] | rollback <tx_id> [path] [--json]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)
-  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed] (LSP 3.17/3.18 over stdio; no TCP)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
+  nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n  nexa lsp [--root <dir>] [--no-formatting] [--surface compact|pro|mixed] (LSP 3.17/3.18 over stdio; no TCP)\n  nexa debug --status [--json] (Stage D1 debugger capability status; DAP not implemented -> E0847)\n  nexa profile --build|cpu|heap|ui [OPTIONS] (Stage P1 honest build telemetry & Linux perf CPU profiling)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --debug-map <path>                Write deterministic nexa.debug.map/v1 JSON\n  --timings <path>                  Write host-specific nexa.profile.build/v1 JSON timings\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
   --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
                                     desktop) or WIDTHxHEIGHT dp (default phone)
   --theme <id>                      SVG built-in theme (nexa-light|nexa-dark|

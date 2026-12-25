@@ -11,6 +11,7 @@
 //!   digests, dependency digests, NIDL digests, and allowlisted environment.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use nexa_ast::Surface;
 use nexa_codegen::{
@@ -29,6 +30,7 @@ use crate::manifest::BuildError;
 use crate::pipeline::{
     CompileFailure, CompileSettings, CompileSuccess, EmitRequest, compile_target,
 };
+use crate::profiler::BuildPhaseTimingsMs;
 use crate::units::{BuildTarget, TargetKind, TargetSelect, resolve_targets};
 
 /// How an operation finished relative to the build cache.
@@ -83,6 +85,12 @@ pub struct TargetOutcome {
     pub diagnostics: Diagnostics,
     /// Number of actual test entries executed for this target (test mode).
     pub test_count: usize,
+    /// Deterministic `nexa.debug.map/v1` JSON manifest (when generated).
+    pub debug_map_json: Option<String>,
+    /// Wall-clock phase timings in milliseconds (host-specific telemetry, never cached).
+    pub timings: BuildPhaseTimingsMs,
+    /// Whether the artifact was restored from CAS cache.
+    pub cache_hit: bool,
 }
 
 /// Options shared by all package-mode operations.
@@ -108,6 +116,8 @@ pub struct SystemOptions {
     pub link_args: Vec<String>,
     /// Keep temporary files.
     pub keep_temps: bool,
+    /// Generate `nexa.debug.map/v1` JSON alongside built targets.
+    pub emit_debug_map: bool,
     /// Reproducible build mode.
     pub reproducible: bool,
     /// `SOURCE_DATE_EPOCH` override.
@@ -143,6 +153,7 @@ impl SystemOptions {
             cc: None,
             link_args: Vec::new(),
             keep_temps: false,
+            emit_debug_map: false,
             reproducible: true,
             source_date_epoch: None,
             features: Vec::new(),
@@ -557,6 +568,7 @@ impl System {
             output_path,
             emit_c_path: None,
             keep_temps: self.options.keep_temps,
+            emit_debug_map: self.options.emit_debug_map,
             reproducible: self.options.reproducible,
             source_date_epoch: self.options.source_date_epoch,
             test_mode: false,
@@ -611,7 +623,7 @@ impl System {
                 .join("check");
             let settings = self.settings(EmitRequest::Check, out_path);
             let success = compile_target(&self.project.graph, target, &settings)?;
-            outcomes.push(outcome_from_success(target, success, None));
+            outcomes.push(outcome_from_success(target, success, None, false));
         }
         Ok(outcomes)
     }
@@ -703,10 +715,12 @@ impl System {
         let artifact_emit = matches!(emit, EmitRequest::Artifact(_));
         if !artifact_emit {
             let success = compile_target(&self.project.graph, target, &settings)?;
-            return Ok(outcome_from_success(target, success, None));
+            return Ok(outcome_from_success(target, success, None, false));
         }
 
-        // Cache lookup.
+        // Cache lookup (note: `cache_key` strictly excludes wall-clock timings and
+        // `--debug-map` / `--timings` paths so cache keys remain 100% deterministic).
+        let t_cache = Instant::now();
         let use_cache = !self.options.no_cache && self.options.reproducible && !test_mode;
         let cache = BuildCache::discover();
         let key = if use_cache {
@@ -714,11 +728,13 @@ impl System {
         } else {
             None
         };
-        if let (Some(key), Some(cache)) = (&key, use_cache.then_some(&cache))
+        let allow_cache_restore = use_cache && !self.options.emit_debug_map;
+        if let (Some(key), Some(cache)) = (&key, allow_cache_restore.then_some(&cache))
             && let Some(entry) = cache.lookup(key)
             && let Some(output) = entry.outputs.iter().find(|o| o.name == "artifact")
             && let Ok(Some(bytes)) = cache.cas().load(&output.digest)
         {
+            let cache_ms = t_cache.elapsed().as_secs_f64() * 1000.0;
             // Materialize from cache.
             if let Err(e) = std::fs::write(&out_path, &bytes) {
                 return Err(CompileFailure::Build(vec![write_error(&out_path, &e)]));
@@ -732,6 +748,11 @@ impl System {
                     return Err(CompileFailure::Build(vec![write_error(&out_path, &error)]));
                 }
             }
+            let timings = BuildPhaseTimingsMs {
+                cache_lookup: cache_ms,
+                total: cache_ms,
+                ..BuildPhaseTimingsMs::default()
+            };
             return Ok(TargetOutcome {
                 target: target.clone(),
                 artifact: Some(BuiltArtifact {
@@ -747,11 +768,17 @@ impl System {
                 sources: SourceMap::new(),
                 diagnostics: Diagnostics::new(),
                 test_count: 0,
+                debug_map_json: None,
+                timings,
+                cache_hit: true,
             });
         }
+        let cache_ms = t_cache.elapsed().as_secs_f64() * 1000.0;
 
         // Compile.
-        let success = compile_target(&self.project.graph, target, &settings)?;
+        let mut success = compile_target(&self.project.graph, target, &settings)?;
+        success.timings.cache_lookup = cache_ms;
+        success.timings.total += cache_ms;
         let metadata_json = success.metadata.as_ref().map(|m| m.to_json());
         let sha = success.sha256.clone().unwrap_or_default();
         let artifact_path = success
@@ -782,6 +809,7 @@ impl System {
                 sha256: sha,
                 metadata_json,
             }),
+            false,
         ))
     }
 }
@@ -798,6 +826,7 @@ fn outcome_from_success(
     target: &BuildTarget,
     success: CompileSuccess,
     artifact: Option<BuiltArtifact>,
+    cache_hit: bool,
 ) -> TargetOutcome {
     let test_count = success.tests.len();
     TargetOutcome {
@@ -810,6 +839,9 @@ fn outcome_from_success(
         sources: success.sources,
         diagnostics: Diagnostics::new(),
         test_count,
+        debug_map_json: success.debug_map_json,
+        timings: success.timings,
+        cache_hit,
     }
 }
 

@@ -4,7 +4,7 @@
 
 - **Work item:** Phase 11 — `11F-lsp-dbg` (Workstream 7: LSP 3.17/3.18 Stages L1+L2+L3, Honest Stage D1 Debug Info & `nexa debug --status`, Honest Stage P1 Profiler Telemetry & Linux `perf` Probe).
 - **Repository / Branch:** `mkl745/Nexa` on `arena/74fa198f-nexa` (PR #46 `OPEN`, branched from `2e24431ef39651d2f42c7e2aa51943c7cecf9c02` of `main`).
-- **Status:** **IN PROGRESS** — Step 1 (`11F-lsp-core`) complete; Steps 2–4 (`11F-dbg-prof`, `11F-studio-l3`, `11F-docs-report`) pending.
+- **Status:** **IN PROGRESS** — Step 1 (`11F-lsp-core`) and Step 2 (`11F-dbg-prof`) complete; Steps 3–4 (`11F-studio-l3`, `11F-docs-report`) pending.
 
 ## 2. Verified Baseline (Start of Phase 11F, commit `24ca95e` — Phase 11E HEAD)
 
@@ -38,3 +38,25 @@
   - `nexa-lsp` headless JSON-RPC protocol client suite (`tests/lsp_protocol.rs`): `5 passed / 0 failed` (full L1+L2 protocol suite, UTF-16 multibyte incremental `didChange` & diagnostics, negative tests for `documentFormattingProvider: false` / `-32601` / DAP refusal / `extern "C"` & `#[repr(C)]` rename refusal / comment conservation, framed stdio session, `codeAction` T1/T2/T3 exclusion).
   - `nexa --test lsp_cli`: `2 passed / 0 failed` (real OS pipe spawn of `nexa lsp` and `nexa lsp --no-formatting`).
   - `cargo clippy --all-targets -- -D warnings` clean; `cargo fmt` clean.
+  - **Commits:** `6de7e98`, `1f45f08` (pushed to `origin/arena/74fa198f-nexa`).
+
+### Step 2 (`11F-dbg-prof`) — Honest Stage D1 Debug Info & Stage P1 Profiler Telemetry
+
+- **Delivered (zero frozen-crate edits, zero new external dependencies):**
+  - **Stage D1 (`nexa.debug.map/v1`, `nexa debug --status [--json]`, optional `gdb`/`lldb` probe):**
+    - `compiler/nexa-codegen-c/src/debug_map.rs`: deterministic `nexa.debug.map/v1` (`DEBUG_MAP_SCHEMA_V1`, `SourceToCLine`, `DebugSymbolEntry` with `inspectable_in_host_debugger: false`, `DebugMapManifest::build_debug_map` parsing `#line <n> "<path>"` directives + `VerifiedMir` symbols + explicit `limitations` & `unavailable_in_debug_info`, `to_json`), exported via `emit_c11_with_debug_map` and re-exported from `nexa-codegen-c`.
+    - `compiler/nexa-build/src/debug_status.rs`: deterministic `nexa.debug.status/v1` (`DEBUG_STATUS_SCHEMA_V1`, `DebugStatusReport::probe_host`, `probe_host_debugger` for optional `gdb`/`lldb`, honest `false` flags for `nexa_variable_inspection`, `ownership_state_inspection`, `async_task_stack_decoding`, `dap_server`, `ui_state_debugger`).
+    - `compiler/nexa-build/src/sdk.rs`: informational optional `host debugger (gdb/lldb)` (`ok: true`) and `host profiler (linux perf)` (`ok: true`) checks in `nexa doctor` — never fails `DoctorReport::all_ok()` when optional tools are absent.
+    - `nexa build --debug-map <path>` (single-file and package mode) and automatic sibling `<meta_path>.debug-map.json` on Debug `--emit-meta` (keeping `ArtifactMetadata::to_json()` byte-compatible).
+    - `nexa debug --status [--json]` reports honest Stage D1 capability status; any non-status `nexa debug ...` invocation (including `--dap`) fails with `E0847` and exit `1`.
+  - **Stage P1 (`nexa.profile.build/v1`, `--timings`, honest Linux `perf` CPU profiler, `E0847`):**
+    - `compiler/nexa-build/src/codes.rs`: added `E0847`.
+    - `compiler/nexa-build/src/profiler.rs`: deterministic `nexa.profile.build/v1` (`host_specific_timing: true`, `excluded_from_reproducibility_and_cache_keys: true`, `BuildPhaseTimingsMs`, `read_peak_rss_bytes` from `/proc/self/status` `VmHWM`, `hash_build_inputs`, `probe_linux_perf` checking Linux + `perf` on `PATH` + `perf --version` + `/proc/sys/kernel/perf_event_paranoid` + non-destructive `perf record` probe, `run_cpu_profile` executing real `perf record -g` + `perf report --stdio` when permitted or failing with `E0847` exit `1` and zero fabricated output when absent/blocked).
+    - Wired wall-clock timings & `debug_map_json` into `CodegenOutput`, `CompileSuccess`, `TargetOutcome`, `file_mode::cmd_build`, `main::cmd_build` (`--debug-map <path>`, `--timings <path>`), and new module `compiler/nexa/src/debug_profile_cli.rs` (`nexa debug`, `nexa profile --build`, `nexa profile cpu`, and honest `E0847` exit `1` on `heap`, `ui`, `preview`, `interpreted`, `mocked`, `static-analysis`).
+    - Verified determinism & cache-key regression guard: `--debug-map` and `--timings` / `emit_debug_map` produce byte-for-byte identical binaries and identical `cache_key()`.
+- **Verification (Rust `1.97.0` & Rust `1.100.1`):**
+  - `nexa-codegen-c` unit tests: `2 passed / 0 failed` (`debug_map` `#line` parsing + honest limitations + stripped release mode).
+  - `nexa-build` unit tests: `42 passed / 0 failed` (incl. `debug_status` & `profiler` unit tests & `doctor` optional probes).
+  - `nexa --test debug_profile_cli`: `8 passed / 0 failed` (Stage D1 status + DAP `E0847` rejection + `doctor` + `--debug-map`/`--emit-meta` sibling + determinism/cache-key invariance + `profile --build` + honest `profile cpu` `E0847` with zero fabricated output + deferred/simulated `E0847` negative suite).
+  - Existing `nexa --test cli_tests` (`25/0`), `nexa --test lsp_cli` (`2/0`), `nexa-build --tests` (`42/0`): all green on both Rust `1.97.0` and Rust `1.100.1`.
+  - `cargo clippy --offline -p nexa-codegen -p nexa-codegen-c -p nexa-build -p nexa --all-targets -- -D warnings` clean; `cargo fmt` clean; 0-line frozen-crate diff vs `9dcc173`.

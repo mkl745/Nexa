@@ -27,9 +27,9 @@ Accordingly, this document establishes an **evidence-based capability matrix** g
 | Parse + recovery AST | `nexa-parser` (`Program::recovered`, `Error` nodes, **frozen**) | **Implemented** | Ready for L1 |
 | Diagnostics JSON v1 | `nexa-diag` (`schema_version: 1`, `RepairTier`, `Fix`) | **Implemented** | Ready for L1 (`publishDiagnostics`) |
 | Symbol outline & type model | `nexa-sema` (`SemanticModel`, `SymbolTable`, `TypeInterner`, **frozen**) | **Implemented** | Ready for L1 (hover, def, refs, doc symbols) |
-| Canonical formatter | `nexa-format` (**Gap verified:** AST-only printer currently drops comments!) | **Partially implemented** | Blocked for safe user use until trivia-preserving formatter lands (11D/11F) |
-| LSP server (`nexa lsp`) | None in repo | **Not implemented** | Stage L1 (read-only core), Stage L2 (interactive completion/rename/actions) |
-| Studio code view | `nexa-preview::studio` (`studio.rs`: honest *"Not available — full LSP-backed editor integration is Phase 11"*) | **Read-only projection only** | Stage L3 (structured LSP-backed integration) |
+| Canonical formatter | `nexa-format` (AST printer drops comments; `nexa-edit::format_affected_region` added in 11D) | **Implemented (trivia-preserving via `nexa-edit`)** | Wired into Stage L2 LSP `formatting`/`rangeFormatting` (`11F`) |
+| LSP server (`nexa lsp`) | `compiler/nexa-lsp` + `nexa lsp` (`stdio` JSON-RPC 2.0, zero external deps) | **Implemented (Stage L1+L2)** | `11F-lsp-core` (`initialize`, sync, diagnostics, symbols, hover, def, refs, completion, sigHelp, highlight, codeAction, gated rename, inlayHint, trivia-preserving formatting; DAP `false`) |
+| Studio code view | `nexa-preview::studio` (`studio.rs`) | **Read-only projection + Stage L3 Editor (LSP) panel** | `11F-studio-l3` |
 
 ### 2.2 Debugger / Debug Information
 
@@ -38,8 +38,8 @@ Accordingly, this document establishes an **evidence-based capability matrix** g
 | `#line` directives in C11 output | `compiler/nexa-codegen-c/src/emit.rs:978` (`#line <n> "<file>"`) | **Implemented (C-line mapping only)** | Maps generated C lines back to `.nx` filename/line; does NOT map Nexa locals, types, ownership, or frames! |
 | Host `-g` flag in Debug profile | `compiler/nexa-codegen/src/linker.rs:288` (`if options.debug_info { base_flags.push("-g") }`) | **Implemented (host C DWARF via gcc/clang)** | Produces DWARF for generated C11 internals (`nx_u_*`, C temps), NOT native Nexa DWARF debug info! |
 | Host `gdb` / `lldb` stepping on Debug binary | Indirect via `#line` + `-g` | **Limited / Unverified as Nexa debugger** | Stepping may show `.nx` line numbers in generated C context; Nexa variable inspection, pretty printing, borrow/async/UI state inspection, and demangling are **NOT supported**. MUST NOT be advertised as a Nexa debugger. |
-| Nexa source↔C symbol map (`nexa.debug.map/v1`) | None in repo | **Not implemented** | Stage D1 (Phase 11F) |
-| Nexa DAP server (`nexa dap`) | None in repo | **Not implemented** | Stage D2 (Deferred / Experimental post-D1; explicitly refuses unsupported capabilities!) |
+| Nexa source↔C symbol map (`nexa.debug.map/v1`) | `compiler/nexa-codegen-c/src/debug_map.rs` (`--debug-map <path>`, Debug `--emit-meta` sibling) + `nexa debug --status [--json]` | **Implemented (Stage D1, C11 line/manifest only)** | Honest `inspectable_in_host_debugger: false`; optional `gdb`/`lldb` probe (`ok: true`) in `nexa doctor` (`11F-dbg-prof`) |
+| Nexa DAP server (`nexa dap`) | None in repo; `nexa debug --dap` fails `E0847` exit `1` | **Not implemented (honestly rejected with `E0847`)** | Stage D2 (Deferred / Post-11; explicitly refuses unsupported capabilities!) |
 | Live native runtime inspection | `nexa-preview` provides read-only simulated `nexa.ui.state-inspector/v1` only (`OQ-UI-22`, `OQ-PRV-02` OPEN) | **Simulated preview only; live native debugger NOT implemented** | Explicitly separated from debugger! |
 
 ### 2.3 Profiler
@@ -50,8 +50,8 @@ Accordingly, this document establishes an **evidence-based capability matrix** g
 | UI performance probe | `runtime/nexa-ui/src/bin/nexa-ui-perf.rs` | **Implemented (UI benchmark probe)** | Measures UI layout/render timings on host; not a native app profiler |
 | MIR optimization statistics | `nexa-codegen::ArtifactMetadata::opt_stats` (`OptStats`) | **Implemented** | Compile-time MIR pass counts only |
 | Preview logical counters | `tools/nexa-preview/src/limits.rs` (`LimitCounters`: steps, heap bytes, frames, events) | **Implemented (deterministic simulated counters)** | **NOT wall-clock timing!** Per `ADR-0031` & `PREVIEW_ARCHITECTURE.md §3.2`, simulated preview modes make **no timing claims whatsoever**. |
-| Build-phase timing/memory telemetry | None (`--timings` planned in `BUILD_SYSTEM.md §6`) | **Not implemented** | Stage P1 (`nexa profile --build` / `--timings`) |
-| Native CPU / memory profiler (`nexa profile`) | None in repo | **Not implemented** | Stage P1 (honest external `perf` wrapper when available) & Stage P2 (runtime heap/UI profiling) |
+| Build-phase timing/memory telemetry | `compiler/nexa-build/src/profiler.rs` (`nexa build --timings <path>`, `nexa profile --build [--json|--timings]`) | **Implemented (Stage P1, host-specific, excluded from cache keys)** | Emits `nexa.profile.build/v1` (`11F-dbg-prof`) |
+| Native CPU / memory profiler (`nexa profile`) | `nexa profile cpu [--out <file>] [--json] -- <cmd>` (Linux `perf` + `perf_event_paranoid` probe); `heap`/`ui` rejected with `E0847` | **Implemented (Stage P1 honest probe; P2 heap/UI deferred `E0847`)** | Fails cleanly with `E0847` exit `1` without fabricated output when `perf` absent/blocked (`11F-dbg-prof`) |
 
 ---
 

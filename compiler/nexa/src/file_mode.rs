@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use nexa_ast::Surface;
 use nexa_codegen::CodegenBackend as _;
@@ -36,6 +37,8 @@ struct FileOpts {
     output: Option<PathBuf>,
     emit: EmitKind,
     emit_meta: Option<PathBuf>,
+    debug_map: Option<PathBuf>,
+    timings: Option<PathBuf>,
     release: bool,
     opt_level: Option<OptLevel>,
     overflow: nexa_codegen::OverflowMode,
@@ -64,6 +67,8 @@ impl From<&GlobalOpts> for FileOpts {
             output: o.output.clone(),
             emit,
             emit_meta: o.emit_meta.clone(),
+            debug_map: o.debug_map.clone(),
+            timings: o.timings.clone(),
             release: o.release,
             opt_level: o.opt_level,
             overflow: o.overflow,
@@ -537,6 +542,8 @@ fn static_analysis_artifact() -> nexa_preview::engine::PreviewArtifact {
 }
 
 pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
+    let t_total = Instant::now();
+    let mut timings = nexa_build::BuildPhaseTimingsMs::default();
     let opts = FileOpts::from(gopts);
     let surface = opts.surface.unwrap_or(Surface::Mixed);
     let ws_root = crate::repair_cli::workspace_root_for_file(input);
@@ -618,7 +625,9 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         module_path: Vec::new(),
         program: parsed.program,
     };
+    let t_sema = Instant::now();
     let analysis = analyze_full(vec![unit], &mut sources, surface);
+    timings.sema = t_sema.elapsed().as_secs_f64() * 1000.0;
     if analysis.diagnostics.has_errors() {
         emit_diagnostics(&analysis.diagnostics, &sources, gopts.diag_format);
         let err_cnt = analysis
@@ -666,6 +675,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         return ExitCode::from(1);
     }
 
+    let t_hir = Instant::now();
     let (hir, hir_diags) = lower_to_hir(&analysis);
     if hir_diags.has_errors() {
         emit_diagnostics(&hir_diags, &sources, gopts.diag_format);
@@ -676,6 +686,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         emit_diagnostics(&hir_ver, &sources, gopts.diag_format);
         return ExitCode::from(1);
     }
+    timings.hir_and_verify = t_hir.elapsed().as_secs_f64() * 1000.0;
     if opts.emit == EmitKind::Hir {
         let text = dump_crate(&hir);
         return write_text_output(opts.output.as_deref(), &text);
@@ -691,6 +702,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         BuildProfile::Release => OptLevel::O2,
     });
 
+    let t_mir = Instant::now();
     let (verified, opt_stats): (_, OptStats) = match compile_hir_to_verified_mir(&hir, opt_level) {
         Ok(pair) => pair,
         Err(diags) => {
@@ -698,6 +710,7 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    timings.mir_and_verify = t_mir.elapsed().as_secs_f64() * 1000.0;
 
     if opts.emit == EmitKind::Mir {
         let text = dump_mir(verified.program());
@@ -733,12 +746,13 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
         .unwrap_or_else(|| default_output_path(input, &target, artifact_kind));
 
     let mut cg_opts = CodegenOptions::for_host(out_path, profile);
-    cg_opts.target = target;
+    cg_opts.target = target.clone();
     cg_opts.artifact_kind = artifact_kind;
     cg_opts.opt_level = opt_level;
     cg_opts.overflow = opts.overflow;
     cg_opts.line_directives = !opts.no_line_directives;
     cg_opts.strip = opts.strip;
+    cg_opts.emit_debug_map = opts.debug_map.is_some();
     cg_opts.sanitizers = opts.sanitizers.clone();
     cg_opts.cc = opts.cc.clone();
     cg_opts.link_args = opts.link_args.clone();
@@ -766,14 +780,61 @@ pub fn cmd_build(input: &Path, gopts: &GlobalOpts) -> ExitCode {
             for w in &res.warnings {
                 eprintln!("warning: {w}");
             }
-            if let Some(meta_path) = &opts.emit_meta
-                && let Err(e) = fs::write(meta_path, res.metadata.to_json())
-            {
-                eprintln!(
-                    "nexa: failed to write metadata `{}`: {e}",
-                    meta_path.display()
+            timings.codegen_c = res.codegen_c_ms;
+            timings.cc_and_link = res.cc_link_ms;
+            timings.total = t_total.elapsed().as_secs_f64() * 1000.0;
+            let is_debug_unstripped =
+                profile == BuildProfile::Debug && !opts.strip && !opts.no_line_directives;
+            if let Some(meta_path) = &opts.emit_meta {
+                if let Err(e) = fs::write(meta_path, res.metadata.to_json()) {
+                    eprintln!(
+                        "nexa: failed to write metadata `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+                if is_debug_unstripped
+                    && let Some(dbg_json) = &res.debug_map_json
+                    && let Err(e) =
+                        crate::debug_profile_cli::write_sibling_debug_map(meta_path, dbg_json)
+                {
+                    eprintln!(
+                        "nexa: failed to write debug map beside `{}`: {e}",
+                        meta_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(dbg_path) = &opts.debug_map {
+                let Some(dbg_json) = &res.debug_map_json else {
+                    eprintln!("nexa: debug map unavailable (backend did not emit C11 debug map)");
+                    return ExitCode::from(1);
+                };
+                if let Err(e) = crate::debug_profile_cli::write_debug_map_file(dbg_path, dbg_json) {
+                    eprintln!(
+                        "nexa: failed to write debug map `{}`: {e}",
+                        dbg_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(timings_path) = &opts.timings {
+                let report = crate::debug_profile_cli::build_profile_report_from_single_file(
+                    gopts,
+                    &target,
+                    profile,
+                    source.as_bytes(),
+                    Some(&res.sha256),
+                    timings,
                 );
-                return ExitCode::from(2);
+                if let Err(e) = crate::debug_profile_cli::write_timings_file(timings_path, &report)
+                {
+                    eprintln!(
+                        "nexa: failed to write timings `{}`: {e}",
+                        timings_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
             }
             ExitCode::SUCCESS
         }
