@@ -766,3 +766,14 @@ documented limitations and open questions:
 - **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`,
   `OQ-AGT-01`, `OQ-REC-01`, and `OQ-REC-02` remain explicitly **OPEN**.
 
+## Phase 11D Semantic Editing & Write-Gated Agent API (`compiler/nexa-edit`, `compiler/nexa-agent`, `compiler/nexa`)
+
+Phase 11D implements `compiler/nexa-edit` (all 7 semantic editing operations, lossless token-trivia overlay, ADR-0009/ADR-0034 gates, and `TxStore`-backed apply/rollback) and wires all 21 Agent API methods (including `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`, `symbols/changed(baseline_tx_id)`, and NACR `build/incremental(repair="suggest"|"syntax")`) behind `nexa agent serve --allow-writes`. Honest documented limitations and boundaries:
+
+- **Frozen front end untouched (`nexa-parser`, `nexa-sema`, `nexa-hir`).** `nexa-edit` builds `LosslessSourceIndex` read-only over `nexa-lexer`, `nexa-parser`, and `nexa-sema` (`ADR-0042 §2`).
+- **Whole-file `nexa fmt` still drops comments (`OQ-EDT-01` remains OPEN).** `compiler/nexa-format` is intentionally unmodified in 11D; `format_affected_region` in `nexa-edit` preserves 100% of comments and literals for localized formatting, while whole-file `nexa fmt` remains unchanged until `OQ-EDT-01` is resolved.
+- **`extract_function` scope & ADR-0034 Core fences (`OQ-EDT-02` remains OPEN).** `extract_function` supports pure synchronous Copy / explicit-borrow slices in Compact and Pro surfaces. Slices touching `State<T>`, `Shared`, `Mutex`, `RefCell`, `LocalCell`, `Box`, ownership-sensitive modes or non-Copy types, `async fn`/`.await`, `defer`, `return`/`break`/`continue`/`?`, UI `component` (`state`/`view`), `extern` blocks, multi-return borrow origins (`E0411`), or `unsafe` fail closed with `AGT_CORE_WRITE_GATED` (`-32006`) or `AGT_TIER3_BLOCKED` (`-32008`).
+- **Conservative `T1` vs `T2` tiering on declarations.** Adding a private (non-`pub`) declaration is `T1`; adding a `pub` declaration, renaming a symbol, or changing a type is `T2` and requires explicit `approved: true` or non-empty `approval_token` (`AGT_APPROVAL_REQUIRED`, `-32007`). `T3` edits (`extern "C"` / `#[repr(C)]` rename, `unsafe`, raw pointers, builtins, security-sensitive code) are always hard-blocked (`AGT_TIER3_BLOCKED`, `-32008`) even when an approval token is supplied.
+- **Manual user-edit protection on rollback.** `patch/rollback` and `rollback_workspace_transaction` verify current file SHA-256 against the recorded post-image digest before restoring; any post-apply manual user edit causes fail-closed refusal (`AGT_PREIMAGE_MISMATCH`, `-32009`) with user edits preserved untouched.
+- **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-EDT-01..02`, and `OQ-REC-01..02` all remain explicitly **OPEN**.
+

@@ -668,6 +668,7 @@ pub fn handle_symbols_changed(
 ) -> Result<MethodOutput, AgentError> {
     let scope_path = opt_str(params, "scope_path")?;
     let baseline_digest = opt_str(params, "baseline_digest")?;
+    let baseline_tx_id = opt_str(params, "baseline_tx_id")?;
     let include_impact = opt_bool(params, "include_impact", true)?;
     let cursor_str = opt_str(params, "cursor")?;
     let explicit_limit = opt_u32(params, "limit")?;
@@ -683,7 +684,8 @@ pub fn handle_symbols_changed(
     let current_snap = load_workspace_snapshot(boundary, &current_opts)?;
     CachedSnapshot::insert_bounded(baseline_cache, &current_snap);
 
-    // Resolve baseline from stateless `baseline_files` OR session `baseline_digest`.
+    // Resolve baseline from stateless `baseline_files`, `.nexa/agent-tx/` `baseline_tx_id`,
+    // OR session `baseline_digest` (`AGENT_API.md` §5.1 #6).
     let baseline_snap: CachedSnapshot = if let Some(bf) = params.get("baseline_files") {
         let bf_overlay = parse_baseline_files_param(boundary, Some(bf))?;
         let base_opts = LoadOptions {
@@ -696,6 +698,8 @@ pub fn handle_symbols_changed(
         };
         let loaded = load_workspace_snapshot(boundary, &base_opts)?;
         CachedSnapshot::from_snapshot(&loaded)
+    } else if let Some(tx_id) = baseline_tx_id.as_deref() {
+        load_baseline_from_tx_id(boundary, &current_snap, &current_opts, tx_id)?
     } else if let Some(digest) = baseline_digest.as_deref() {
         let norm_key = digest.strip_prefix("sha256:").unwrap_or(digest);
         let full_key = format!("sha256:{norm_key}");
@@ -710,14 +714,14 @@ pub fn handle_symbols_changed(
             return Err(AgentError::invalid_params(format!(
                 "baseline_digest `{digest}` is not present in this session's snapshot cache (cached: {known:?})"
             ))
-            .with_hint("pass stateless `baseline_files: [{ path, content }]` instead"));
+            .with_hint("pass stateless `baseline_files`, `baseline_tx_id`, or a cached `workspace_digest`"));
         }
     } else {
         return Err(AgentError::invalid_params(
-            "symbols/changed requires either `baseline_files` or `baseline_digest`",
+            "symbols/changed requires `baseline_files`, `baseline_tx_id`, or `baseline_digest`",
         )
         .with_hint(
-            "pass `baseline_files` or a `workspace_digest` returned earlier in this session",
+            "pass `baseline_files`, `baseline_tx_id` (from `.nexa/agent-tx/`), or a `workspace_digest` returned earlier in this session",
         ));
     };
 
@@ -772,7 +776,7 @@ pub fn handle_symbols_changed(
         },
     );
 
-    let data = Json::object([
+    let mut fields: Vec<(&str, Json)> = vec![
         (
             "baseline_digest",
             Json::str(baseline_snap.workspace_digest.as_str()),
@@ -794,13 +798,96 @@ pub fn handle_symbols_changed(
         ),
         ("total_available", Json::uint(trunc.total_available as u64)),
         ("truncated", Json::bool(trunc.truncated)),
-    ]);
+    ];
+    if let Some(tx_id) = baseline_tx_id {
+        fields.push(("baseline_tx_id", Json::str(tx_id)));
+    }
+    let data = Json::object(fields);
     Ok(MethodOutput {
         schema: CHANGED_SYMBOLS_SCHEMA_V1,
         data,
         snapshot: current_snap.snapshot_meta(&scope_key),
         truncation: Some(trunc),
     })
+}
+
+/// Reconstructs a read-only pre-transaction baseline snapshot from `.nexa/agent-tx/`
+/// for `symbols/changed(baseline_tx_id=...)` (`AGENT_API.md` §5.1 #6).
+fn load_baseline_from_tx_id(
+    boundary: &WorkspaceBoundary,
+    current_snap: &WorkspaceSnapshot,
+    current_opts: &LoadOptions,
+    tx_id: &str,
+) -> Result<CachedSnapshot, AgentError> {
+    let store = nexa_recovery::TxStore::open(boundary.root()).map_err(|e| {
+        AgentError::invalid_params(format!("cannot open `.nexa/agent-tx/`: {}", e.message))
+    })?;
+    let records = store.read_audit(None).map_err(|e| {
+        AgentError::invalid_params(format!(
+            "cannot read `.nexa/agent-tx/` audit log: {}",
+            e.message
+        ))
+    })?;
+    let Some(rec) = records.into_iter().find(|r| r.tx_id == tx_id) else {
+        return Err(AgentError::invalid_params(format!(
+            "baseline_tx_id `{tx_id}` not found in `.nexa/agent-tx/audit.jsonl`"
+        ))
+        .with_hint("verify the tx_id returned by `patch/apply`, `build/incremental`, or `nexa repair audit`"));
+    };
+
+    let mut pre_files: BTreeMap<String, String> = BTreeMap::new();
+    for f in &current_snap.files {
+        pre_files.insert(f.rel_path.clone(), f.content.clone());
+    }
+    let mut pre_overlay: BTreeMap<String, Option<String>> = current_opts.changed_files.clone();
+
+    for ch in &rec.changes {
+        let (target_abs, rel_target) = boundary.resolve_non_secret_path(&ch.path)?;
+        let _ = target_abs;
+        let (snap_abs, _) = boundary.resolve_non_secret_path(&ch.snapshot_path)?;
+        let snap_bytes = std::fs::read(snap_bytes_path(&snap_abs)).map_err(|e| {
+            AgentError::invalid_params(format!(
+                "cannot read pre-image snapshot `{}` for transaction `{tx_id}`: {e}",
+                ch.snapshot_path
+            ))
+        })?;
+        let snap_hex = nexa_codegen::sha256::hex(&snap_bytes);
+        let expected_hex = ch
+            .preimage_sha256
+            .strip_prefix("sha256:")
+            .unwrap_or(&ch.preimage_sha256);
+        if snap_hex != expected_hex {
+            return Err(AgentError::new(
+                crate::error::ErrorCode::PreimageMismatch,
+                format!(
+                    "pre-image snapshot digest mismatch for `{rel_target}` in transaction `{tx_id}`"
+                ),
+            ));
+        }
+        let pre_text = String::from_utf8(snap_bytes).map_err(|_| {
+            AgentError::invalid_params(format!(
+                "pre-image snapshot `{}` for `{rel_target}` is not valid UTF-8",
+                ch.snapshot_path
+            ))
+        })?;
+        pre_files.insert(rel_target.clone(), pre_text.clone());
+        pre_overlay.insert(rel_target, Some(pre_text));
+    }
+
+    let base_opts = LoadOptions {
+        path: current_opts.path.clone(),
+        target: current_opts.target.clone(),
+        features: current_opts.features.clone(),
+        changed_files: pre_overlay,
+        run_sema: false,
+        surface: current_opts.surface.clone(),
+    };
+    let loaded = load_workspace_snapshot(boundary, &base_opts)?;
+    Ok(CachedSnapshot::from_snapshot(&loaded))
+}
+
+fn snap_bytes_path(p: &std::path::Path) -> &std::path::Path {
+    p
 }
 
 /// `compat/check` (`nexa.agent.compat/v1`, `AGENT_API.md` §4.16, §5.1 #10,

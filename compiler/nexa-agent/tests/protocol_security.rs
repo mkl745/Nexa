@@ -287,19 +287,31 @@ fn schema_negotiation_notifications_and_write_gate_enforced() {
 }
 
 #[test]
-fn allow_writes_flag_still_blocks_mutations_in_11b() {
+fn allow_writes_flag_enforces_params_validation_without_mutating_disk() {
     let ws = make_temp_ws("allow_writes_11b");
     let mut cfg = ServerConfig::read_only(&ws);
     cfg.allow_writes = true;
     let server = AgentServer::new(cfg).unwrap();
+    let caps = rpc(
+        &server,
+        r#"{"jsonrpc":"2.0","id":0,"method":"agent/capabilities","params":{}}"#,
+    );
+    assert_eq!(
+        caps["result"]["data"]["session_mode"].as_str(),
+        Some("write_enabled")
+    );
+    assert_eq!(
+        caps["result"]["data"]["write_policy"]["writes_enabled"],
+        Json::Bool(true)
+    );
     let r = rpc(
         &server,
         r#"{"jsonrpc":"2.0","id":1,"method":"patch/apply","params":{}}"#,
     );
-    assert_eq!(r["error"]["code"], Json::Int(-32011));
+    assert_eq!(r["error"]["code"], Json::Int(-32602));
     assert_eq!(
         r["error"]["data"]["code"].as_str(),
-        Some("AGT_UNSUPPORTED_CAPABILITY")
+        Some("AGT_INVALID_PARAMS")
     );
     // Workspace files remain untouched.
     assert_eq!(

@@ -78,4 +78,34 @@ Checkout aligned cleanly to `origin/arena/74fa198f-nexa` (`tracked_on_remote=111
 
 ---
 
-*(Step 3 and Final Verification sections appended in subsequent gated commits.)*
+## 4. Step 3 — W1 Agent API Write Methods, NACR Integration & CLI Wiring
+
+### Implemented
+- Wired `nexa-edit.workspace = true` into `compiler/nexa-agent/Cargo.toml` (zero external crates.io dependencies).
+- `compiler/nexa-agent/src/protocol.rs`:
+  - Registered all **21** `IMPLEMENTED_METHODS_11D` (17 read-only + `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`) and **24** `AGENT_SCHEMAS_V1` (adding `nexa.agent.patch/v1`, `nexa.semantic_edit.op/v1`, `nexa.semantic_edit.plan/v1`, `nexa.semantic_edit.rollback/v1`).
+  - Preserved all OPEN questions (`OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-EDT-01..02`, `OQ-REC-01..02`) explicitly in `agent/capabilities`.
+  - Added `write_methods` list (`["edit/refactor", "patch/apply", "patch/preview", "patch/rollback"]`) and `write_policy` object (`writes_enabled`, `allow_writes_requested`, `max_auto_tier: "T1"`, `t2_requires_explicit_approval: true`, `t3_always_blocked: true`, `adr0034_core_write_gate: "enforced"`, `core_writes: "gated"`, `tier3_semantic_edits: "blocked"`) while keeping `protocol_version: "2.0"` compatible with Phase 11B/11C clients.
+- `compiler/nexa-agent/src/write_ops.rs`:
+  - Implemented `handle_edit_refactor`, `handle_patch_preview`, `handle_patch_apply`, `handle_patch_rollback`, structured multi-file patch parsing (`changed_files`, `applied_edits`, `plan`), symbol-id workspace resolution, and exact `EditError -> AgentError` mapping (`AGT_WRITES_DISABLED -32003`, `AGT_CORE_WRITE_GATED -32006`, `AGT_APPROVAL_REQUIRED -32007`, `AGT_TIER3_BLOCKED -32008`, `AGT_PREIMAGE_MISMATCH -32009`, `AGT_SECRET_REDACTED -32010`, `AGT_PATH_ESCAPE -32002`, `AGT_INVALID_PARAMS -32602`).
+- `compiler/nexa-agent/src/server.rs`, `src/deps.rs`, `src/build_test_preview.rs`, `compiler/nexa/src/main.rs`:
+  - Enforced `--allow-writes` gate on all 4 write methods and `build/incremental(repair: "syntax")` (`AGT_WRITES_DISABLED -32003` + zero disk writes in default `read_only` mode; `session_mode: "write_enabled"` with `--allow-writes`).
+  - Added `baseline_tx_id` resolution from `.nexa/agent-tx/` snapshots in `symbols/changed` (`deps.rs`), refreshing `baseline_cache` after `patch/apply` and `patch/rollback`.
+  - Wired `build/incremental` `repair: "suggest"` (read-only in both `read_only` and `write_enabled`, `audit_tx_id: null`, advisory `repair_suggestions`) and opt-in `--allow-writes` `repair: "syntax"` (Stage A `T1` deterministic repair via `TxStore`, returning `audit_tx_id` reversible via `patch/rollback`).
+  - Updated `nexa agent serve` startup diagnostics (`stderr` `mode=write_enabled` vs `mode=read_only`) and CLI `--help` text.
+- Documentation updated: `docs/tooling/SEMANTIC_EDITING.md` (§9), `docs/tooling/AGENT_API.md` (§9), `docs/tooling/CLI.md`, `docs/release/KNOWN_LIMITATIONS.md`.
+
+### Step 3 Verification
+- Updated two Phase 11B `-32011` placeholder assertions (`compiler/nexa-agent/tests/protocol_security.rs` and `compiler/nexa/tests/agent_e2e_stdio.rs`) to verify `write_enabled` mode, `write_policy.writes_enabled == true`, and `-32602 AGT_INVALID_PARAMS` with untouched disk.
+- Added `compiler/nexa-agent/tests/write_ops_and_gates.rs` (**5/5 passed**): `read_only` vs `write_enabled` capabilities & 24 schemas & preserved OPEN questions; all 7 `edit/refactor` operations with Compact/Pro parity & zero disk mutation; T1 atomic `patch/preview` -> `patch/apply` -> byte-exact `patch/rollback` -> manual user-edit `AGT_PREIMAGE_MISMATCH` refusal; ADR-0009 & ADR-0034 gates (`AGT_WRITES_DISABLED`, `AGT_APPROVAL_REQUIRED`, `AGT_TIER3_BLOCKED`, `AGT_CORE_WRITE_GATED`, `AGT_PREIMAGE_MISMATCH`, `AGT_SECRET_REDACTED`, `AGT_PATH_ESCAPE`); `symbols/changed(baseline_tx_id)` + NACR `build/incremental(repair="suggest"|"syntax")` & rollback.
+- Added `compiler/nexa/tests/agent_write_e2e_stdio.rs` (**2/2 passed**): end-to-end `nexa agent serve --allow-writes --offline` and read-only refusal over real stdio NDJSON JSON-RPC 2.0 with canonical sorted keys and zero stdout pollution.
+- Rust `1.97.0` verification:
+  - `cargo test -p nexa-edit -p nexa-agent --lib --tests`: **47 passed / 0 failed** (`nexa-edit` 17/17, `nexa-agent` 30/30 incl. lib 9/9, `deps_changed_compat` 4/4, `diag_build_test_preview` 4/4, `nacr_preview_isolation` 1/1, `protocol_security` 4/4, `query_operations` 3/3, `write_ops_and_gates` 5/5).
+  - `cargo test -p nexa --test agent_cli --test agent_e2e_stdio --test agent_write_e2e_stdio`: **8 passed / 0 failed** (`agent_cli` 2/2, `agent_e2e_stdio` 4/4, `agent_write_e2e_stdio` 2/2).
+  - `cargo clippy -p nexa-edit -p nexa-agent -p nexa --all-targets -- -D warnings`: **0 warnings, 0 errors**.
+  - `cargo fmt -p nexa-edit -p nexa-agent -p nexa -- --check`: **clean**.
+  - Frozen-crate audit: `git diff --stat 2928774..HEAD -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.
+
+---
+
+*(Step 4 Full Dual-Toolchain Verification & Final Audit appended in subsequent gated commit.)*

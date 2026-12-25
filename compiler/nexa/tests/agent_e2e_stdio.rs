@@ -592,8 +592,12 @@ fn e2e_stdio_security_boundary_and_env_isolation() {
         "raw secret must NEVER leak: {excerpt}"
     );
 
-    // --allow-writes in Phase 11B STILL blocks mutations with AGT_UNSUPPORTED_CAPABILITY (-32011).
-    let aw_payload = req_line(1, "patch/apply", empty_obj());
+    // --allow-writes in Phase 11D activates write_enabled mode and validates empty patch/apply params (-32602) without mutating disk.
+    let aw_payload = format!(
+        "{}{}",
+        req_line(1, "agent/capabilities", empty_obj()),
+        req_line(2, "patch/apply", empty_obj())
+    );
     let (aw_out, _aw_err, aw_code) = run_stdio_session(
         &proj.dir,
         &["--allow-writes", "--offline"],
@@ -601,10 +605,18 @@ fn e2e_stdio_security_boundary_and_env_isolation() {
     );
     assert_eq!(aw_code, 0);
     let aw_resps = parse_ndjson_lines(&aw_out);
-    assert_eq!(aw_resps[0].1["error"]["code"], Json::Int(-32011));
     assert_eq!(
-        aw_resps[0].1["error"]["data"]["code"].as_str(),
-        Some("AGT_UNSUPPORTED_CAPABILITY")
+        aw_resps[0].1["result"]["data"]["session_mode"].as_str(),
+        Some("write_enabled")
+    );
+    assert_eq!(
+        aw_resps[0].1["result"]["data"]["write_policy"]["writes_enabled"],
+        Json::Bool(true)
+    );
+    assert_eq!(aw_resps[1].1["error"]["code"], Json::Int(-32602));
+    assert_eq!(
+        aw_resps[1].1["error"]["data"]["code"].as_str(),
+        Some("AGT_INVALID_PARAMS")
     );
 }
 

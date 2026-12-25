@@ -99,19 +99,16 @@ pub fn handle_build_incremental(
     }
     // `repair: "syntax"` is a write-capable repair path — MUST fail closed
     // with `AGT_WRITES_DISABLED` in read-only mode (`AGENT_API.md` §2.4, §4.7).
-    if repair == "syntax" {
-        if !config.allow_writes {
-            return Err(AgentError::writes_disabled("build/incremental(repair=\"syntax\")")
-                .with_details(Json::object([
-                    ("method", Json::str("build/incremental")),
-                    ("repair", Json::str("syntax")),
-                    ("session_mode", Json::str("read_only")),
-                ]))
-                .with_hint("repair=\"syntax\" mutates files and is disabled in read-only mode; use operation=\"check\""));
-        }
-        return Err(AgentError::unsupported_capability(
-            "repair=\"syntax\" transactions are deferred beyond Phase 11B",
-        ));
+    if repair == "syntax" && !config.allow_writes {
+        return Err(AgentError::writes_disabled("build/incremental(repair=\"syntax\")")
+            .with_details(Json::object([
+                ("method", Json::str("build/incremental")),
+                ("repair", Json::str("syntax")),
+                ("session_mode", Json::str("read_only")),
+            ]))
+            .with_hint(
+                "repair=\"syntax\" mutates files and is disabled in read-only mode; restart with --allow-writes or use repair=\"suggest\"",
+            ));
     }
 
     let release = opt_bool(params, "release", false)?;
@@ -119,6 +116,11 @@ pub fn handle_build_incremental(
     let target_param = opt_str(params, "target")?;
     let emit_param = opt_str(params, "emit")?;
     let changed_files = parse_changed_files_param(boundary, params.get("changed_files"))?;
+    if repair == "syntax" && !changed_files.is_empty() {
+        return Err(AgentError::invalid_params(
+            "repair=\"syntax\" cannot be combined with in-memory `changed_files` overlay",
+        ));
+    }
     let features = opt_str_vec(params, "features")?;
     let surface_str = opt_str(params, "surface")?;
 
@@ -131,7 +133,41 @@ pub fn handle_build_incremental(
         run_sema: true,
         surface: surface_str.clone(),
     };
-    let snap = load_workspace_snapshot(boundary, &load_opts)?;
+    let mut snap = load_workspace_snapshot(boundary, &load_opts)?;
+
+    // Opt-in `--allow-writes` + `repair: "syntax"`: execute NACR Stage A bounded
+    // deterministic `T1` syntax recovery via `.nexa/agent-tx/` (`TxStore`), then
+    // reload the snapshot so post-repair diagnostics and `audit_tx_id` are exact.
+    let mut audit_tx_id: Option<String> = None;
+    if repair == "syntax" && config.allow_writes && !snap.parse_diagnostics.is_empty() {
+        let ast_surface =
+            parse_surface(surface_str.as_deref())?.unwrap_or(nexa_ast::Surface::Mixed);
+        let mut err_paths = Vec::new();
+        for f in &snap.files {
+            let has_parse_err = snap
+                .parse_diagnostics
+                .as_slice()
+                .iter()
+                .any(|d| d.primary_span.is_some_and(|sp| sp.file == f.file_id))
+                || snap.programs.get(&f.file_id).is_some_and(|p| p.recovered);
+            if has_parse_err && !is_secret_path(&f.rel_path) {
+                err_paths.push(f.rel_path.clone());
+            }
+        }
+        if !err_paths.is_empty()
+            && let Ok(store) = nexa_recovery::TxStore::open(boundary.root())
+            && let Ok(batch) = nexa_recovery::apply_t1_syntax_repairs(
+                &store,
+                &err_paths,
+                ast_surface,
+                "agent:build/incremental(repair=syntax)",
+            )
+            && batch.any_modified
+        {
+            audit_tx_id = batch.applied.first().map(|a| a.tx_id.clone());
+            snap = load_workspace_snapshot(boundary, &load_opts)?;
+        }
+    }
 
     // In-memory diagnostics check first (works identically for package, single-file,
     // and `changed_files` overlays without ever touching disk).
@@ -140,6 +176,14 @@ pub fn handle_build_incremental(
         .iter()
         .filter(|d| d.diag.severity == nexa_diag::Severity::Error)
         .count() as u32;
+
+    // Opt-in read-only `repair: "suggest"` (Stage A T0/T1 hints + Stage B advisory T2/T3).
+    let repair_suggestions: Vec<Json> = if repair == "suggest" {
+        collect_repair_suggestions(&snap, parse_surface(surface_str.as_deref())?, &budget)
+    } else {
+        Vec::new()
+    };
+    let audit_tx_json = audit_tx_id.as_deref().map_or(Json::Null, Json::str);
 
     // If not in package mode (single-file mode) OR overlay was supplied OR operation == "check":
     if operation == "check" || snap.manifest.is_none() {
@@ -180,7 +224,7 @@ pub fn handle_build_incremental(
         let (kept_diags, trunc) = bound_collected_diags(&in_mem_diags, &snap, &scope_key, &budget);
 
         let data = Json::object([
-            ("audit_tx_id", Json::Null),
+            ("audit_tx_id", audit_tx_json),
             ("build_state", Json::str(build_state)),
             ("cache_hits", Json::uint(0)),
             ("cache_misses", Json::uint(0)),
@@ -194,6 +238,7 @@ pub fn handle_build_incremental(
             ("operation", Json::str(operation)),
             ("release_eligible", Json::bool(release_eligible)),
             ("repair", Json::str(repair)),
+            ("repair_suggestions", Json::Array(repair_suggestions)),
             ("returned_count", Json::uint(trunc.returned_count as u64)),
             ("targets", Json::Array(target_results)),
             ("truncated", Json::bool(trunc.truncated)),
@@ -214,7 +259,7 @@ pub fn handle_build_incremental(
         let scope_key = format!("build/incremental:build:{}", snap.workspace_digest);
         let (kept_diags, trunc) = bound_collected_diags(&in_mem_diags, &snap, &scope_key, &budget);
         let data = Json::object([
-            ("audit_tx_id", Json::Null),
+            ("audit_tx_id", audit_tx_json),
             ("build_state", Json::str(build_state)),
             ("cache_hits", Json::uint(0)),
             ("cache_misses", Json::uint(0)),
@@ -228,6 +273,7 @@ pub fn handle_build_incremental(
             ("operation", Json::str("build")),
             ("release_eligible", Json::bool(false)),
             ("repair", Json::str(repair)),
+            ("repair_suggestions", Json::Array(repair_suggestions)),
             ("returned_count", Json::uint(trunc.returned_count as u64)),
             ("targets", Json::Array(vec![])),
             ("truncated", Json::bool(trunc.truncated)),
@@ -398,7 +444,7 @@ pub fn handle_build_incremental(
     );
 
     let data = Json::object([
-        ("audit_tx_id", Json::Null),
+        ("audit_tx_id", audit_tx_json),
         ("build_state", Json::str(build_state)),
         ("cache_hits", Json::uint(cache_hits as u64)),
         ("cache_misses", Json::uint(cache_misses as u64)),
@@ -412,6 +458,7 @@ pub fn handle_build_incremental(
         ("operation", Json::str("build")),
         ("release_eligible", Json::bool(release_eligible)),
         ("repair", Json::str(repair)),
+        ("repair_suggestions", Json::Array(repair_suggestions)),
         ("returned_count", Json::uint(trunc.returned_count as u64)),
         ("targets", Json::Array(target_dtos)),
         ("truncated", Json::bool(trunc.truncated)),
@@ -1448,6 +1495,103 @@ fn collect_compile_failure_diags(
             }
         }
     }
+}
+
+/// Collects strictly read-only bounded NACR Stage A/B repair suggestions for
+/// `build/incremental(repair="suggest")` (`AGENT_API.md` §4.7, `RECOVERY_ENGINE.md` §2–§3).
+fn collect_repair_suggestions(
+    snap: &WorkspaceSnapshot,
+    surface_override: Option<nexa_ast::Surface>,
+    budget: &Budget,
+) -> Vec<Json> {
+    let limit = budget.effective_item_limit(32, 128);
+    let surface = surface_override.unwrap_or(nexa_ast::Surface::Mixed);
+    let mut out = Vec::new();
+
+    for f in &snap.files {
+        if out.len() >= limit || is_secret_path(&f.rel_path) {
+            break;
+        }
+        let has_parse = snap.programs.get(&f.file_id).is_some_and(|p| p.recovered);
+        if has_parse {
+            let sa = nexa_recovery::analyze_syntax_recovery(&f.content, surface);
+            for prop in sa
+                .t1_proposals
+                .iter()
+                .chain(sa.t0_hints.iter())
+                .chain(sa.security_blocked_proposals.iter())
+            {
+                if out.len() >= limit {
+                    break;
+                }
+                out.push(Json::object([
+                    (
+                        "auto_applicable",
+                        Json::bool(prop.auto_applicable && !prop.security_blocked),
+                    ),
+                    ("confidence", Json::int((prop.confidence * 100.0) as i64)),
+                    (
+                        "diagnostic_codes",
+                        Json::Array(
+                            prop.diagnostic_codes
+                                .iter()
+                                .map(|c| Json::str(c.as_str()))
+                                .collect(),
+                        ),
+                    ),
+                    ("path", Json::str(f.rel_path.as_str())),
+                    ("range_end_byte", Json::uint(prop.end_byte as u64)),
+                    ("range_start_byte", Json::uint(prop.start_byte as u64)),
+                    ("reason", Json::str(prop.reason.as_str())),
+                    ("rule_id", Json::str(prop.rule_id.as_str())),
+                    ("security_blocked", Json::bool(prop.security_blocked)),
+                    ("stage", Json::str(prop.stage.as_str())),
+                    ("tier", Json::str(prop.tier.as_str())),
+                ]));
+            }
+        }
+        if let Some(analysis) = &snap.analysis {
+            let file_diags: Vec<nexa_diag::Diagnostic> = analysis
+                .diagnostics
+                .as_slice()
+                .iter()
+                .filter(|d| d.primary_span.is_some_and(|sp| sp.file == f.file_id))
+                .cloned()
+                .collect();
+            if !file_diags.is_empty() {
+                let mut diag_bag = nexa_diag::Diagnostics::new();
+                for d in file_diags {
+                    diag_bag.push(d);
+                }
+                let sema_an =
+                    nexa_recovery::suggest_from_diagnostics(&f.rel_path, &f.content, &diag_bag);
+                for sug in sema_an
+                    .t2_suggestions
+                    .iter()
+                    .chain(sema_an.t3_blocked.iter())
+                {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    out.push(Json::object([
+                        ("apply_blocked", Json::bool(sug.apply_blocked)),
+                        ("auto_applicable", Json::bool(false)),
+                        (
+                            ("blocked_code"),
+                            sug.blocked_code.as_deref().map_or(Json::Null, Json::str),
+                        ),
+                        ("diagnostic_code", Json::str(sug.diagnostic_code.as_str())),
+                        ("path", Json::str(f.rel_path.as_str())),
+                        ("reason", Json::str(sug.reason.as_str())),
+                        ("rule_id", Json::str(sug.rule_id.as_str())),
+                        ("stage", Json::str(sug.stage.as_str())),
+                        ("tier", Json::str(sug.tier.as_str())),
+                    ]));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn bound_collected_diags(

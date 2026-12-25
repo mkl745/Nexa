@@ -1,9 +1,9 @@
 # Nexa Semantic Editing Contract (Phase 11 — Workstream 3, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative contract for Phase 11 implementation sub-milestone 11D. **No semantic editing engine is implemented in this session.**
+> **Document Status:** Phase 11A design (2026-12-24) + **Phase 11D implementation delivered** (`compiler/nexa-edit`, `compiler/nexa-agent` write methods, and `--allow-writes` NACR wiring; see §9).
 > **Decisions:** [ADR-0002](../decisions/ADR-0002-dual-surface-syntax-model.md), [ADR-0009](../decisions/ADR-0009-agent-safety-and-auto-recovery.md), [ADR-0034](../decisions/ADR-0034-core-ownership-debt-before-semantic-editing.md), [ADR-0042](../decisions/ADR-0042-semantic-editing-and-source-preservation.md).
 > **Related Specs:** [AGENT_API.md](AGENT_API.md), [RECOVERY_ENGINE.md](../compiler/RECOVERY_ENGINE.md), [SOURCE_SPANS.md](../compiler/SOURCE_SPANS.md), [AST_SPEC.md](../compiler/AST_SPEC.md), [COMPACT_PRO_EQUIVALENCE.md](../specification/COMPACT_PRO_EQUIVALENCE.md), [LANGUAGE_SPEC.md](../specification/LANGUAGE_SPEC.md), [CLI.md](CLI.md).
-> **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.
+> **Reports:** `reports/PHASE_11_11A_DESIGN_REPORT.md`, `reports/PHASE_11_11D_REPORT.md`.
 
 ---
 
@@ -273,3 +273,18 @@ Each operation defines its parameters, preconditions, source/comment preservatio
 3. **UTF-8 byte-offset safety:** Negative tests with multi-byte Unicode identifiers (`λx`, emoji in comments/strings) prove exact boundary validation without panics or split code points.
 4. **Compact/Pro parity:** Golden tests verify edits in Compact produce valid Compact and edits in Pro produce valid Pro (`COMPACT_PRO_EQUIVALENCE.md`).
 5. **Reversibility & ADR-0034 gates:** Every applied edit restores 100% byte-identical original source on rollback; T2 without approval, T3 behavior-sensitive edits, and ADR-0034 Core-fenced edits are deterministically rejected.
+
+---
+
+## 9. Phase 11D Implementation Status & Documented Boundaries (2026-12-25)
+
+Implemented in `compiler/nexa-edit` (`#![forbid(unsafe_code)]`, local workspace crates only, wired into `compiler/nexa-agent`):
+
+- **All 7 semantic editing operations implemented:** `add_declaration`, `remove_declaration`, `update_import`, `format_affected_region`, `rename_symbol`, `change_type`, `extract_function`, plus multi-file `plan_structured_patch` (`apply_structured_patch`).
+- **Lossless token-trivia overlay (`LosslessSourceIndex`):** Built read-only over `nexa-lexer` + `nexa-parser::parse_lexed` + `nexa-sema`. Preserves 100% of `//`, `///`, and nested `/* ... */` comments, LF/CRLF line endings, and literal contents across all operations without modifying frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`.
+- **ADR-0009 & ADR-0034 gates + atomic `TxStore`:** `apply_edit_plan_to_workspace` and `rollback_workspace_transaction` delegate to `nexa_recovery::TxStore` (`.nexa/agent-tx/`, `nexa.nacr.audit/v1`). `T1` deterministic edits are reversible opt-in; `T2` edits fail closed without explicit `approved: true` or non-empty `approval_token` (`AGT_APPROVAL_REQUIRED`, `-32007`); `T3` edits (FFI `extern "C"` / `#[repr(C)]`, `unsafe`, raw pointers, builtins, security-sensitive code) are always hard-blocked (`AGT_TIER3_BLOCKED`, `-32008`); edits touching `State<T>`, `Shared`, `Mutex`, `RefCell`, `LocalCell`, `Box`, ownership-sensitive modes/non-Copy types, `async`/`.await`, `defer`, control-flow jumps, UI `component` bodies, `extern` blocks, or retained Core diagnostics (`E04xx`/`E05xx`/`E0601`/`E0603`/`E0801`/`E0920`) fail closed with `AGT_CORE_WRITE_GATED` (`-32006`).
+- **Documented limitations & preserved OPEN questions:**
+  - `OQ-EDT-01` remains **OPEN**: whole-file `nexa fmt` (`compiler/nexa-format`) is intentionally untouched and still drops comments on full-file AST reprinting; callers requiring comment-preserving formatting MUST use `nexa-edit::format_affected_region`.
+  - `OQ-EDT-02` remains **OPEN**: `extract_function` handles pure synchronous Copy/explicit-borrow slices and refuses multi-return borrow origins (`E0411`) and ownership-sensitive shapes fail-closed with `AGT_CORE_WRITE_GATED`.
+  - `add_declaration` inserting `pub` items elevates to `T2` (`ADR-0009`); non-`pub` private additions are `T1`.
+  - All `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-REC-01..02` remain explicitly **OPEN**.

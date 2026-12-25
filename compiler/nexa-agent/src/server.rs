@@ -20,8 +20,9 @@ use crate::security::WorkspaceBoundary;
 pub struct ServerConfig {
     /// Workspace root directory (canonicalized on startup).
     pub workspace_root: PathBuf,
-    /// Whether `--allow-writes` was requested (mutating operations remain
-    /// unavailable in 11B and fail deterministically).
+    /// Whether `--allow-writes` is enabled (unlocks ADR-0009/ADR-0034-gated
+    /// `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`, and
+    /// `build/incremental(repair="syntax")`).
     pub allow_writes: bool,
     /// Whether `--offline` mode is active (defaults to `true`).
     pub offline: bool,
@@ -144,17 +145,8 @@ impl AgentServer {
         budget: crate::budget::Budget,
     ) -> Result<MethodOutput, AgentError> {
         // Enforce deterministic write-gate BEFORE anything else (`AGENT_API.md` §2.4).
-        if is_mutating_method(method) {
-            if !self.config.allow_writes {
-                return Err(AgentError::writes_disabled(method));
-            }
-            return Err(AgentError::unsupported_capability(format!(
-                "mutating method `{method}` is deferred beyond Phase 11B (W3/W4 write operations are not enabled yet)"
-            ))
-            .with_details(Json::object([
-                ("method", Json::str(method)),
-                ("implemented_in", Json::str("11C/11D")),
-            ])));
+        if is_mutating_method(method) && !self.config.allow_writes {
+            return Err(AgentError::writes_disabled(method));
         }
 
         match method {
@@ -168,6 +160,24 @@ impl AgentServer {
                     snapshot,
                     truncation: None,
                 })
+            }
+            "edit/refactor" => {
+                let out = crate::write_ops::handle_edit_refactor(&self.boundary, params, budget)?;
+                Ok(out)
+            }
+            "patch/preview" => {
+                let out = crate::write_ops::handle_patch_preview(&self.boundary, params, budget)?;
+                Ok(out)
+            }
+            "patch/apply" => {
+                let out = crate::write_ops::handle_patch_apply(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
+            }
+            "patch/rollback" => {
+                let out = crate::write_ops::handle_patch_rollback(&self.boundary, params, budget)?;
+                self.record_current_snapshot_best_effort(params);
+                Ok(out)
             }
             "project/discover" => {
                 let out = crate::query::handle_project_discover(&self.boundary, params, budget)?;

@@ -44,6 +44,40 @@ pub const IMPLEMENTED_METHODS_11B: &[&str] = &[
     "type/inspect",
 ];
 
+/// All 4 write-gated semantic editing & patch methods implemented in Phase 11D
+/// (sorted lexicographically; require `--allow-writes` at session boundary).
+pub const WRITE_METHODS_11D: &[&str] = &[
+    "edit/refactor",
+    "patch/apply",
+    "patch/preview",
+    "patch/rollback",
+];
+
+/// All 21 methods implemented across Phase 11B + Phase 11D (sorted lexicographically).
+pub const IMPLEMENTED_METHODS_11D: &[&str] = &[
+    "agent/capabilities",
+    "build/incremental",
+    "compat/check",
+    "deps/graph",
+    "deps/slice",
+    "diag/check",
+    "diag/summary",
+    "edit/refactor",
+    "patch/apply",
+    "patch/preview",
+    "patch/rollback",
+    "preview/request",
+    "project/discover",
+    "project/symbols",
+    "source/range",
+    "symbol/inspect",
+    "symbol/summary",
+    "symbols/api_view",
+    "symbols/changed",
+    "test/run",
+    "type/inspect",
+];
+
 /// The 7 Workstream 2 context-efficient operations exposed in Phase 11B
 /// (`AGENT_API.md` §5.1, sorted lexicographically).
 pub const CONTEXT_OPERATIONS_11B: &[&str] = &[
@@ -56,7 +90,8 @@ pub const CONTEXT_OPERATIONS_11B: &[&str] = &[
     "symbols/changed",
 ];
 
-/// All 18 versioned `nexa.agent.*/v1` schema identifiers implemented in Phase 11B.
+/// All versioned `nexa.agent.*/v1` and `nexa.semantic_edit.*/v1` schema
+/// identifiers implemented across Phase 11B + Phase 11D (sorted lexicographically).
 pub const AGENT_SCHEMAS_V1: &[&str] = &[
     "nexa.agent.api_signatures/v1",
     "nexa.agent.capabilities/v1",
@@ -70,6 +105,7 @@ pub const AGENT_SCHEMAS_V1: &[&str] = &[
     "nexa.agent.envelope/v1",
     "nexa.agent.error/v1",
     "nexa.agent.outline/v1",
+    "nexa.agent.patch/v1",
     "nexa.agent.preview/v1",
     "nexa.agent.project/v1",
     "nexa.agent.source_range/v1",
@@ -78,6 +114,9 @@ pub const AGENT_SCHEMAS_V1: &[&str] = &[
     "nexa.agent.symbols/v1",
     "nexa.agent.test/v1",
     "nexa.agent.type_inspect/v1",
+    "nexa.semantic_edit.op/v1",
+    "nexa.semantic_edit.plan/v1",
+    "nexa.semantic_edit.rollback/v1",
 ];
 
 /// Stable `AGT_*` application error codes defined in `AGENT_API.md` §3.3 and
@@ -124,15 +163,19 @@ pub const OPEN_BOUNDARIES: &[&str] = &[
     "OQ-PRV-04",
 ];
 
-/// Open questions explicitly preserved (NOT resolved) in Phase 11B.
+/// Open questions explicitly preserved (NOT resolved) in Phase 11D.
 pub const OPEN_QUESTIONS: &[&str] = &[
     "OQ-AGT-01",
     "OQ-AGT-02",
     "OQ-AGT-03",
+    "OQ-EDT-01",
+    "OQ-EDT-02",
     "OQ-PRV-01",
     "OQ-PRV-02",
     "OQ-PRV-03",
     "OQ-PRV-04",
+    "OQ-REC-01",
+    "OQ-REC-02",
     "OQ-UI-22",
     "OQ-UI-23",
 ];
@@ -499,20 +542,25 @@ pub fn is_mutating_method(method: &str) -> bool {
 
 /// Builds the `agent/capabilities` (`nexa.agent.capabilities/v1`) payload
 /// (`AGENT_API.md` §3.2, §4.1).
+///
+/// - In default `read_only` mode (`allow_writes_requested == false`), `methods`
+///   advertises the 17 read-only query methods (preserving 11B callers) while
+///   also disclosing the 4 implemented write-gated methods in `write_methods`
+///   and `implemented_methods_total: 21`, with `write_policy.writes_enabled: false`.
+/// - In `write_enabled` mode (`allow_writes_requested == true`), `methods`
+///   advertises all 21 implemented methods (including `edit/refactor`,
+///   `patch/preview`, `patch/apply`, `patch/rollback`) with `session_mode: "write_enabled"`
+///   and `write_policy.writes_enabled: true`.
 #[must_use]
 pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -> Json {
-    let methods = Json::Array(
+    let active_methods: &[&str] = if allow_writes_requested {
+        IMPLEMENTED_METHODS_11D
+    } else {
         READ_ONLY_METHODS_11B
-            .iter()
-            .map(|m| Json::str(*m))
-            .collect(),
-    );
-    let deferred = Json::Array(
-        DEFERRED_MUTATING_METHODS
-            .iter()
-            .map(|m| Json::str(*m))
-            .collect(),
-    );
+    };
+    let methods = Json::Array(active_methods.iter().map(|m| Json::str(*m)).collect());
+    let write_methods = Json::Array(WRITE_METHODS_11D.iter().map(|m| Json::str(*m)).collect());
+    let deferred = Json::Array(Vec::new());
     let transports = Json::Array(vec![Json::str("stdio-jsonrpc-2.0"), Json::str("stdio")]);
     let open_boundaries = Json::Array(OPEN_BOUNDARIES.iter().map(|b| Json::str(*b)).collect());
     let open_questions = Json::Array(OPEN_QUESTIONS.iter().map(|q| Json::str(*q)).collect());
@@ -525,10 +573,14 @@ pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -
     let schemas = Json::Array(AGENT_SCHEMAS_V1.iter().map(|s| Json::str(*s)).collect());
     let error_codes = Json::Array(ERROR_CODES_V1.iter().map(|c| Json::str(*c)).collect());
     let write_policy = Json::object([
+        ("adr0034_core_write_gate", Json::str("enforced")),
         ("allow_writes_requested", Json::bool(allow_writes_requested)),
         ("core_writes", Json::str("gated")),
+        ("max_auto_tier", Json::str("T1")),
+        ("t2_requires_explicit_approval", Json::bool(true)),
+        ("t3_always_blocked", Json::bool(true)),
         ("tier3_semantic_edits", Json::str("blocked")),
-        ("writes_enabled", Json::bool(false)),
+        ("writes_enabled", Json::bool(allow_writes_requested)),
     ]);
     let limits = Json::object([
         ("default_max_bytes", Json::uint(DEFAULT_MAX_BYTES as u64)),
@@ -547,6 +599,10 @@ pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -
         ("context_operations", context_ops),
         ("deferred_methods", deferred),
         ("error_codes", error_codes),
+        (
+            "implemented_methods_total",
+            Json::uint(IMPLEMENTED_METHODS_11D.len() as u64),
+        ),
         ("limits", limits),
         ("methods", methods),
         ("offline", Json::bool(offline)),
@@ -555,8 +611,16 @@ pub fn build_capabilities_payload(allow_writes_requested: bool, offline: bool) -
         ("protocol_version", Json::str(PROTOCOL_VERSION)),
         ("schema", Json::str(CAPABILITIES_SCHEMA_V1)),
         ("schemas", schemas),
-        ("session_mode", Json::str("read_only")),
+        (
+            "session_mode",
+            Json::str(if allow_writes_requested {
+                "write_enabled"
+            } else {
+                "read_only"
+            }),
+        ),
         ("transports", transports),
+        ("write_methods", write_methods),
         ("write_policy", write_policy),
     ])
 }
