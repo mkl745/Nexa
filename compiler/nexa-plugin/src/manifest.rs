@@ -195,7 +195,7 @@ impl PluginPermissions {
 }
 
 /// Normative host-enforced resource ceilings per plugin invocation (`PLUGIN_SECURITY.md §4`).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PluginLimits {
     /// Linear memory ceiling in bytes (default 64 MiB, hard ceiling 256 MiB).
     pub max_memory_bytes: usize,

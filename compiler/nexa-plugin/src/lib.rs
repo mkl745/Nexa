@@ -1,38 +1,54 @@
-//! Optional Nexa plugin security host & capability broker (`W9`, Phase 11G, `ADR-0046`).
+//! Optional Nexa Plugin Security & Host Boundary (`PLUGIN_SECURITY.md`, `ADR-0046`).
 //!
-//! # Architecture & Honesty Boundaries
+//! Crate `nexa-plugin` is strictly optional and has ZERO external crates.io dependencies
+//! (`#![forbid(unsafe_code)]`, non-default `wasmtime-backend = []` feature). Minimal runtime
+//! profiles (`nxr-core`), `nexa-build`, and default `nexa` CLI builds do NOT depend on
+//! `nexa-plugin` or Wasmtime.
 //!
-//! This crate implements the normative security architecture in `docs/tooling/PLUGIN_SECURITY.md`
-//! and `ADR-0046`:
+//! # Honest Execution Boundary (`OQ-PLG-01`)
 //!
-//! - **Optional & zero core contamination (`Contract §6`, `ADR-0006`):** Pure Rust
-//!   (`#![forbid(unsafe_code)]`), zero external crates.io dependencies, optional Cargo feature
-//!   `wasmtime-backend` disabled by default. `runtime/nexa-runtime-core` (`nxr-core`) and
-//!   `nexa-build` take zero dependency on this crate.
-//! - **No fabricated Wasmtime / WASI 0.3 execution claims (`OQ-PLG-01`):**
-//!   See `docs/release/WASMTIME_FEASIBILITY_REVIEW_OQ_PLG_01.md`. Production Wasmtime/WASI 0.3
-//!   Component Model execution is NOT vendored in this offline build (`wasmtime_runtime_available: false`,
-//!   `wasi03_component_execution: false`) and fails closed with `E0846` (`PLG_ENGINE_UNAVAILABLE`).
-//! - **Defense in depth (`PLUGIN_SECURITY.md §3.2`):** Sandboxing alone does not eliminate all
-//!   security risks. This crate enforces a deny-by-default capability broker, canonical path/symlink
-//!   containment, secret redaction, host-enforced resource ceilings, closed 4-tier trust/signature
-//!   policy, append-only `nexa.plugin.audit/v1` logs, and fail-closed `nexa.plugin.revocation/v1`
-//!   with mid-session teardown — explicitly documenting all six residual risks (`§3.2`) and
-//!   keeping `OQ-PLG-02` (OS-level Landlock/seccomp) OPEN.
+//! - Wasmtime / WASI 0.3 execution is NOT vendored in offline builds; [`wasm_validate::WasmtimeWasi03Engine`]
+//!   ALWAYS fails closed with `E0846` (`PLG_ENGINE_UNAVAILABLE`) and never fabricates WASI 0.3 execution.
+//! - [`wasm_validate::validate_wasm_binary`] validates WebAssembly Core Module v1 (`\0asm\x01\x00\x00\x00`)
+//!   and Component Model v1 (`\0asm\x0d\x00\x01\x00`) binaries without unsafe code.
+//! - [`wasm_validate::ReferenceCoreWasmSandbox`] provides a bounded, isolated, fuel-metered,
+//!   zero-shared-memory Core Wasm 1.0 reference interpreter that routes every host call strictly
+//!   through [`broker::CapabilityBroker`].
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(missing_debug_implementations)]
 
+pub mod broker;
 pub mod codes;
+pub mod limits;
 pub mod manifest;
+pub mod wasm_validate;
 
+pub use broker::{
+    BrokerAuditRecord, CapabilityBroker, ValidatedPatchProposal, format_permissions_brief,
+    is_forbidden_direct_write_path, is_secret_file_path, matches_glob, redact_secrets,
+};
 pub use codes::{E0844, E0845, E0846, PluginError};
+pub use limits::{InvocationBudget, LimitsObserved};
 pub use manifest::{
     ClockPolicy, DEFAULT_BUILD_EXT_WALL_MS, DEFAULT_INTERACTIVE_WALL_MS, DEFAULT_MAX_DIAGNOSTICS,
     DEFAULT_MAX_FUEL, DEFAULT_MAX_HOST_CALLS, DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_MAX_PAYLOAD_DEPTH, HARD_MAX_MEMORY_BYTES, HARD_MAX_PAYLOAD_DEPTH, HARD_MAX_WALL_MS,
     PLUGIN_HOST_ABI_V1, PLUGIN_MANIFEST_SCHEMA_V1, PluginClass, PluginLimits, PluginManifestV1,
-    PluginPermissions, RandomPolicy, StrictJson, active_nexa_version, dedup_sorted_strings,
-    is_secret_env_name, json_escape, json_str_array, parse_json_strict, parse_plugin_manifest_json,
+    PluginPermissions, RandomPolicy, StrictJson as JsonValue, active_nexa_version,
+    parse_json_strict, parse_plugin_manifest_json,
 };
+pub use wasm_validate::{
+    AllowedHostImport, CoreWasmImportSpec, CoreWasmModuleSpec, ReferenceCoreWasmSandbox,
+    SandboxExecutionOutput, WASM_COMPONENT_V1_VERSION, WASM_CORE_V1_VERSION, WASM_MAGIC,
+    WasmFormat, WasmValidationReport, WasmtimeWasi03Engine, build_core_wasm_module,
+    validate_wasm_binary,
+};
+
+/// Active Nexa compiler parsed SemVer `Version`.
+#[must_use]
+pub fn active_nexa_semver() -> nexa_pkg::semver::Version {
+    nexa_pkg::semver::Version::parse(active_nexa_version())
+        .unwrap_or_else(|_| nexa_pkg::semver::Version::new(0, 1, 0))
+}

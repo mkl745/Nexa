@@ -55,6 +55,12 @@ impl PluginError {
     pub fn policy_blocked(plugin_code: &'static str, message: impl Into<String>) -> Self {
         Self::new(E0846, plugin_code, message)
     }
+
+    /// Convenience constructor for `E0846` `PLG_ENGINE_UNAVAILABLE` (honest refusal when Wasmtime/WASI 0.3 is absent).
+    #[must_use]
+    pub fn engine_unavailable(plugin_code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(E0846, plugin_code, message)
+    }
 }
 
 impl fmt::Display for PluginError {

@@ -33,3 +33,19 @@
   - Rust `1.97.0`: `cargo fmt -p nexa-build -p nexa-pkg -p nexa-plugin -- --check` clean; `cargo clippy --offline -p nexa-build -p nexa-pkg -p nexa-plugin --all-targets -- -D warnings` (`0` warnings, `0` errors); `cargo test --offline -p nexa-build -p nexa-pkg -p nexa-plugin --lib --tests` -> **`68 passed / 0 failed`** (`nexa-build` `44/44` [+2 new], `nexa-pkg` `24/24` unchanged, `nexa-plugin` `6/6` `manifest_security`).
   - Rust `1.100.1`: `cargo test --offline -p nexa-build -p nexa-pkg -p nexa-plugin --doc` -> `2 passed / 0 failed` (`nexa_pkg` doctests; `nexa_build` 0, `nexa_plugin` 0).
   - Frozen-crate diff vs `9dcc173`: **0 lines** across `compiler/nexa-parser`, `compiler/nexa-sema`, `compiler/nexa-hir`.
+- **Commit:** `7923b0f`.
+
+### Step 2 (`11G-broker-sandbox`) — Resource Limits, Deny-by-Default Capability Broker, Pure-Rust Wasm Validator & Reference Core Wasm Sandbox
+
+- **Delivered:**
+  - `compiler/nexa-plugin/src/limits.rs`: host-enforced deterministic ceilings (`InvocationBudget`, `LimitsObserved`) enforcing all seven normative limits (`max_memory_bytes`, `max_fuel`, `max_wall_ms` liveness deadline, `max_host_calls`, `max_output_bytes`, `max_diagnostics`, `max_payload_depth`) with fresh per-invocation state (`E0845`).
+  - `compiler/nexa-plugin/src/broker.rs`: deny-by-default `CapabilityBroker` mediating `fs_read`, `fs_write`, `env_get`, `net_connect`, `clock_now`, `random_u32`, `emit_output`, `emit_diagnostic`, and `propose_patch`:
+    - Canonical workspace-root containment rejecting `..`, NUL bytes, absolute escapes, and escaping file/parent symlinks (`PLG_PATH_ESCAPE` / `PLG_SYMLINK_ESCAPE`).
+    - Unconditional secret file/env blocking & `[REDACTED]` scrubbing (`PLG_SECRET_BLOCKED`), direct `.nx`/`nexa.toml`/`nexa.lock`/`.nexa/` write prohibition, SLSA Build L3 unconditional network denial for build extensions + SSRF/loopback blocking (`PLG_NET_DENIED`), deterministic logical clock & seeded PRNG defaults, and `nexa.semantic_edit.op/v1` confused-deputy defense (blocks direct `apply: true`, `ADR-0009` T3 security-sensitive edits, and `ADR-0034` Core ownership/UI safety fences; never auto-applies).
+    - Records structured, secret-redacted `BrokerAuditRecord` entries on every denial/allowance.
+  - `compiler/nexa-plugin/src/wasm_validate.rs`: pure-Rust `#![forbid(unsafe_code)]` WebAssembly binary structural validator supporting Core Wasm 1.0 (`\0asm\x01\x00\x00\x00`) and Component Model v1 (`\0asm\x0d\x00\x01\x00`), rejecting shared linear memory (`ADR-0007`), forbidden `wasi:sockets/*` (`E0844` `PLG_NET_DENIED`), and forbidden `wasi:threads/*` / `preopens` (`E0846` `PLG_INVALID_WASM`); honest `WasmtimeWasi03Engine` refusal returning `E0846` `PLG_ENGINE_UNAVAILABLE` (zero fabricated WASI 0.3 execution); and bounded, isolated, fuel-metered, memory-capped, trap-safe `ReferenceCoreWasmSandbox` executing real Core Wasm 1.0 binaries through `CapabilityBroker`.
+  - `compiler/nexa-plugin/tests/broker_and_sandbox_security.rs`: 6 adversarial integration test suites covering all boundaries.
+- **Verification (Rust `1.97.0` & Rust `1.100.1`):**
+  - Rust `1.97.0`: `cargo fmt -p nexa-plugin -- --check` clean; `cargo clippy --offline -p nexa-plugin --all-targets -- -D warnings` (`0` warnings, `0` errors); `cargo test --offline -p nexa-plugin --lib --tests` -> **`12 passed / 0 failed`** (`manifest_security` `6/6` + `broker_and_sandbox_security` `6/6`).
+  - Rust `1.100.1`: `cargo test --offline -p nexa-plugin --doc` -> `0 failed`.
+  - Frozen-crate diff vs `9dcc173`: **0 lines**.
