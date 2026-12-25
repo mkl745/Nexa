@@ -13,6 +13,36 @@ pub use nexa_build::codes::{
     E0841, E0842, E0843, E0848, E0850, E0851, I0801, W0801, W0802, W0803, W0844,
 };
 
+/// Non-fatal package-manager / compatibility diagnostic (e.g. `W0801`, `W0803`, `W0844`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PkgDiagnostic {
+    /// Stable diagnostic warning/info code (`W0801`, `W0802`, `W0803`, `W0844`, `I0801`).
+    pub code: &'static str,
+    /// Human-readable diagnostic message.
+    pub message: String,
+    /// Optional path associated with this warning.
+    pub path: Option<PathBuf>,
+}
+
+impl PkgDiagnostic {
+    /// Constructs a non-fatal warning diagnostic.
+    #[must_use]
+    pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    /// Attaches a path to this diagnostic.
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+}
+
 /// Structured package-manager / compatibility diagnostic error.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PkgError {

@@ -279,6 +279,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-pkg"
+version = "0.1.0"
+dependencies = [
+ "nexa-ast 0.1.0",
+ "nexa-build 0.1.0",
+ "nexa-codegen 0.1.0",
+ "nexa-diag 0.1.0",
+ "nexa-edit 0.1.0",
+ "nexa-lexer 0.1.0",
+ "nexa-parser 0.1.0",
+ "nexa-recovery 0.1.0",
+ "nexa-sema 0.1.0",
+ "nexa-source 0.1.0",
+ "nexa-token 0.1.0",
+]
+
+[[package]]
 name = "nexa-platform"
 version = "0.1.0"
 dependencies = [

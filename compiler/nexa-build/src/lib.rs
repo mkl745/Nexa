@@ -31,8 +31,9 @@ pub use cas::{BuildCache, CacheEntry, CacheKeyBuilder, CachePaths, CachedOutput,
 pub use graph::{PackageGraph, PackageNode, ResolveOptions, resolve_graph};
 pub use harness::{HarnessReport, TestCase, TestReturn};
 pub use lockfile::{
-    LOCKFILE_VERSION, LOCKFILE_VERSION_V2, LockDrift, LockedPackage, Lockfile,
-    MAX_LOCKFILE_VERSION, check_drift, parse_digest, parse_lockfile, write_lockfile_atomic,
+    LOCKFILE_VERSION, LOCKFILE_VERSION_V1, LOCKFILE_VERSION_V2, LockDrift, LockedPackage, Lockfile,
+    MAX_LOCKFILE_VERSION, check_drift, parse_digest, parse_lockfile, read_lockfile,
+    write_lockfile_atomic,
 };
 pub use manifest::{
     AdvisoryPolicy, BuildError, Dependency, DeprecatedLintLevel, LintsDecl, Manifest,

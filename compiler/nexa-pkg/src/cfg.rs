@@ -123,6 +123,29 @@ pub struct TargetContext {
 }
 
 impl TargetContext {
+    /// Builds a `TargetContext` for the host target architecture/OS/env (`std::env::consts`).
+    #[must_use]
+    pub fn host_default() -> Self {
+        let arch = std::env::consts::ARCH;
+        let os = std::env::consts::OS;
+        let env = if cfg!(target_env = "gnu") {
+            "gnu"
+        } else if cfg!(target_env = "musl") {
+            "musl"
+        } else if cfg!(target_env = "msvc") {
+            "msvc"
+        } else {
+            ""
+        };
+        Self {
+            target_os: os.to_string(),
+            target_arch: arch.to_string(),
+            target_env: env.to_string(),
+            target_abi: String::new(),
+            features: BTreeSet::new(),
+        }
+    }
+
     /// Builds a `TargetContext` from a target triple string (e.g. `aarch64-linux-android`,
     /// `x86_64-unknown-linux-gnu`, `wasm32-wasip2`) and enabled features.
     #[must_use]

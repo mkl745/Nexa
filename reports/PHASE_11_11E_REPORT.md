@@ -47,3 +47,30 @@
 - Rust `1.97.0`: `cargo test -p nexa-build -p nexa-pkg --lib --tests`: **48 passed / 0 failed** (`nexa-build` `38/38` unchanged; `nexa-pkg` `6/6` unit + `4/4` integration `semver_spdx_cfg.rs`); `clippy -p nexa-build -p nexa-pkg --all-targets -- -D warnings`: **0 warnings, 0 errors**; `cargo fmt -p nexa-build -p nexa-pkg -- --check`: **clean**.
 - Rust `1.100.1`: `cargo test -p nexa-build -p nexa-pkg`: **48 passed + 2 doctests / 0 failed** (`Doc-tests nexa_pkg`: `2 passed`).
 - Frozen-crate audit: `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.
+
+---
+
+## 3. Step 2 — Clean-Room CDCL PubGrub Solver, `nexa-index/v1` Local Mirror, Hardened `.nxpkg`, Lockfile v2, `fetch`/`update`/`vendor`
+
+### Implemented
+- **`nexa-index/v1` Local `file://` Mirror Client & Shared Trust Primitives (`compiler/nexa-pkg/src/registry.rs`):**
+  - Implemented normative wire schemas verbatim from `REGISTRY_SECURITY.md §11`: `nexa.registry.config/v1`, `nexa.registry.root/v1`, `nexa.registry.entry/v1` (Cargo-sharded JSONL `1/`, `2/`, `3/<c>/`, `<c1c2>/<c3c4>/`), `nexa.registry.advisory/v1`, and `nexa.registry.advisory_feed/v1`.
+  - Implemented shared pure-Rust cryptographic primitives over `nexa_codegen::sha256::Sha256` (`sha256_bytes`, `sha256_prefixed`, constant-time `constant_time_eq`, RFC 2104 `hmac_sha256`, `verify_sha256_bytes` -> `E0837`, `verify_detached_signature` -> `E0840`) designed for direct reuse by `11G` local conformance and `nexa-plugin` trust pinning without duplicated crypto.
+  - Enforced rollback (`sequence < last_seen` -> `E0840`), freeze/expiry (`now_epoch > expires_epoch` -> `E0840`), index tree & advisory feed SHA-256 verification (`E0840`), and fail-closed rejection of remote registry URLs under `--offline`/`--frozen` (`E0835`) and non-local URLs (`E0848`).
+- **Hardened `.nxpkg` Archive Pack/Unpack & Content-Addressed Cache (`compiler/nexa-pkg/src/archive.rs`):**
+  - Pure-Rust deterministic POSIX ustar tar packer (sorted paths, `mtime=0`, `uid=0`, `gid=0`, zero code execution) and isolated staging + atomic commit to `pkg-cache/sha256/<hh>/<digest>/`.
+  - Mandatory constant-time SHA-256 verification against BOTH index metadata and pinned `nexa.lock` checksum BEFORE unpacking (`E0837`).
+  - Strict `E0838` defenses rejecting tar-slip (`..`), absolute paths, Windows drive prefixes, escaping symlinks/hardlinks (and symlinks in `.nxpkg` v1), special files (devices/FIFOs/sockets), decompression bombs (`64 MiB` compressed / `256 MiB` uncompressed / `10,000` files / depth `32`), and honest RFC 8878 zstd raw/RLE decoding (with fail-closed `E0838` for FSE/Huffman blocks without unsafe C FFI).
+- **Clean-Room CDCL PubGrub Solver (`compiler/nexa-pkg/src/pubgrub.rs`):**
+  - Pure-Rust incompatibility-driven CDCL SemVer solver (`OQ-PKG-01`, zero external crates) with full structured derivation trees (`DerivationNode`, human-readable tree + JSON) on `E0834`.
+  - Supports `LatestCompatible` and `--minimal-versions`, `min-publish-age` duration (`s|m|h|d`) + `--allow-recent`, yanked policies (`E0839`), prerelease opt-in, `[patch]` overrides (visibly recorded in `patched_from`), finite `cfg(...)` conditional deps, `E0833` identity conflicts, `E0120` dependency cycles, and `W0844` deprecation warnings.
+- **Lockfile v2, `fetch`, `update`, and Air-Gapped `vendor` (`lockfile_v2.rs`, `vendor.rs`):**
+  - `nexa.lock` v2 (`version = 2`) canonical serialization & round-trip compatibility with v1 reader preserved; `--locked`/`--frozen` drift enforcement (`E0816`) and `--offline` (`E0835`).
+  - `fetch_project` verifies & extracts `.nxpkg` archives into `pkg-cache/sha256/<hh>/<digest>/` with zero code execution and writes `nexa.lock` v2 atomically.
+  - `update_project` supports single-package or full update, `--dry-run` (version + permission diffs without modifying `nexa.lock`), `--minimal-versions`, `--allow-recent`, `--deny-yanked`.
+  - `vendor_project` materializes a self-contained air-gapped `nexa-index/v1` mirror (`config.json`, `index-root.json`, `index/**`, `archives/sha256/**`, `advisories/advisories.json`, `vendor-manifest.json`) with zero code execution.
+
+### Step 2 Verification
+- Rust `1.97.0`: `cargo test -p nexa-build -p nexa-pkg --lib --tests`: **53 passed / 0 failed** (`nexa-build` `38/38`, `nexa-pkg` `6/6` unit + `4/4` `semver_spdx_cfg` + `5/5` `pubgrub_and_registry` adversarial tests); `clippy -p nexa-build -p nexa-pkg --all-targets -- -D warnings`: **0 warnings, 0 errors**; `cargo fmt -p nexa-build -p nexa-pkg -- --check`: **clean**.
+- Rust `1.100.1`: `cargo test -p nexa-build -p nexa-pkg`: **53 passed + 2 doctests / 0 failed**.
+- Frozen-crate audit: `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.

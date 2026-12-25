@@ -690,6 +690,16 @@ fn parse_exact_or_wildcard(
         input: full.to_string(),
         reason: reason.to_string(),
     };
+    if raw.contains('-') || raw.contains('+') {
+        let v = Version::parse(raw).map_err(|e| err(&e.reason))?;
+        out.push(Comparator::Exact {
+            major: v.major,
+            minor: Some(v.minor),
+            patch: Some(v.patch),
+            pre: v.pre_raw,
+        });
+        return Ok(());
+    }
     let parts: Vec<&str> = raw.split('.').collect();
     if parts.is_empty() || parts.len() > 3 {
         return Err(err("invalid version specification"));
@@ -779,6 +789,28 @@ pub fn is_near_upper_bound(req: &VersionReq, target_ver: &Version) -> bool {
     upper.major == target_ver.major
         && upper.minor == target_ver.minor
         && target_ver.patch + 1 >= upper.patch
+}
+
+/// Checks whether `latest` is at or within 1 minor release of `req`'s exclusive upper bound
+/// (used to emit `W0802` stale/tight upper-bound advisories per `PACKAGE_MANAGER.md §3.3`).
+#[must_use]
+pub fn check_upper_bound_proximity(req: &VersionReq, latest: &Version) -> bool {
+    if req.matches_with_prerelease(latest, false) {
+        return false;
+    }
+    req.comparators.iter().any(|c| match c {
+        Comparator::Less(upper) => {
+            if upper.major > 0 && upper.minor == 0 && upper.patch == 0 {
+                latest.major == upper.major && latest.minor <= 1
+            } else {
+                latest.major == upper.major && latest.minor.abs_diff(upper.minor) <= 1
+            }
+        }
+        Comparator::LessEq(upper) => {
+            latest >= upper && latest.major == upper.major && latest.minor <= upper.minor + 1
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]

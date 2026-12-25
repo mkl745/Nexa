@@ -222,6 +222,19 @@ pub fn resolve_package_features(
     })
 }
 
+/// Convenience alias for [`resolve_package_features`].
+///
+/// # Errors
+/// Returns [`PkgError`] with code `E0815` on unknown features or feature cycles.
+pub fn resolve_features(
+    manifest: &Manifest,
+    requested_features: &[String],
+    enable_default: bool,
+    all_features: bool,
+) -> Result<ResolvedFeatures, PkgError> {
+    resolve_package_features(manifest, requested_features, enable_default, all_features)
+}
+
 /// Validates that `manifest.features` contains no cyclic feature references (`E0815`).
 ///
 /// # Errors

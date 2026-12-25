@@ -28,6 +28,8 @@ use crate::toml::{self, Table, ValueKind};
 
 /// Supported lockfile format version (Phase 6 path-only default for backward compatibility).
 pub const LOCKFILE_VERSION: u32 = 1;
+/// Alias for lockfile v1 (`ADR-0044`).
+pub const LOCKFILE_VERSION_V1: u32 = LOCKFILE_VERSION;
 /// Lockfile v2 format version (Phase 11E, `ADR-0044`).
 pub const LOCKFILE_VERSION_V2: u32 = 2;
 /// Highest supported lockfile version accepted by this compiler (`>= 3` fails with `E0817`).
@@ -140,6 +142,8 @@ impl Lockfile {
                 }
                 if let Some(chk) = &pkg.checksum {
                     out.push_str(&format!("checksum = \"{}\"\n", escape(chk)));
+                } else if !pkg.digest.is_empty() {
+                    out.push_str(&format!("digest = \"{}\"\n", escape(&pkg.digest)));
                 }
                 if !pkg.features.is_empty() {
                     let mut feats = pkg.features.clone();
@@ -495,6 +499,21 @@ fn parse_package(
         features,
         provenance_sigstore_sha256,
     })
+}
+
+/// Reads and parses a `nexa.lock` file from disk (`E0817` on malformed/unsupported version).
+///
+/// # Errors
+/// Returns [`BuildError`] if reading or parsing fails.
+pub fn read_lockfile(path: &Path) -> Result<Lockfile, BuildError> {
+    let source = std::fs::read_to_string(path).map_err(|e| {
+        BuildError::plain(
+            codes::E0817,
+            format!("cannot read lockfile `{}`: {e}", path.display()),
+            Some(path),
+        )
+    })?;
+    parse_lockfile(path, &source)
 }
 
 /// Atomically writes a `nexa.lock` file using a sibling temporary file + rename

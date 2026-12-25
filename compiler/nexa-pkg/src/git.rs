@@ -5,7 +5,8 @@
 //! Floating branches, tags, missing `rev`, or malformed revisions are rejected
 //! fail-closed with `E0836`. Zero git process execution occurs during validation.
 
-use nexa_build::{Dependency, is_valid_git_rev};
+use nexa_build::Dependency;
+pub use nexa_build::is_valid_git_rev;
 
 use crate::codes::{E0836, PkgError};
 
