@@ -15,6 +15,7 @@
 
 mod file_mode;
 mod interop_cli;
+mod pkg_cli;
 mod repair_cli;
 
 use std::env;
@@ -166,6 +167,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if let Some(code) = interop_cli::run(&raw) {
+        return code;
+    }
+    if let Some(code) = pkg_cli::run(&raw) {
         return code;
     }
     match cmd {
@@ -2439,7 +2443,12 @@ fn cmd_agent(args: &[String]) -> ExitCode {
 
 fn print_help() {
     eprintln!(
-        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)
+        "nexa {}\n\nUSAGE:\n  nexa new <dir> [--template cli|lib] [--surface compact|pro]\n  nexa init [dir]\n  nexa check [path] [--diagnostic-format text|json]\n  nexa build [path] [OPTIONS]\n  nexa run [path] [OPTIONS] [-- <args...>]\n  nexa test [path] [OPTIONS]\n  nexa fmt [--surface compact|pro|mixed] [--check|--stdout] <file.nx>\n  nexa clean [path] [--all]\n  nexa doctor [--cc <path>] [--target <triple>]\n  nexa targets\n  nexa nidl check|gen|compat <args...>   (see `nexa help interop`)\n  nexa bindgen c-header <header.h> --package <ns:name@ver> [--out <f>]\n  nexa adapter validate|list <path> [--verify]
+  nexa fetch [--locked|--offline|--frozen] [--target triple] [--registry alias=file://...] [--json] [path]
+  nexa update [pkg] [--dry-run] [--minimal-versions] [--allow-recent] [--deny-yanked] [--registry alias=file://...] [--json] [path]
+  nexa vendor [--out dir] [--locked|--offline|--frozen] [--target triple] [--registry alias=file://...] [--json] [path]
+  nexa audit [--deps|--unsafe|--licenses|--permissions|--plugins] [--deny-vulnerable] [--registry alias=file://...] [--json] [path]
+  nexa query <deps|targets|symbols> [--features a,b] [--all-features] [--target triple] [--path file] [--registry alias=file://...] [--json] [path]\n  nexa tokens <file.nx>\n  nexa parse [--surface compact|pro|mixed] <file.nx>\n  nexa preview <file.nx> --component <name> [--allow-partial] [OPTIONS] (deterministic TUI preview)
   nexa screenshot <file.nx> --component <name> [OPTIONS] (deterministic SVG screenshot)\n  nexa repair status|diff|apply|rollback|audit [OPTIONS] (NACR Stage E audit, snapshots, verified rollback)\n  nexa agent serve [--root <dir>] [--allow-writes] [--offline] (JSON-RPC 2.0 over stdio; read-only default, ADR-0009/0034 write-gated with --allow-writes)\n\nWithout a path, commands operate on the package in the current directory.\nA positional source file keeps single-file mode (e.g. `nexa build main.nx`).\n\nBUILD/TEST OPTIONS:\n  -o, --output <path>               Output artifact path\n  --emit <kind>                     bin (default) | obj | staticlib | dylib | hir | mir | c\n  --emit-meta <path>                Write deterministic artifact metadata JSON\n  --release                         Release profile (-O2, no debug info)\n  --profile <dev|release>           Select a build profile\n  --opt-level <0|1|2>               Override optimization level\n  --overflow <checked|wrap>         Integer overflow mode (default: checked)\n  --sanitize <address,undefined>    Enable ASan/UBSan runtime checks\n  --strip                           Strip symbols from executables/shared libraries\n  --no-line-directives              Omit `#line` directives in emitted C11\n  --target <triple>                 Target triple (see `nexa targets`)\n  --cc <path>                       Explicit C11 compiler (overrides NEXA_CC / CC / PATH)\n  --link-arg <arg>                  Forward an extra argument to the linker\n  --surface <compact|pro|mixed>     Input surface syntax\n  --features <a,b>                  Enable root package features\n  --all-features                    Enable all root package features\n  --locked                          Refuse to update nexa.lock\n  --no-cache                        Bypass the content-addressed build cache\n  --lib / --bin <name>              Select a library/binary target\n  --filter <pattern>                Select tests whose name contains <pattern>\n  --no-reproducible                 Disable reproducible-build mode\n  --source-date-epoch <n>           Override SOURCE_DATE_EPOCH\n  --diagnostic-format <text|json>   Diagnostic output format\n\nFMT OPTIONS:\n  --check                           Exit 1 if the file is not formatted\n  --stdout                          Print formatted source instead of writing in place\n\nPREVIEW OPTIONS:\n  --component <name>                Root component to preview (required)\n  --props <path.json>               Root props as a JSON object (STATE_MODEL §16 codec)\n  --fixture <path.json>             State fixture (nexa.ui.state-fixture/v1)\n  --mocks <path.json>               Mock manifest (nexa.preview.mocks/v1; deny-by-default)\n  --event <kind@slot:key,...>       Dispatch one event (repeatable)\n  --ticks <n>                       Frame ticks after the initial render (default 1)\n  --viewport <WxH>                  TUI viewport in cells (default 80x24)
   --device <preset|WxH>             SVG device preset (phone-small|phone|tablet|
                                     desktop) or WIDTHxHEIGHT dp (default phone)

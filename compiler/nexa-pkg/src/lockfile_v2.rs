@@ -521,6 +521,52 @@ pub struct FetchReport {
     pub cache_dir: PathBuf,
 }
 
+impl FetchReport {
+    /// Serializes `nexa fetch` output to deterministic `nexa.pkg.fetch/v1` JSON.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let mut out = format!(
+            "{{\"cache_dir\":\"{}\",\"fetched_count\":{},\"lockfile_written\":{},\"packages\":[",
+            crate::registry::json_escape(&self.cache_dir.to_string_lossy()),
+            self.fetched_packages.len(),
+            self.lockfile_written,
+        );
+        for (i, (pkg, dir)) in self.fetched_packages.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "{{\"id\":\"{}\",\"path\":\"{}\"}}",
+                    crate::registry::json_escape(pkg),
+                    crate::registry::json_escape(&dir.to_string_lossy()),
+                ),
+            );
+        }
+        let _ = std::fmt::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "],\"root\":\"{}\",\"schema\":\"nexa.pkg.fetch/v1\"}}",
+                crate::registry::json_escape(&self.project.manifest.name),
+            ),
+        );
+        out
+    }
+
+    /// Formats a concise human-readable `nexa fetch` summary.
+    #[must_use]
+    pub fn format_text(&self) -> String {
+        format!(
+            "fetch complete for `{}`: {} registry package(s) cached in {} (lockfile_written={})\n",
+            self.project.manifest.name,
+            self.fetched_packages.len(),
+            self.cache_dir.display(),
+            self.lockfile_written,
+        )
+    }
+}
+
 /// Executes `nexa fetch` (`PACKAGE_MANAGER.md §7`): resolves project, enforces `--locked`/`--offline`/`--frozen`,
 /// verifies SHA-256 & safely extracts all registry `.nxpkg` archives into `pkg-cache/sha256/<hh>/<digest>/`
 /// with zero code execution, and writes `nexa.lock` v2 atomically (unless `--locked`/`--frozen` already verified it).
@@ -631,6 +677,70 @@ pub struct UpdateReport {
     pub dry_run: bool,
     /// Whether `nexa.lock` was atomically updated.
     pub lockfile_written: bool,
+}
+
+impl UpdateReport {
+    /// Serializes `nexa update` output to deterministic `nexa.pkg.update/v1` JSON.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let mut out = String::from("{\"changes\":[");
+        for (i, c) in self.changes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let from = match &c.from_version {
+                Some(v) => format!("\"{}\"", crate::registry::json_escape(v)),
+                None => "null".to_string(),
+            };
+            let to = match &c.to_version {
+                Some(v) => format!("\"{}\"", crate::registry::json_escape(v)),
+                None => "null".to_string(),
+            };
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "{{\"from_version\":{},\"name\":\"{}\",\"to_version\":{}}}",
+                    from,
+                    crate::registry::json_escape(&c.name),
+                    to,
+                ),
+            );
+        }
+        let _ = std::fmt::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "],\"dry_run\":{},\"lockfile_written\":{},\"root\":\"{}\",\"schema\":\"nexa.pkg.update/v1\"}}",
+                self.dry_run,
+                self.lockfile_written,
+                crate::registry::json_escape(&self.project.manifest.name),
+            ),
+        );
+        out
+    }
+
+    /// Formats a concise human-readable `nexa update` summary.
+    #[must_use]
+    pub fn format_text(&self) -> String {
+        let mut out = format!(
+            "update for `{}` (dry_run={}, lockfile_written={}, changes={}):\n",
+            self.project.manifest.name,
+            self.dry_run,
+            self.lockfile_written,
+            self.changes.len()
+        );
+        for c in &self.changes {
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "  - {}: {} -> {}\n",
+                    c.name,
+                    c.from_version.as_deref().unwrap_or("<new>"),
+                    c.to_version.as_deref().unwrap_or("<removed>"),
+                ),
+            );
+        }
+        out
+    }
 }
 
 /// Executes `nexa update [pkg] [--dry-run] [--minimal-versions] [--allow-recent] [--deny-yanked]`.

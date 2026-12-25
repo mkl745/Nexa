@@ -74,3 +74,24 @@
 - Rust `1.97.0`: `cargo test -p nexa-build -p nexa-pkg --lib --tests`: **53 passed / 0 failed** (`nexa-build` `38/38`, `nexa-pkg` `6/6` unit + `4/4` `semver_spdx_cfg` + `5/5` `pubgrub_and_registry` adversarial tests); `clippy -p nexa-build -p nexa-pkg --all-targets -- -D warnings`: **0 warnings, 0 errors**; `cargo fmt -p nexa-build -p nexa-pkg -- --check`: **clean**.
 - Rust `1.100.1`: `cargo test -p nexa-build -p nexa-pkg`: **53 passed + 2 doctests / 0 failed**.
 - Frozen-crate audit: `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.
+
+---
+
+## 4. Step 3 — `nexa audit`, `nexa query`, CLI Subcommands (`fetch|update|vendor|audit|query`), and Normative Doc Updates
+
+### Implemented
+- **Supply-Chain, Unsafe/FFI, SPDX License, Permission & Plugin Audit (`compiler/nexa-pkg/src/audit.rs`):**
+  - Implemented `run_audit` (`PACKAGE_MANAGER.md §11–§13`, `REGISTRY_SECURITY.md §8`) strictly read-only with zero code execution.
+  - Supports `--deps` (provenance, `[patch]` overrides, pinned git SHAs, mirror signature status, `nexa.registry.advisory/v1` cross-check, `--deny-vulnerable` / `advisory-policy = "deny-vulnerable"` -> fail-closed `E0843`), `--unsafe` (read-only AST traversal over frozen `nexa-parser` detecting `unsafe` blocks, `extern` blocks, `#[link]` attributes, and `.nidl` declarations across root + local + unpacked cached registry packages), `--licenses` (SPDX 2.x validation `E0842` + `[security] allow-licenses`/`deny-licenses` policy `E0843`, standalone `nexa.audit.licenses/v1` JSON), `--permissions` (transitive `net`/`fs`/`env` capability union), and `--plugins` (honest local-only plugin discovery).
+  - Emits deterministic `nexa.audit.report/v1` JSON and human-readable reports; exits `1` on policy violations.
+- **Deterministic Introspection (`compiler/nexa-pkg/src/query.rs`):**
+  - Implemented `query deps` (`nexa.query.deps/v1`), `query targets` (`nexa.query.targets/v1`), and `query symbols` (`nexa.query.symbols/v1`, read-only parse via frozen `nexa-parser` with workspace-root path containment rejecting `..` escape via `E0848`).
+- **CLI Driver Wiring (`compiler/nexa/src/pkg_cli.rs`, `compiler/nexa/src/main.rs`, `compiler/nexa/Cargo.toml`):**
+  - Added `nexa-pkg.workspace = true` and wired `nexa fetch`, `nexa update`, `nexa vendor`, `nexa audit`, and `nexa query <deps|targets|symbols>` into the `nexa` CLI driver and `--help`, preserving standard exit codes (`0` success, `1` resolution/policy error, `2` CLI usage error) and `--json` / `--diag-format=json`.
+- **Documentation & Honest Boundaries:**
+  - Updated `docs/tooling/PACKAGE_MANAGER.md`, `docs/tooling/CLI.md`, and `docs/release/KNOWN_LIMITATIONS.md` with honest Phase 11E status (explicitly preserving non-goals: no public registry service, pure-Rust ustar + raw/RLE zstd decoder, `OQ-PKG-02`/`OQ-REG-01/02` OPEN).
+
+### Step 3 Verification
+- Rust `1.97.0`: `cargo test -p nexa-build -p nexa-pkg --lib --tests`: **56 passed / 0 failed** (`nexa-build` `38/38`, `nexa-pkg` `6/6` unit + `4/4` `semver_spdx_cfg` + `5/5` `pubgrub_and_registry` + `3/3` `audit_and_query`); `cargo test -p nexa --test pkg_cli`: **1/1** end-to-end binary test PASS; `cargo clippy -p nexa-build -p nexa-pkg --all-targets -- -D warnings` & `cargo clippy -p nexa --bin nexa --test pkg_cli -- -D warnings`: **0 warnings, 0 errors**; `cargo fmt -p nexa-build -p nexa-pkg -p nexa -- --check`: **clean**.
+- Rust `1.100.1`: `cargo test -p nexa-build -p nexa-pkg` (**56 passed + 2 doctests / 0 failed**) and `cargo test -p nexa --test pkg_cli` (**1/1 PASS**).
+- Frozen-crate audit: `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.

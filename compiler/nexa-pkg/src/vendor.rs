@@ -89,6 +89,23 @@ impl VendorManifestV1 {
         );
         out
     }
+
+    /// Formats a concise human-readable `nexa vendor` summary.
+    #[must_use]
+    pub fn format_text(&self) -> String {
+        let mut out = format!(
+            "vendored {} package(s) for `{} {}` (alias={}, index_root_sha256={}):\n",
+            self.packages.len(),
+            self.root_package,
+            self.root_version,
+            self.registry_alias,
+            self.index_root_sha256,
+        );
+        for (name, ver, sha) in &self.packages {
+            let _ = writeln!(out, "  - {name} {ver} ({sha})");
+        }
+        out
+    }
 }
 
 /// Materializes a complete, self-contained, air-gapped `nexa-index/v1` mirror under `options.out_dir`

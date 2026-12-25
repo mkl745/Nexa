@@ -777,3 +777,35 @@ Phase 11D implements `compiler/nexa-edit` (all 7 semantic editing operations, lo
 - **Manual user-edit protection on rollback.** `patch/rollback` and `rollback_workspace_transaction` verify current file SHA-256 against the recorded post-image digest before restoring; any post-apply manual user edit causes fail-closed refusal (`AGT_PREIMAGE_MISMATCH`, `-32009`) with user edits preserved untouched.
 - **Preserved OPEN questions:** `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01..04`, `OQ-AGT-01..03`, `OQ-EDT-01..02`, and `OQ-REC-01..02` all remain explicitly **OPEN**.
 
+## Phase 11E Package Manager (W5: `compiler/nexa-pkg`, additive `compiler/nexa-build`, CLI)
+
+Phase 11E implements the W5 package manager (`docs/tooling/PACKAGE_MANAGER.md`,
+`docs/tooling/REGISTRY_SECURITY.md`, `ADR-0015`, `ADR-0044`) without modifying
+frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`.
+Honest documented boundaries:
+
+- **No public registry service or remote publishing.** All registry resolution,
+  fetch, update, vendor, and audit functionality operates strictly against local
+  `file://` `nexa-index/v1` mirrors (and local path / pinned git commit metadata).
+  No public registry is deployed, contacted, or claimed.
+- **Pure-Rust deterministic `.nxpkg` archive format (`E0837`/`E0838`).**
+  Archive packing and extraction use a self-contained `#![forbid(unsafe_code)]`
+  POSIX ustar tar encoder/decoder and a pure-Rust zstd decoder supporting raw
+  and RLE blocks (sufficient for deterministic zero-code-execution packages and
+  adversarial conformance fixtures); full FSE/Huffman zstd decompression and
+  external tar/zstd subprocesses are intentionally not implemented.
+- **Local mirror signing & trust boundary.** `nexa-index/v1` supports
+  deterministic local HMAC-SHA256 (`hmac-sha256-local-v1`) detached signatures,
+  pinned key verification, rollback sequence protection (`E0840`), freeze/expiry
+  validation, and `min-publish-age` cooldown (`E0841`). Remote Sigstore OIDC
+  identity verification (`sigstore_issuer`) is parsed in config schema but not
+  executed against external Fulcio/Rekor services (`OQ-REG-01`/`OQ-REG-02` remain
+  explicitly **OPEN**).
+- **Plugin audit scope.** `nexa audit --plugins` inspects local plugin
+  directories read-only and reports honest `unverified-local-dev` status; full
+  plugin installation, signature enforcement, and runtime sandboxing belong to
+  Phase 11G (`PLUGIN_SECURITY.md`).
+- **Preserved OPEN questions:** `OQ-PKG-02`, `OQ-REG-01`, and `OQ-REG-02`
+  remain explicitly **OPEN** (`OQ-PKG-01` license review gate is completed in
+  `docs/release/PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`).
+

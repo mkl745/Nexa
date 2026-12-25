@@ -43,6 +43,7 @@ dependencies = [
  "nexa-mir 0.1.0",
  "nexa-nidl 0.1.0",
  "nexa-parser 0.1.0",
+ "nexa-pkg 0.1.0",
  "nexa-preview 0.1.0",
  "nexa-recovery 0.1.0",
  "nexa-sema 0.1.0",

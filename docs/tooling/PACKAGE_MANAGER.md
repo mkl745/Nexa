@@ -1,6 +1,6 @@
 # Nexa Package Manager Design (Phase 11 — Workstream 5, normative)
 
-> **Document Status:** Phase 11A design-only (2026-12-24). Normative contract for Phase 11 implementation sub-milestone 11E. **No registry client, PubGrub resolver, or lockfile v2 implementation exists in this session.**
+> **Document Status:** Phase 11E local client/resolver/audit/query implemented (2026-12-25). Normative contract for Phase 11 sub-milestone 11E (`compiler/nexa-pkg` + additive `compiler/nexa-build` extensions + `nexa fetch|update|vendor|audit|query`). **No public registry deployment or remote package publishing exists.**
 > **Decisions:** [ADR-0006](../decisions/ADR-0006-runtime-profile-architecture.md), [ADR-0010](../decisions/ADR-0010-query-based-incremental-compilation.md), [ADR-0015](../decisions/ADR-0015-package-resolver-and-mirror-format.md), [ADR-0044](../decisions/ADR-0044-package-lockfile-v2-and-registry-trust-model.md).
 > **Related Specs:** [PROJECT_MANIFEST.md](PROJECT_MANIFEST.md), [BUILD_SYSTEM.md](BUILD_SYSTEM.md), [CACHE_DESIGN.md](CACHE_DESIGN.md), [REGISTRY_SECURITY.md](REGISTRY_SECURITY.md), [PLUGIN_SECURITY.md](PLUGIN_SECURITY.md), [MODULE_SYSTEM.md](../specification/MODULE_SYSTEM.md), [COMPATIBILITY_STRATEGY.md](../specification/COMPATIBILITY_STRATEGY.md), [SECURITY_MODEL.md](../specification/SECURITY_MODEL.md), [CLI.md](CLI.md).
 > **Report:** `reports/PHASE_11_11A_DESIGN_REPORT.md`.
@@ -27,16 +27,16 @@ This document specifies the **Nexa Package Manager** (Phase 11 Workstream 5), al
 
 Plus CLI commands, diagnostic codes (`E0833`–`E0849`), license gate for PubGrub, and acceptance criteria (§13–§15).
 
-### 1.2 Honest audit of current implementation in the repository (2026-12-24)
+### 1.2 Honest audit of current implementation in the repository (2026-12-25)
 
-| Capability | Currently implemented in repo (verified) | Designed here for Phase 11 (not yet implemented) |
+| Capability | Implemented in Phase 11E (verified) | Remaining boundaries / non-goals |
 |---|---|---|
-| Manifest parsing (`nexa.toml`) | `compiler/nexa-build/src/manifest.rs` & `toml.rs`: `[package]`, `[targets]`, `[dependencies]` (`path`, `registry`, `git` fields parsed), `[features]`, `[workspace]`, `[runtime] profile`, `[[nidl]]`, `[[assets]]` | Extended metadata (`license` SPDX validation, `license-file`, `repository`, `authors`, `description`, `rust`/`nexa` compat range, `[target.<cfg>.dependencies]`, `[patch]`, `[security]`/`[permissions]`) |
-| Package graph & cycles | `compiler/nexa-build/src/graph.rs`: local `path` deps + workspace DAG + `E0120` cycle detection + package SHA-256 digest | Resolved multi-source DAG (path + local/remote `nexa-index/v1` + pinned git commit) |
-| Registry resolution | **NOT implemented** — `compiler/nexa-build/src/codes.rs` defines `E0825` (*"Dependency source kind requires a registry (unavailable in Phase 6)"*) | PubGrub CDCL SAT resolver + `nexa-index/v1` sparse mirror (`file://` & HTTPS) per `ADR-0015` |
-| Lockfile (`nexa.lock`) | `compiler/nexa-build/src/lockfile.rs`: `version = 1`, `[[package]]` (`name`, `version`, `source`, `checksum` `sha256:...`, `dependencies`), `--locked` drift detection (`E0816`/`E0817`) | `nexa.lock` `version = 2` (backward-compatible v1 reader; adds registry canonical URL/alias, archive `sha256`, dependency edges with resolved features, optional Sigstore provenance digest, lockfile version migration) |
-| Content-addressed cache (CAS) | `compiler/nexa-build/src/cas.rs` & `system.rs`: `~/.cache/nexa/cas/`, `NEXA_CACHE_DIR`, deterministic keys, atomic writes | Extended with isolated package download/extract cache (`~/.cache/nexa/pkg-cache/`) separated from compiled artifact CAS |
-| Security & license audit | `nexa adapter validate/list --verify` (`compiler/nexa-adapter`) | `nexa audit --deps|--unsafe|--licenses|--permissions|--plugins` |
+| Manifest parsing (`nexa.toml`) | `compiler/nexa-build/src/manifest.rs`: additive schema-1 extensions (`license` / `license-file`, `repository`, `authors`, `description`, `nexa-compat`, `min-publish-age`, `[target.'cfg(...)'.dependencies]`, `[patch]`, `[registries]`, `[permissions]`, `[security]`), diagnostic codes `E0833`–`E0849` | Frozen front-end (`nexa-parser`, `nexa-sema`, `nexa-hir`) unmodified |
+| Package graph & cycles | `compiler/nexa-build/src/graph.rs` + `compiler/nexa-pkg/src/git.rs`: multi-source DAG (local `path`, local `file://` `nexa-index/v1` mirror, pinned `git+...#<40-hex>` commit SHA, `[patch]` overrides) | No live git clone subprocess execution during resolve/fetch |
+| Registry resolution | `compiler/nexa-pkg/src/pubgrub.rs`, `registry.rs`, `archive.rs`, `lockfile_v2.rs`: clean-room CDCL PubGrub solver (`OQ-PKG-01` license gate completed in `docs/release/PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`), `nexa-index/v1` local `file://` mirror & trust/rollback/cooldown (`E0840`, `E0841`), hardened ustar + zstd `.nxpkg` (`E0837`/`E0838`), `nexa fetch|update|vendor` | **No public registry service or remote publishing**; `OQ-PKG-02` and `OQ-REG-01/02` remain explicitly OPEN |
+| Lockfile (`nexa.lock`) | `compiler/nexa-build/src/lockfile.rs` + `compiler/nexa-pkg/src/lockfile_v2.rs`: `version = 1` backward-compatible reader & `version = 2` deterministic writer, `--locked` (`E0816`), `--offline` (`E0835`), `--frozen`, atomic writes | Legacy v1 lockfiles upgrade deterministically on non-locked `nexa fetch`/`update` |
+| Content-addressed cache (CAS) | `compiler/nexa-build/src/cas.rs` + `target/nexa/pkg-cache/sha256/<hh>/<digest>/` with zero-code-execution extraction | Pure-Rust ustar + zstd raw/RLE decoder (no external tar/zstd process execution) |
+| Security, license audit & query | `compiler/nexa-pkg/src/{spdx,audit,query}.rs` + `nexa audit --deps|--unsafe|--licenses|--permissions|--plugins [--deny-vulnerable] [--json]` (`nexa.audit.report/v1`, `nexa.audit.licenses/v1`, `E0842`/`E0843`) and `nexa query deps|targets|symbols [--json]` (`nexa.query.{deps,targets,symbols}/v1`) | `nexa audit --plugins` performs local filesystem discovery only; full plugin runtime/signature architecture belongs to Phase 11G |
 
 ### 1.3 Non-goals
 

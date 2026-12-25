@@ -16,12 +16,14 @@
 #![deny(missing_docs)]
 
 pub mod archive;
+pub mod audit;
 pub mod cfg;
 pub mod codes;
 pub mod features;
 pub mod git;
 pub mod lockfile_v2;
 pub mod pubgrub;
+pub mod query;
 pub mod registry;
 pub mod semver;
 pub mod spdx;
@@ -30,6 +32,10 @@ pub mod vendor;
 pub use archive::{
     ArchiveEntry, ExtractionLimits, digest_file_map, extract_nxpkg_bytes, extract_nxpkg_to_cache,
     pack_directory_to_nxpkg, pack_entries_to_nxpkg, validate_safe_archive_path,
+};
+pub use audit::{
+    AdvisoryFinding, AuditOptions, AuditReportV1, DepProvenanceItem, LicenseAuditItem,
+    PermissionAuditItem, PluginAuditItem, UnsafeAuditItem, run_audit,
 };
 pub use cfg::{CfgExpr, TargetContext, parse_cfg_expr};
 pub use codes::{
@@ -47,6 +53,11 @@ pub use pubgrub::{
     CandidateDep, CandidateVersion, DerivationNode, IncompatCause, Incompatibility, PatchRule,
     ResolutionResult, ResolvedPackage, SolverOptions, SourceOrigin, Term, VersionSelection,
     VersionSet, parse_publish_age_duration, solve_pubgrub,
+};
+pub use query::{
+    DepGraphNode, DepsQueryResult, QUERY_DEPS_SCHEMA_V1, QUERY_SYMBOLS_SCHEMA_V1,
+    QUERY_TARGETS_SCHEMA_V1, QueryOptions, SymbolInfo, SymbolsQueryResult, TargetInfo,
+    TargetsQueryResult, query_deps, query_symbols, query_targets,
 };
 pub use registry::{
     AUDIT_LICENSES_SCHEMA_V1, AUDIT_REPORT_SCHEMA_V1, AdvisorySeverity, AdvisoryV1,
