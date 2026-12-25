@@ -283,6 +283,7 @@ dependencies = [
 name = "nexa-pkg"
 version = "0.1.0"
 dependencies = [
+ "nexa-adapter 0.1.0",
  "nexa-ast 0.1.0",
  "nexa-build 0.1.0",
  "nexa-codegen 0.1.0",

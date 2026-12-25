@@ -19,9 +19,11 @@ pub mod archive;
 pub mod audit;
 pub mod cfg;
 pub mod codes;
+pub mod compat;
 pub mod features;
 pub mod git;
 pub mod lockfile_v2;
+pub mod migrate;
 pub mod pubgrub;
 pub mod query;
 pub mod registry;
@@ -43,11 +45,20 @@ pub use codes::{
     E0837, E0838, E0839, E0840, E0841, E0842, E0843, E0848, I0801, PkgDiagnostic, PkgError, W0801,
     W0802, W0803, W0844,
 };
+pub use compat::{
+    COMPAT_CHECK_SCHEMA_V1, COMPAT_MANIFEST_SCHEMA_V1, CompatAxesSummary, CompatCheckOptions,
+    CompatCheckReportV1, CompatDiag, CompatManifestV1, DeprecatedApiDecl, active_compiler_version,
+    check_project_compat,
+};
 pub use features::{ResolvedFeatures, resolve_features, resolve_package_features};
 pub use git::{PinnedGitDep, is_valid_git_rev, validate_git_dependency, validate_git_parts};
 pub use lockfile_v2::{
     FetchReport, ProjectResolution, ResolveProjectOptions, UpdateChange, UpdateReport,
     build_lockfile_v2, fetch_project, lockfiles_equivalent, resolve_project, update_project,
+};
+pub use migrate::{
+    BlockedMigration, MIGRATE_REPORT_SCHEMA_V1, MigrateMode, MigrateOptions, MigrateReportV1,
+    MigrationAction, rollback_migration_tx, run_migrate,
 };
 pub use pubgrub::{
     CandidateDep, CandidateVersion, DerivationNode, IncompatCause, Incompatibility, PatchRule,

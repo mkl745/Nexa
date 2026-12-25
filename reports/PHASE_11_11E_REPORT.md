@@ -95,3 +95,36 @@
 - Rust `1.97.0`: `cargo test -p nexa-build -p nexa-pkg --lib --tests`: **56 passed / 0 failed** (`nexa-build` `38/38`, `nexa-pkg` `6/6` unit + `4/4` `semver_spdx_cfg` + `5/5` `pubgrub_and_registry` + `3/3` `audit_and_query`); `cargo test -p nexa --test pkg_cli`: **1/1** end-to-end binary test PASS; `cargo clippy -p nexa-build -p nexa-pkg --all-targets -- -D warnings` & `cargo clippy -p nexa --bin nexa --test pkg_cli -- -D warnings`: **0 warnings, 0 errors**; `cargo fmt -p nexa-build -p nexa-pkg -p nexa -- --check`: **clean**.
 - Rust `1.100.1`: `cargo test -p nexa-build -p nexa-pkg` (**56 passed + 2 doctests / 0 failed**) and `cargo test -p nexa --test pkg_cli` (**1/1 PASS**).
 - Frozen-crate audit: `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` empty.
+
+---
+
+## 5. Step 4 — W8 Compatibility & Migration (`nexa compat`, `nexa adapter compat`, `nexa migrate`) & Complete Phase 11E Acceptance
+
+### Implemented
+- **Adapter Compatibility & Compatibility Registry v1 (`compiler/nexa-adapter/src/compat.rs`, `compiler/nexa-adapter/src/lib.rs`, `compiler/nexa/src/interop_cli.rs`):**
+  - Implemented pure-Rust `SemVer`, `SemVerRange`, `AdapterCompatQuery`, `AdapterCompatEntry`, `AdapterCompatReportV1` (`nexa.adapter.compat/v1`), and `CompatRegistryV1` (`nexa.compat.registry/v1`).
+  - Wired `nexa adapter compat <dir> [--target-nexa <ver>] [--framework-ver <v>] [--require-verified] [--registry-json] [--json]`.
+  - Preserves honest verification tiers (`verified | experimental | designed`): `c-abi` is `verified_compatible: true`, `python-embedded` (`experimental`) and `android-jni`/`flutter`/`kotlin-jvm`/`react-native`/`wasm-plugin-host` (`designed`) are NEVER reported as `verified_compatible: true`; `--require-verified` fails closed with `E0848`; emits `W0802` on near-upper-bound versions and non-verified adapters; enforces `ADR-0007` C-ABI-first & sandboxed Wasm invariants (`E0848`); preserves explicit `unsupported_apis`, `semantic_differences`, `permissions`, and `known_limitations`.
+- **Package, Language, Edition, Target & Deprecation Compatibility (`compiler/nexa-pkg/src/compat.rs`):**
+  - Implemented `CompatManifestV1` (`nexa.compat.manifest/v1`) and `CompatCheckReportV1` (`nexa.compat.check/v1`) covering all 6 axes (`COMPATIBILITY_STRATEGY.md §6.1–§6.2`): language edition (`E0807`), compiler SemVer range (`E0848` / `W0802`), Compact/Pro surface detection, runtime profile, target triple & honest `targets_declared` vs `targets_verified` (`tier-1-verified` vs `experimental` vs `planned`, unknown triples fail closed with `E0848`), `nexa.lock` v1/v2 compatibility (`W0803` + `I0801` for v1), path dependency manifest compatibility, optional `--adapters <dir>`, and read-only `#[deprecated(...)]` AST scanning (`W0801` / `I0801`, `W0803` for legacy surface pragmas `// nexa:surface=legacy` / `// nexa:edition=2025`) without touching frozen `compiler/nexa-{parser,sema,hir}` (`OQ-CMP-01` respected).
+- **Deterministic, Byte-Reversible, Comment-Preserving Migration (`compiler/nexa-pkg/src/migrate.rs`):**
+  - Implemented `nexa migrate [path] --check|--dry-run|--apply [--approve] [--to-edition <ed>] [--target <triple>] [--json]` and `nexa migrate rollback <tx_id> [path] [--json]` (`nexa.migrate.report/v1`, `COMPATIBILITY_STRATEGY.md §6.6`), built directly on `nexa-edit` (`LosslessSourceIndex`, `apply_byte_patches`, `verify_comment_conservation`, `EditPlan`, `apply_edit_plan_to_workspace`, `rollback_workspace_transaction`) and `.nexa/agent-tx/` (`nexa.nacr.audit/v1`).
+  - Enforces exit codes: `--check` exits `0` (clean), `1` (breaking incompatibilities `E0807`/`E0848`), `2` (breaking-free deterministic `T1` migrations available); `--dry-run` previews unified diff with zero disk writes; `--apply` commits eligible `T1` deprecated symbol renames and `nexa.lock` v1→v2 upgrades atomically in a single `.nexa/agent-tx/` transaction with 100% comment conservation and exact pre-image SHA-256 rollback; hard-blocks `T3` (`unsafe`, `extern`, FFI/ABI, auth/crypto/payments/persistence/concurrency) and retained `ADR-0034` Core ownership fences (`State<...>`, UI `component`) even with `--approve`, and holds heuristic `T2` migrations without unambiguous replacement for manual review (`W0801`).
+- **CLI Driver & Documentation (`compiler/nexa/src/{pkg_cli,main}.rs`, `docs/specification/COMPATIBILITY_STRATEGY.md`, `docs/tooling/CLI.md`, `docs/release/KNOWN_LIMITATIONS.md`):**
+  - Wired `nexa compat check|manifest` and `nexa migrate` into `pkg_cli.rs` and `--help`.
+  - Updated normative docs with honest implementation boundaries; `OQ-CMP-01`, `OQ-CMP-02`, `OQ-PKG-02`, `OQ-REG-01`, and `OQ-REG-02` remain explicitly **OPEN**.
+
+### Step 4 & Full Phase 11E Dual-Toolchain Verification
+
+| Toolchain | Verification Commands | Result |
+| :--- | :--- | :--- |
+| **Rust `1.97.0`** | `cargo fmt -p nexa-adapter -p nexa-pkg -p nexa -- --check`; `cargo clippy -p nexa-adapter -p nexa-pkg --all-targets -- -D warnings`; `cargo clippy -p nexa --bin nexa --test pkg_cli -- -D warnings`; `cargo test -p nexa-build -p nexa-adapter -p nexa-pkg --lib --tests`; `cargo test -p nexa --test pkg_cli`; `cargo test --workspace --lib --tests` | **PASS**: `fmt` clean, `clippy -D warnings: 0`, `80 passed / 0 failed` (`nexa-build` `38/38`, `nexa-adapter` `7+4+5=16/16`, `nexa-pkg` `6+4+5+3+6=24/24`, `nexa --test pkg_cli` `2/2`), full workspace `--lib --tests`: **0 failures** |
+| **Rust `1.100.1`** | `cargo test -p nexa-build -p nexa-adapter -p nexa-pkg` (incl. doctests); `cargo test -p nexa --test pkg_cli` | **PASS**: `80 passed + 2 doctests / 0 failed` |
+| **Frozen-Crate Audit** | `git diff --stat 9dcc173 -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` | **EMPTY** (zero modifications) |
+
+### Phase 11E Acceptance Summary
+- `OQ-PKG-01` license review gate formally completed (`PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`, `ADR-0044` addendum); clean-room CDCL PubGrub solver (`#![forbid(unsafe_code)]`, `MIT OR Apache-2.0`, zero external crates).
+- W5 Package Manager complete: `nexa-index/v1` local `file://` mirror, hardened `.nxpkg`, `nexa.lock` v2, `nexa fetch|update|vendor|audit|query`.
+- W8 Compatibility & Migration complete: `nexa adapter compat`, `nexa compat check|manifest`, `nexa migrate --check|--dry-run|--apply|rollback`.
+- Non-operation boundaries honored: no public registry deployed, no fabricated verified claims, frozen front-end crates untouched, `OQ-CMP-01`, `OQ-CMP-02`, `OQ-PKG-02`, `OQ-REG-01`, `OQ-REG-02` preserved explicitly **OPEN**.
+

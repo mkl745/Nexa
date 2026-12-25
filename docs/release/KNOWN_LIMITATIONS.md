@@ -809,3 +809,39 @@ Honest documented boundaries:
   remain explicitly **OPEN** (`OQ-PKG-01` license review gate is completed in
   `docs/release/PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`).
 
+## Phase 11E Compatibility & Migration (W8: `nexa-adapter/src/compat.rs`, `nexa-pkg/src/{compat,migrate}.rs`)
+
+Phase 11E implements Workstream 8 (`COMPATIBILITY_STRATEGY.md §6`) without
+modifying frozen `compiler/nexa-parser`, `compiler/nexa-sema`, or `compiler/nexa-hir`.
+Honest documented boundaries:
+
+- **Read-only `#[deprecated]` scanning outside frozen `nexa-sema` (`OQ-CMP-01` OPEN).**
+  `nexa compat check` and `nexa migrate` parse `.nx` files read-only via frozen
+  `nexa-parser` and inspect `#[deprecated(...)]` attributes in `nexa-pkg` rather
+  than adding a new lint pass inside frozen `nexa-sema`. Normal `nexa build` /
+  `nexa check` invocations outside `nexa compat` do not yet emit `W0801` unless
+  a future freeze-lift ADR resolves `OQ-CMP-01`.
+- **SemVer range grammar (`OQ-CMP-02` OPEN).** Both `nexa-adapter/src/compat.rs`
+  and `nexa-pkg/src/compat.rs` currently implement a pure-Rust SemVer 2.0
+  comparator parser (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`, `*`), while formal
+  cross-spec grammar unification across `nexa.toml` and `adapter.toml` remains
+  explicitly tracked as `OQ-CMP-02` (alongside `OQ-PKG-02`).
+- **Automated migration scope (`nexa migrate --apply`).** Disk-mutating `--apply`
+  is strictly limited to deterministic, byte-reversible, comment-preserving `T1`
+  migrations (unambiguous `#[deprecated(..., replacement = "...")]` symbol
+  renames and `nexa.lock` v1→v2 upgrades) applied atomically via `nexa-edit` and
+  `.nexa/agent-tx/` (`nexa.nacr.audit/v1`). Heuristic `T2` migrations without a
+  unique replacement remain advisory (`W0801`) and are never auto-applied. `T3`
+  edits (`unsafe`, `extern`, FFI/ABI, auth/crypto/payments/persistence/concurrency)
+  and retained `ADR-0034` Core ownership fences (`State<...>`, UI `component`) are
+  hard-blocked (`E0848`) even when `--approve` is passed. Whole-file Compact↔Pro
+  reformatting over commented files remains excluded until `OQ-EDT-01` is resolved.
+- **Adapter & target verification honesty.** Only `c-abi` and
+  `x86_64-unknown-linux-gnu` carry `verified` tier in this repository.
+  `python-embedded` (`experimental`), `android-jni`/`flutter`/`kotlin-jvm`/`react-native`/`wasm-plugin-host`
+  (`designed`), and non-host target triples (`aarch64-unknown-linux-gnu` `experimental`;
+  Windows/macOS/Android `planned`) are never reported as verified-compatible or
+  listed in `targets_verified`.
+- **Preserved OPEN questions:** `OQ-CMP-01`, `OQ-CMP-02`, `OQ-PKG-02`, `OQ-REG-01`,
+  and `OQ-REG-02` remain explicitly **OPEN**.
+

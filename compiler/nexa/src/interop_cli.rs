@@ -18,7 +18,8 @@ pub fn usage() -> &'static str {
      nexa nidl compat --old <a.nidl> --new <b.nidl>\n  \
      nexa bindgen c-header <header.h> (--out <file.nidl> | --stdout) --package <ns:name@ver>\n  \
      nexa adapter validate <manifest.toml>\n  \
-     nexa adapter list <dir> [--verify]\n"
+     nexa adapter list <dir> [--verify]\n  \
+     nexa adapter compat <dir> [--target-nexa <ver>] [--framework-ver <v>] [--require-verified] [--registry-json] [--json]\n"
 }
 
 /// Entry point; returns `None` when `argv[0]` is not an interop command.
@@ -375,6 +376,75 @@ fn adapter(args: &[String]) -> ExitCode {
                     }
                     println!("{} manifest(s) loaded", reg.manifests().len());
                     ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("nexa: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "compat" => {
+            let Some(dir) = args.get(1) else {
+                return fail("`nexa adapter compat` requires an adapter directory");
+            };
+            let dir = Path::new(dir);
+            let mut query = nexa_adapter::compat::AdapterCompatQuery::default();
+            let mut as_json = false;
+            let mut registry_json = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => as_json = true,
+                    "--registry-json" => registry_json = true,
+                    "--require-verified" => query.require_verified = true,
+                    "--target-nexa" => {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return fail("missing value for `--target-nexa`");
+                        };
+                        query.target_nexa = v.clone();
+                    }
+                    s if s.starts_with("--target-nexa=") => {
+                        query.target_nexa = s["--target-nexa=".len()..].to_string();
+                    }
+                    "--framework-ver" => {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return fail("missing value for `--framework-ver`");
+                        };
+                        query.framework_version = Some(v.clone());
+                    }
+                    s if s.starts_with("--framework-ver=") => {
+                        query.framework_version = Some(s["--framework-ver=".len()..].to_string());
+                    }
+                    other => return fail(format!("unknown `adapter compat` flag `{other}`")),
+                }
+                i += 1;
+            }
+            if registry_json {
+                let reg = match nexa_adapter::Registry::load_dir(dir) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("nexa: {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let doc = nexa_adapter::compat::build_compat_registry_v1(&reg, 1_798_134_400);
+                println!("{}", doc.to_json());
+                return ExitCode::SUCCESS;
+            }
+            match nexa_adapter::compat::check_registry_compat(dir, &query) {
+                Ok(report) => {
+                    if as_json {
+                        println!("{}", report.to_json());
+                    } else {
+                        print!("{}", report.format_text());
+                    }
+                    if report.all_compatible {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
                 }
                 Err(e) => {
                     eprintln!("nexa: {e}");

@@ -177,8 +177,19 @@ Automated migration is governed strictly by Contract §13 (source preservation),
    - Whole-file Compact↔Pro formatting migration over files containing comments until `nexa-format` itself preserves comments (`SEMANTIC_EDITING.md §1.2`, `OQ-EDT-01`).
    - Any edit touching retained `ADR-0034` Core ownership fences (`E0920`, `E0601`, `E0603`, non-Copy `State`).
 3. **CLI contract:**
-   - `nexa migrate --check [--to-edition <ed>] [--json]` — read-only compatibility & migration diagnostic report (exit `0` if none needed, `1` if breaking incompatibilities exist, `2` if deterministic migrations are available only when `--dry-run` / `--check-migrations` is specified; exact exit semantics documented in `CLI.md` update during 11E).
-   - `nexa migrate --apply [--approve] [--dry-run]` — previews by default (`--dry-run`); applies ONLY eligible deterministic reversible `T1` migrations atomically via `.nexa/agent-tx/`, requiring explicit `--apply`.
+   - `nexa migrate [path] --check [--to-edition <ed>] [--target <triple>] [--json]` — read-only compatibility & migration diagnostic report (exit `0` if clean / no migrations needed, `1` if breaking incompatibilities exist, `2` if breaking-free deterministic `T1` migrations are available).
+   - `nexa migrate [path] --dry-run [--to-edition <ed>] [--target <triple>] [--json]` — previews deterministic unified diff without touching disk (exit `0` if breaking-free, `1` if breaking incompatibilities exist).
+   - `nexa migrate [path] --apply [--approve] [--to-edition <ed>] [--target <triple>] [--json]` — applies ONLY eligible deterministic reversible `T1` migrations atomically via `.nexa/agent-tx/` with 100% comment conservation and `nexa.nacr.audit/v1` logging (`T2` without unique replacement held for manual review; `T3` / FFI / `unsafe` / security-sensitive and `ADR-0034` Core fences hard-blocked even with `--approve`).
+   - `nexa migrate rollback <tx_id> [path] [--json]` — restores 100% byte-identical pre-image bytes via `nexa-edit::rollback_workspace_transaction`.
+
+### 6.7 Phase 11E W8 Implementation Status (2026-12-24)
+
+Implemented in `compiler/nexa-adapter/src/compat.rs`, `compiler/nexa-pkg/src/{compat,migrate}.rs`, `compiler/nexa/src/{interop_cli,pkg_cli,main}.rs` with frozen `compiler/nexa-{parser,sema,hir}` untouched:
+
+- **Package & language compatibility (`nexa compat check|manifest`):** emits `nexa.compat.check/v1` and `nexa.compat.manifest/v1` (`--emit-manifest`), validates edition (`E0807`), compiler version range (`E0848` / `W0802`), Compact/Pro surface detection, runtime profile, target triple & honest `targets_declared` vs `targets_verified` tiers, `nexa.lock` version, path dependency manifests, optional `--adapters <dir>`, and read-only `#[deprecated(...)]` AST scanning (`W0801` / `W0803` / `I0801`).
+- **Adapter compatibility (`nexa adapter compat`):** emits `nexa.adapter.compat/v1` and `nexa.compat.registry/v1`, validates `nexa_version` and `framework_versions` SemVer ranges (`W0802` near upper bound, `E0848` out-of-range / invalid), enforces `ADR-0007` C-ABI-first & sandboxed Wasm invariants, preserves explicit `unsupported_apis` / `semantic_differences` / `permissions`, enforces `--require-verified` without ever reporting `experimental` or `designed` adapters as `verified_compatible`.
+- **Deterministic reversible migration (`nexa migrate`):** enforces all 5 `§6.6.1` rules via `nexa-edit` (`LosslessSourceIndex`, `apply_byte_patches`, `verify_comment_conservation`, `apply_edit_plan_to_workspace`, `rollback_workspace_transaction`) and `.nexa/agent-tx/` (`nexa.nacr.audit/v1`); hard-blocks `T3` (`unsafe`/`extern`/FFI/ABI/security-sensitive), `ADR-0034` Core fences (`State<...>`/`component`), and holds heuristic `T2` items for manual review.
+- **Honest remaining scope (`OQ-CMP-01`, `OQ-CMP-02` remain OPEN):** `#[deprecated]` checking is implemented read-only in `nexa-pkg` without modifying frozen `nexa-sema`; `W0803` currently covers deprecated surface/edition pragmas (`// nexa:surface=legacy`, `// nexa:edition=2025`) and legacy `nexa.lock` v1; automated `--apply` currently covers unambiguous `T1` deprecated renames and `nexa.lock` v1→v2 upgrades only.
 
 ---
 

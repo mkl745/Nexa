@@ -1,18 +1,21 @@
-//! Package manager CLI subcommands (`nexa fetch`, `nexa update`, `nexa vendor`,
-//! `nexa audit`, `nexa query`, `PACKAGE_MANAGER.md §2.1, §6.3, §11–§13`).
+//! Package manager & compatibility/migration CLI subcommands (`nexa fetch`, `nexa update`,
+//! `nexa vendor`, `nexa audit`, `nexa query`, `nexa compat`, `nexa migrate`;
+//! `PACKAGE_MANAGER.md §2.1, §6.3, §11–§13`, `COMPATIBILITY_STRATEGY.md §6`).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nexa_build::{BuildError, codes};
 use nexa_pkg::{
-    AuditOptions, PkgError, QueryOptions, ResolveProjectOptions, VendorOptions, fetch_project,
-    query_deps, query_symbols, query_targets, run_audit, update_project, vendor_project,
+    AuditOptions, CompatCheckOptions, MigrateMode, MigrateOptions, PkgError, QueryOptions,
+    ResolveProjectOptions, VendorOptions, check_project_compat, fetch_project, query_deps,
+    query_symbols, query_targets, rollback_migration_tx, run_audit, run_migrate, update_project,
+    vendor_project,
 };
 
 use crate::{DiagFormat, emit_build_errors, report_build_error};
 
-/// Attempts to dispatch `fetch | update | vendor | audit | query`.
+/// Attempts to dispatch `fetch | update | vendor | audit | query | compat | migrate`.
 /// Returns `Some(ExitCode)` when handled, or `None` if `args[0]` is another command.
 pub(crate) fn run(raw: &[String]) -> Option<ExitCode> {
     let sub = raw.first().map(String::as_str)?;
@@ -22,6 +25,8 @@ pub(crate) fn run(raw: &[String]) -> Option<ExitCode> {
         "vendor" => Some(run_vendor(&raw[1..])),
         "audit" => Some(run_audit_cmd(&raw[1..])),
         "query" => Some(run_query(&raw[1..])),
+        "compat" => Some(run_compat(&raw[1..])),
+        "migrate" => Some(run_migrate_cmd(&raw[1..])),
         _ => None,
     }
 }
@@ -506,6 +511,264 @@ fn run_query(args: &[String]) -> ExitCode {
             Err(e) => report_pkg_err(&e, fmt),
         },
         _ => usage_err(format!("unknown query kind `{kind}`"), fmt),
+    }
+}
+
+fn run_compat(args: &[String]) -> ExitCode {
+    let fmt = format_err(args);
+    let Some(sub) = args.first().map(String::as_str) else {
+        return usage_err(
+            "usage: nexa compat check [path] [--target-edition <ed>] [--target-compiler <ver>] [--target <triple>] [--adapters <dir>] [--registry alias=file://...] [--emit-manifest] [--json]",
+            fmt,
+        );
+    };
+    let (emit_manifest_default, rest) = match sub {
+        "check" => (false, &args[1..]),
+        "manifest" => (true, &args[1..]),
+        other => {
+            return usage_err(
+                format!("unknown `nexa compat` subcommand `{other}` (expected check|manifest)"),
+                fmt,
+            );
+        }
+    };
+
+    let mut project_dir = PathBuf::from(".");
+    let mut opts = CompatCheckOptions::default();
+    let mut as_json = false;
+    let mut emit_manifest = emit_manifest_default;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        match a.as_str() {
+            "--json" => as_json = true,
+            "--emit-manifest" => emit_manifest = true,
+            "--target-edition" => {
+                i += 1;
+                let Some(v) = rest.get(i) else {
+                    return usage_err("missing value for `--target-edition`", fmt);
+                };
+                opts.target_edition = Some(v.clone());
+            }
+            s if s.starts_with("--target-edition=") => {
+                opts.target_edition = Some(s["--target-edition=".len()..].to_string());
+            }
+            "--target-compiler" => {
+                i += 1;
+                let Some(v) = rest.get(i) else {
+                    return usage_err("missing value for `--target-compiler`", fmt);
+                };
+                opts.target_compiler_version = Some(v.clone());
+            }
+            s if s.starts_with("--target-compiler=") => {
+                opts.target_compiler_version = Some(s["--target-compiler=".len()..].to_string());
+            }
+            "--target" => {
+                i += 1;
+                let Some(v) = rest.get(i) else {
+                    return usage_err("missing value for `--target`", fmt);
+                };
+                opts.target_triple = Some(v.clone());
+            }
+            s if s.starts_with("--target=") => {
+                opts.target_triple = Some(s["--target=".len()..].to_string());
+            }
+            "--adapters" => {
+                i += 1;
+                let Some(v) = rest.get(i) else {
+                    return usage_err("missing value for `--adapters`", fmt);
+                };
+                opts.adapters_dir = Some(PathBuf::from(v));
+            }
+            s if s.starts_with("--adapters=") => {
+                opts.adapters_dir = Some(PathBuf::from(&s["--adapters=".len()..]));
+            }
+            "--registry" => {
+                i += 1;
+                let Some(val) = rest.get(i) else {
+                    return usage_err("missing value for `--registry`", fmt);
+                };
+                if let Err(msg) = parse_registry_override(val, &mut opts.registry_overrides) {
+                    return usage_err(msg, fmt);
+                }
+            }
+            s if s.starts_with("--registry=") => {
+                if let Err(msg) =
+                    parse_registry_override(&s["--registry=".len()..], &mut opts.registry_overrides)
+                {
+                    return usage_err(msg, fmt);
+                }
+            }
+            s if s.starts_with('-') => {
+                return usage_err(format!("unknown flag `{s}` for `nexa compat`"), fmt);
+            }
+            path => project_dir = PathBuf::from(path),
+        }
+        i += 1;
+    }
+
+    match check_project_compat(&project_dir, &opts) {
+        Ok(report) => {
+            if emit_manifest {
+                if as_json {
+                    println!("{}", report.compat_manifest.to_json());
+                } else {
+                    println!(
+                        "compat manifest ({}): {} {} (edition {}, nexa {})",
+                        report.compat_manifest.schema,
+                        report.compat_manifest.package_name,
+                        report.compat_manifest.package_version,
+                        report.compat_manifest.edition,
+                        report.compat_manifest.nexa_version_range,
+                    );
+                }
+            } else if as_json {
+                println!("{}", report.to_json());
+            } else {
+                print!("{}", report.format_text());
+            }
+            if report.is_compatible() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(e) => report_pkg_err(&e, fmt),
+    }
+}
+
+fn run_migrate_cmd(args: &[String]) -> ExitCode {
+    let fmt = format_err(args);
+    if let Some(first) = args.first().map(String::as_str)
+        && first == "rollback"
+    {
+        let mut rest = &args[1..];
+        let mut as_json = false;
+        let mut pos: Vec<&str> = Vec::new();
+        for a in rest.iter() {
+            if a == "--json" {
+                as_json = true;
+            } else if a.starts_with('-') {
+                return usage_err(
+                    format!("unknown flag `{a}` for `nexa migrate rollback`"),
+                    fmt,
+                );
+            } else {
+                pos.push(a.as_str());
+            }
+        }
+        let _ = &mut rest;
+        let Some(tx_id) = pos.first().copied() else {
+            return usage_err("usage: nexa migrate rollback <tx_id> [path] [--json]", fmt);
+        };
+        let project_dir = pos.get(1).map_or_else(|| PathBuf::from("."), PathBuf::from);
+        return match rollback_migration_tx(&project_dir, tx_id) {
+            Ok(()) => {
+                if as_json {
+                    println!(
+                        "{{\"rolled_back\":true,\"tx_id\":\"{}\"}}",
+                        tx_id.replace('\\', "\\\\").replace('"', "\\\"")
+                    );
+                } else {
+                    println!(
+                        "rolled back migration transaction `{tx_id}` (verified exact pre-image bytes)"
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => report_pkg_err(&e, fmt),
+        };
+    }
+
+    let mut project_dir = PathBuf::from(".");
+    let mut opts = MigrateOptions {
+        mode: MigrateMode::Check,
+        ..MigrateOptions::default()
+    };
+    let mut explicit_modes = 0usize;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        match a.as_str() {
+            "--check" => {
+                opts.mode = MigrateMode::Check;
+                explicit_modes += 1;
+            }
+            "--dry-run" => {
+                opts.mode = MigrateMode::DryRun;
+                explicit_modes += 1;
+            }
+            "--apply" => {
+                opts.mode = MigrateMode::Apply;
+                explicit_modes += 1;
+            }
+            "--approve" => opts.approved = true,
+            "--json" => as_json = true,
+            "--to-edition" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return usage_err("missing value for `--to-edition`", fmt);
+                };
+                opts.to_edition = Some(v.clone());
+            }
+            s if s.starts_with("--to-edition=") => {
+                opts.to_edition = Some(s["--to-edition=".len()..].to_string());
+            }
+            "--target" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return usage_err("missing value for `--target`", fmt);
+                };
+                opts.target_triple = Some(v.clone());
+            }
+            s if s.starts_with("--target=") => {
+                opts.target_triple = Some(s["--target=".len()..].to_string());
+            }
+            s if s.starts_with('-') => {
+                return usage_err(format!("unknown flag `{s}` for `nexa migrate`"), fmt);
+            }
+            path => project_dir = PathBuf::from(path),
+        }
+        i += 1;
+    }
+    if explicit_modes > 1 {
+        return usage_err(
+            "cannot combine more than one of `--check`, `--dry-run`, `--apply`",
+            fmt,
+        );
+    }
+
+    match run_migrate(&project_dir, &opts) {
+        Ok(report) => {
+            if as_json {
+                println!("{}", report.to_json());
+            } else {
+                print!("{}", report.format_text());
+            }
+            // `COMPATIBILITY_STRATEGY.md §6.6.3` exit codes:
+            // `--check`: 0 clean, 1 breaking incompatibility, 2 breaking-free deterministic migrations available.
+            // `--dry-run` / `--apply`: 0 clean/applied, 1 breaking incompatibility.
+            match opts.mode {
+                MigrateMode::Check => {
+                    if report.has_breaking_incompatibilities {
+                        ExitCode::from(1)
+                    } else if !report.eligible_actions.is_empty() {
+                        ExitCode::from(2)
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                MigrateMode::DryRun | MigrateMode::Apply => {
+                    if report.has_breaking_incompatibilities {
+                        ExitCode::from(1)
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+            }
+        }
+        Err(e) => report_pkg_err(&e, fmt),
     }
 }
 

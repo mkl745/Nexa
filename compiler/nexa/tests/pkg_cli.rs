@@ -1,5 +1,6 @@
 //! End-to-end CLI tests for `nexa fetch`, `nexa update`, `nexa vendor`,
-//! `nexa audit`, and `nexa query` (`PACKAGE_MANAGER.md §2.1, §6.3, §11–§13`).
+//! `nexa audit`, `nexa query`, `nexa compat`, `nexa migrate`, and `nexa adapter compat`
+//! (`PACKAGE_MANAGER.md §2.1, §6.3, §11–§13`, `COMPATIBILITY_STRATEGY.md §6`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -291,4 +292,204 @@ fn cli_fetch_update_vendor_audit_and_query_end_to_end() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_compat_migrate_and_adapter_compat_end_to_end() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let adapters_dir = repo_root.join("adapters");
+    let proj = temp_dir("compat_migrate");
+
+    // 1. Real repo `nexa adapter compat` honesty + `--require-verified` + `--registry-json`.
+    let adapters_str = adapters_dir.to_string_lossy().to_string();
+    let (code, stdout, stderr) = run_nexa(
+        &[
+            "adapter",
+            "compat",
+            &adapters_str,
+            "--target-nexa",
+            "0.1.0",
+            "--json",
+        ],
+        &repo_root,
+    );
+    assert_eq!(code, 0, "adapter compat failed: {stderr}");
+    assert!(
+        stdout.contains("\"schema\":\"nexa.adapter.compat/v1\""),
+        "stdout={stdout}"
+    );
+    let c_abi_entry = stdout
+        .split("{\"compatible\":")
+        .find(|s| s.contains("\"id\":\"c-abi\""))
+        .unwrap();
+    assert!(
+        c_abi_entry.contains("\"verified_compatible\":true"),
+        "c_abi={c_abi_entry}"
+    );
+    let py_entry = stdout
+        .split("{\"compatible\":")
+        .find(|s| s.contains("\"id\":\"python-embedded\""))
+        .unwrap();
+    assert!(
+        py_entry.contains("\"verified_compatible\":false"),
+        "py={py_entry}"
+    );
+    let jni_entry = stdout
+        .split("{\"compatible\":")
+        .find(|s| s.contains("\"id\":\"android-jni\""))
+        .unwrap();
+    assert!(
+        jni_entry.contains("\"verified_compatible\":false"),
+        "jni={jni_entry}"
+    );
+
+    let (code, stdout, _stderr) = run_nexa(
+        &[
+            "adapter",
+            "compat",
+            &adapters_str,
+            "--target-nexa",
+            "0.1.0",
+            "--require-verified",
+            "--json",
+        ],
+        &repo_root,
+    );
+    assert_eq!(code, 1, "expected exit 1 on --require-verified");
+    assert!(stdout.contains("\"code\":\"E0848\""), "stdout={stdout}");
+
+    let (code, stdout, stderr) = run_nexa(
+        &["adapter", "compat", &adapters_str, "--registry-json"],
+        &repo_root,
+    );
+    assert_eq!(code, 0, "adapter compat --registry-json failed: {stderr}");
+    assert!(
+        stdout.contains("\"schema\":\"nexa.compat.registry/v1\""),
+        "stdout={stdout}"
+    );
+
+    // 2. Project fixture with comments + deprecated rename + nexa.lock v1.
+    let orig_src = concat!(
+        "// header comment preserved\n",
+        "#[deprecated(since = \"0.1.0\", note = \"use `greet_v2`\", replacement = \"greet_v2\")]\n",
+        "pub fn old_greet() -> Int { return 1; }\n",
+        "pub fn greet_v2() -> Int { return 2; }\n",
+        "pub fn main() -> Int { return old_greet(); }\n",
+    );
+    write_file(
+        &proj,
+        "nexa.toml",
+        "manifest_version = 1\n[package]\nname = \"w8_cli_app\"\nversion = \"0.1.0\"\nedition = \"2027\"\nnexa = \">=0.1.0, <0.3.0\"\nlicense = \"MIT\"\n[targets]\nbin = \"src/main.nx\"\n[runtime]\nprofile = \"core\"\n",
+    );
+    write_file(&proj, "src/main.nx", orig_src);
+
+    // `nexa compat check --adapters ... --emit-manifest --json` -> exit 0
+    let proj_str = proj.to_string_lossy().to_string();
+    let (code, stdout, stderr) = run_nexa(
+        &[
+            "compat",
+            "check",
+            &proj_str,
+            "--adapters",
+            &adapters_str,
+            "--emit-manifest",
+            "--json",
+        ],
+        &repo_root,
+    );
+    assert_eq!(code, 0, "compat check failed: {stderr}");
+    assert!(
+        stdout.contains("\"schema\":\"nexa.compat.manifest/v1\""),
+        "stdout={stdout}"
+    );
+    assert!(stdout.contains("\"name\":\"old_greet\""), "stdout={stdout}");
+
+    // Unsupported `--target-edition 2028` -> exit 1, `E0807`
+    let (code, stdout, _stderr) = run_nexa(
+        &[
+            "compat",
+            "check",
+            &proj_str,
+            "--target-edition",
+            "2028",
+            "--json",
+        ],
+        &repo_root,
+    );
+    assert_eq!(code, 1, "expected exit 1 on unsupported target edition");
+    assert!(stdout.contains("\"code\":\"E0807\""), "stdout={stdout}");
+
+    // `nexa migrate --check --json` -> exit 2 (deterministic T1 migration available, zero writes)
+    let (code, stdout, stderr) = run_nexa(&["migrate", &proj_str, "--check", "--json"], &repo_root);
+    assert_eq!(
+        code, 2,
+        "expected exit 2 for T1 available, stderr={stderr} stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("\"rule\":\"t1-deprecated-rename\""),
+        "stdout={stdout}"
+    );
+    assert!(!stdout.contains("\"applied\":true"), "stdout={stdout}");
+
+    // `nexa migrate --dry-run --json` -> exit 0, zero writes
+    let (code, stdout, stderr) =
+        run_nexa(&["migrate", &proj_str, "--dry-run", "--json"], &repo_root);
+    assert_eq!(code, 0, "dry-run failed: {stderr}");
+    assert!(stdout.contains("\"applied\":false"), "stdout={stdout}");
+    assert_eq!(
+        fs::read_to_string(proj.join("src/main.nx")).unwrap(),
+        orig_src
+    );
+
+    // `nexa migrate --apply --json` -> exit 0, applied=true, tx_id present, comments preserved
+    let (code, stdout, stderr) = run_nexa(&["migrate", &proj_str, "--apply", "--json"], &repo_root);
+    assert_eq!(code, 0, "apply failed: {stderr} stdout={stdout}");
+    assert!(stdout.contains("\"applied\":true"), "stdout={stdout}");
+    assert!(
+        stdout.contains("\"comments_preserved\":true"),
+        "stdout={stdout}"
+    );
+    let tx_id = stdout
+        .split("\"tx_id\":\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("extract tx_id")
+        .to_string();
+    assert!(
+        fs::read_to_string(proj.join("src/main.nx"))
+            .unwrap()
+            .contains("// header comment preserved")
+    );
+    assert!(
+        fs::read_to_string(proj.join("src/main.nx"))
+            .unwrap()
+            .contains("return greet_v2();")
+    );
+
+    // Clean `--check` after apply -> exit 0!
+    let (code, _stdout, stderr) =
+        run_nexa(&["migrate", &proj_str, "--check", "--json"], &repo_root);
+    assert_eq!(code, 0, "expected exit 0 after apply, stderr={stderr}");
+
+    // `nexa migrate rollback <tx_id> <proj> --json` -> exit 0, byte-exact restore!
+    let (code, stdout, stderr) = run_nexa(
+        &["migrate", "rollback", &tx_id, &proj_str, "--json"],
+        &repo_root,
+    );
+    assert_eq!(code, 0, "rollback failed: {stderr} stdout={stdout}");
+    assert!(stdout.contains("\"rolled_back\":true"), "stdout={stdout}");
+    assert_eq!(
+        fs::read_to_string(proj.join("src/main.nx")).unwrap(),
+        orig_src
+    );
+
+    // Usage errors -> exit 2
+    let (code, _stdout, _stderr) = run_nexa(&["compat"], &repo_root);
+    assert_eq!(code, 2);
+    let (code, _stdout, _stderr) = run_nexa(&["compat", "bogus"], &repo_root);
+    assert_eq!(code, 2);
+    let (code, _stdout, _stderr) = run_nexa(&["migrate", "--check", "--apply"], &repo_root);
+    assert_eq!(code, 2);
+
+    let _ = fs::remove_dir_all(&proj);
 }
