@@ -353,9 +353,10 @@ logcat download and no artifact byte-compare were possible.
 | `51966253337` | `86d7426` | success |
 | `51966569994` | `427b6c9` | success |
 | `51967486188` | `dcb8123` | **failure** (input dispatch only) |
-| `51968395913` | `ece6d21` (final 12G head) | success |
+| `51968395913` | `ece6d21` | success |
+| `51969492078` | `9f875aa` (final 12G head) | success |
 
-Four green, one red in five runs — a flaky gate, not a demonstrated product
+Five green, one red in six runs — a flaky gate, not a demonstrated product
 regression, and **1-in-5 is far too small a sample to state a flake rate**. It is
 stated as "observed once in five 12G runs" and nothing more.
 
@@ -450,6 +451,11 @@ All read from the GitHub API after the 12G commits were pushed:
 | Nexa CI | `51968395836` | `ece6d21` | pull_request | **success** | same set |
 | Nexa Release Gates | `51968395840` | `ece6d21` | pull_request | **success** | 5/5 jobs |
 | Android 9G Integration | `51968395913` | `ece6d21` | pull_request | **success** | 6/6 jobs (API 35 input job passed), APK 6,106,592 B |
+| Nexa CI | `51969485011` | `9f875aa` (**final 12G head**) | push | **success** | 12G gates included |
+| Nexa Release Gates | `51969485027` | `9f875aa` | push | **success** | 5/5 jobs |
+| Nexa CI | `51969492082` | `9f875aa` | pull_request | **success** | same set |
+| Nexa Release Gates | `51969492061` | `9f875aa` | pull_request | **success** | 5/5 jobs |
+| Android 9G Integration | `51969492078` | `9f875aa` | pull_request | **success** | 6/6 jobs, API 35 input job green |
 
 **Note on the last row.** It is reported as observed at the time of writing, not
 as green: the supply-chain job had not finished. Nothing in this report depends
@@ -462,6 +468,10 @@ input job failing on an injected-keystroke race (§7.4). The report states that 
 instead of citing only the green runs; the flake is a finding with a required
 change, not a passing detail. The matrix remains **emulator-only** — see §7.3 for
 what that does not prove.
+
+**Observation window.** The ledger covers commits `f890e1b`…`9f875aa` and closes
+at `9f875aa`; anything pushed after this report is not covered here and must not
+be assumed green from these rows.
 
 ## 9. Text and i18n: what the vendored shaper actually does (plan §5.6 item 5)
 
