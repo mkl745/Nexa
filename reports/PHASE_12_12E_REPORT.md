@@ -234,3 +234,76 @@ The exact current suppression list (2 files, 3 call sites):
 arena limitation applied to two harnesses, with ASan/UBSan still on and
 exact-drop counters still asserted. The gate makes any *new* suppression a
 review event instead of a silent edit.
+
+## 6. 12E-1 item 3 — Compiler correctness (W3) evidence
+
+Six dimensions, each with the suite that carries it and the result of running it
+in 12E. Everything below ran on 1.97.0 in this sandbox on 2026-12-26; counts are
+per crate because that is how the evidence was collected.
+
+| Dimension | Suite(s) executed | Result |
+|---|---|---|
+| Parser / type / ownership **negative** diagnostics | `nexa-parser` 3 targets (**66** tests), `nexa-sema` 2 targets (**85** tests), incl. `regression_errors_fixture_is_clean` and the `codes_of`-based negative assertions | all green, 0 failed |
+| IR / MIR verifier | `nexa-hir` 2 targets (**13** tests), `nexa-mir` 2 targets (**32** tests) — `rejects_invalid_cfg_edge_e0910`, `rejects_type_mismatch_e0911`, `rejects_uninitialized_read_and_return_e0912`, `rejects_use_after_move_and_double_drop_e0913`, `rejects_invalid_reference_and_oob_ids_e0914`, `rejects_unsupported_lowering_state_e0915`, plus the 22 ownership-path tests | all green, 0 failed |
+| Codegen determinism | `nexa` `determinism_tests`: `emitted_surfaces_are_byte_identical_across_runs_and_directories`, `nidl_generation_is_byte_identical_across_runs_and_directories` (**2** tests, `--no-cache` on both runs so a cached copy cannot fake the result) | green |
+| Debug information (`nexa debug` D1) | `nexa` `debug_profile_cli` (**8** tests): `debug_status_json_and_human_report_honest_stage_d1`, `debug_dap_and_unsupported_modes_fail_honestly_with_e0847`, `doctor_succeeds_and_shows_optional_debugger_and_perf` | green |
+| Incremental cache invalidation (`nexa build` cache) | **new** `nexa` `build_cache_cli` (**1** test, 6 properties) + `nexa-build` CAS units (**44** tests incl. `cache_key_is_sensitive_to_every_field`) | green |
+| Diagnostics format (NFR-MNT-03) | **new** `nexa` `diagnostic_contract` (**2** tests, **19** diagnostics over **8** corpus entries) | green |
+
+### 6.1 New gate: NFR-MNT-03 diagnostic contract (`compiler/nexa/tests/diagnostic_contract.rs`)
+
+No mechanical NFR-MNT-03 check existed. Individual suites assert *which* code
+fires; nothing asserted that a diagnostic is *well-formed*. The new test drives
+eight corpus entries (lexer ×2, parser, unknown name, type mismatch,
+non-exhaustive match, borrowed-payload-as-owned, multi-error unit) through
+`parse` + `analyze_full` and requires, for every emitted diagnostic:
+
+* code = `E` + exactly four ASCII digits;
+* non-empty single-line summary, no control characters, no stray whitespace;
+* primary span present, resolvable in the `SourceMap`, inside the file, on
+  UTF-8 scalar boundaries, projecting to **1-based** line/column
+  (`docs/compiler/SOURCE_SPANS.md`);
+* optional secondary labels, notes and typed fixes equally well-formed;
+* human `render` carries the code, the summary and the `line:column`
+  projection; the JSON envelope carries `file`, `start_byte`, `end_byte`,
+  `line`, `column` (the NFR's "file, byte offset, 1-based line/col" triple);
+* the same input produces the same codes and the same envelopes twice
+  (`ERROR_SEMANTICS.md` determinism).
+
+Measured on the current tree: **19 errors across 8 entries**, all conforming.
+
+**Recorded observation (not a defect, no claim changed):** the human-readable
+`render` projects `line:column` only; file and byte offsets live in the JSON
+envelope (schema v1). NFR-MNT-03's "file, byte offset" is therefore satisfied in
+the machine form that agents and the LSP consume. No document in the tree claims
+the human line contains the byte offset (`ERROR_SEMANTICS.md` §"Compiler
+diagnostics use JSON schema v1" is the normative statement), so this is
+recorded as an interface note rather than a finding — changing the human format
+would alter golden output across the suite for no requirement.
+
+### 6.2 New gate: build-cache invalidation end-to-end (`compiler/nexa/tests/build_cache_cli.rs`)
+
+The tree had unit tests for the content-addressed store but nothing proved the
+*user-visible* behaviour. The new test scaffolds a package, isolates the cache
+with `NEXA_CACHE_DIR`, and asserts, in one flow:
+
+1. cold build → `built …` with **no** `(cached)`;
+2. unchanged rebuild → `(cached)`;
+3. edited source → no `(cached)`, **and the rebuilt binary prints the new
+   string** (proving the artifact is not stale);
+4. second edit → miss; revert to the first edit → **hit** — invalidation is
+   content-addressed, not mtime- or order-based;
+5. `--no-cache` → never `(cached)`.
+
+That sequence is the concrete meaning of "incremental cache invalidation" for
+this compiler; it is asserted at the CLI boundary, where a user would notice a
+regression.
+
+### 6.3 What W3 evidence does *not* cover
+
+* No formal verification of sema/HIR/MIR; the verifier tests constrain codegen
+  acceptance, they do not prove soundness.
+* Determinism is same-host, same-toolchain repeatability (12C's R3 caveat
+  stands: this is not independent-host reproducibility).
+* `nexa debug` is **Stage D1**: capability status only; DAP is not implemented
+  and fails with `E0847`. Nothing in this section upgrades that (PD-1).
