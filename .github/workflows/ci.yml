@@ -36,6 +36,11 @@ jobs:
           python3 tools/release/test_platform_matrix.py
           python3 tools/release/platform_matrix.py --check
 
+      - name: UI capability inventory self-test and coverage gate (Phase 12G)
+        run: |
+          python3 tools/release/test_ui_inventory_check.py
+          python3 tools/release/ui_inventory_check.py --check
+
       - name: Sanitizer evidence + LSan-suppression self-test and gate (Phase 12E)
         run: |
           python3 tools/verify/test_sanitizer_evidence.py

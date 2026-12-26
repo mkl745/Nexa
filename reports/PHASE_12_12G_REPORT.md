@@ -152,3 +152,78 @@ this:
   head that actually ran (§3.1, §8).
 * **Device claims stay unmade.** Emulator ≠ device, and this report never
   converts one into the other (§7.3, §10).
+
+## 5. Platform matrix (plan §5.6 item 1)
+
+The matrix is captured **from the binary**, not transcribed:
+`docs/release/evidence/platform_targets.txt` and `platform_adapters.txt` are
+verbatim `nexa targets` / `nexa adapter list adapters --verify` output at the
+12G head, produced by `python3 tools/release/platform_matrix.py --capture
+--nexa target/release/nexa`. The evidence file
+`docs/release/evidence/platform_evidence.json` attaches run ids and limitations
+to each row, and `--check` enforces the plan's gate (see §4 and §8).
+
+Governing rule, stated once and applied everywhere below: **a row is
+`verified` only with a CI run id whose observed status is `success`**. Local
+re-runs are corroboration, never promotion.
+
+### 5.1 Compiler targets (`nexa targets`, 7 rows)
+
+| Target | `nexa targets` tier | Matrix status | Evidence | Why it is not higher |
+|---|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | verified | **verified** | Nexa CI `51946205303` (MSRV 1.97.0 job: fmt, `clippy -D warnings`, unit+integration); Release Gates `51946205310` (two-clean-build hash compare); local `cargo test --lib --tests` 1,248/0/128 at `0180b75` | nothing higher exists — this is the only freshly verified host |
+| `aarch64-unknown-linux-gnu` | experimental | **experimental** | descriptor only | no aarch64 Linux runner; no cross-link or execution evidence |
+| `x86_64-pc-windows-gnu` | planned | **planned** | unobserved | no Windows runner, no MinGW in CI |
+| `x86_64-pc-windows-msvc` | planned | **planned** | unobserved | no MSVC toolchain, no Windows runner |
+| `x86_64-apple-darwin` | planned | **planned** | unobserved | no macOS runner, no Apple SDK |
+| `aarch64-apple-darwin` | planned | **planned** | unobserved | same, plus iOS host needed for NFR-LAY-01 |
+| `aarch64-linux-android` | planned | **planned** | Android 9G `51946211331` (APK build + 4 emulator jobs) — evidence **for the runtime/UI path, not for this target** | see §5.2 |
+
+**No row was promoted, and one deliberately is not.** `aarch64-linux-android` is
+the row most likely to be mis-read as verified because the Android emulator
+matrix is green. It is not: the emulator runs an x86_64 APK assembled from the
+9G Canvas/Kotlin generators plus the Rust JNI bridge — **no Nexa source is
+compiled to an arm64 Android binary anywhere in CI**, and arm64-v8a execution
+evidence remains the owner-reported manual install recorded in the Phase 09
+closure section. The compiler target therefore stays `planned`, and the evidence
+entry says so in its own note so a future reader cannot lift the row by accident.
+
+### 5.2 The one row where two different things share a name
+
+| Question | Answer at this head |
+|---|---|
+| Is `aarch64-linux-android` a supported **compiler target**? | **No** — `planned`. No cross-compilation, no arm64 artifact from Nexa source. |
+| Is the Android **runtime/UI deliverable** verified? | **On emulators, yes** — API 26/30/31/35 x86_64, all six jobs green at `0180b75` (§7). Equivalently: the *generator* path is verified, the *compiler target* is not. |
+| Is it verified on a physical device? | **No** — PD-9; owner-reported manual install only, and 12F's W8 stays `OUTSTANDING`. |
+| Does an APK artifact exist? | **Yes** — `nexa-verify-apk`, 6,106,585 bytes, attached to run `51946211331` (§7.2). |
+
+## 6. Interop and adapter tiers (plan §5.6 item 3)
+
+### 6.1 Adapters (`nexa adapter list adapters --verify`, 7 rows)
+
+| Adapter | Strategy | `nexa adapter list` verification | Matrix status | Evidence | Honest reading |
+|---|---|---|---|---|---|
+| `c-abi` | binding-generator | verified | **verified** | Nexa CI `51946205303` job "Interop example (C, Python, Node)"; local `examples/interop/c_caller/run.sh` re-run in 12G (§6.2) | verified for C11/SysV x86-64 only; other ABIs and ownership models unverified |
+| `python-embedded` | runtime-bridge | experimental | **experimental** | manifest accepted; **no execution evidence** | the CI interop job runs a Python *caller* against the C-ABI example — that is not this adapter; no GIL/lifetime claim is made |
+| `android-jni` | direct | designed | **designed** | manifest accepted | the Android UI path uses the 9G generator, not this adapter |
+| `flutter` | runtime-bridge | designed | **designed** | manifest accepted | **design-only**; no Flutter embedder exists, and nothing here compares Nexa to Flutter |
+| `kotlin-jvm` | source-transformer | designed | **designed** | manifest accepted | no Kotlin transformation is executed |
+| `react-native` | binding-generator | designed | **designed** | manifest accepted | no JS bridge, no Hermes/JSC |
+| `wasm-plugin-host` | wasm-component | designed | **designed** | manifest accepted | the existing plugin host is the Rust capability broker, not a WASM runtime |
+
+The tier table in plan §5.6 matches the binary exactly (`c-abi` verified,
+`python-embedded` experimental, the rest designed) — checked by
+`platform_matrix.py --check`, not by eye.
+
+### 6.2 Local interop re-run
+
+`examples/interop/c_caller/run.sh` was re-run at the 12G head (command and raw
+output in the report's evidence appendix, §13). It exercises the C ABI end to
+end: generated bindings → C caller → Nexa-compiled function → result assertion.
+The CI job additionally covers the Python and Node callers.
+
+**What this does not prove:** that any other language embedding works, that the
+generated bindings are ABI-stable across targets, or that ownership transfer
+across the boundary is sound for non-trivial payloads. The interop *overhead*
+measurement is 12F's (`3.376 ns/call`, `reports/PHASE_12_12F_REPORT.md` §5.2) and
+is not re-derived here.
