@@ -460,3 +460,183 @@ toolchain (adapter, bindings, formatter) can emit source hundreds of levels
 deep from ordinary input; (b) any service that compiles untrusted source
 (PD-1 would have to change); (c) a network path that reaches the source parser
 without a pre-existing workspace file. None holds at `68df7f2`.
+
+## 8. Low-resource (W8): **outstanding**, and what is *not* being claimed
+
+Plan §5.5 item 5 and PD-9 both require a **physical 3–4 GiB Android device**
+(`HW-MOB-LOW`) for W8, and both forbid substituting desktop numbers. No device is
+available in this environment, so:
+
+**W8 status: `OUTSTANDING`.** Not met, not partially met, not inferred.
+
+| W8 measurement | Status | Why |
+|---|---|---|
+| Android cold launch → first frame (≤400–800 ms) | **outstanding** | needs a device; the 7.16 ms host startup in §5.2 is a *different* process on a different OS and is **not** a substitute |
+| APK / `.so` size on device (1–4 MiB per ABI compressed) | **outstanding** | needs an ABI build plus a device/AAB inspection |
+| PSS (`dumpsys meminfo`, native `.so` + ART heap) | **outstanding** | needs a device; host RSS measures a different thing |
+| Frame jank at 60 Hz (16.6 ms p99, ≤1 missed frame / 600) | **outstanding** | needs a device and a display |
+| 16 KB page-size check | **outstanding** | needs an Android 15+ image |
+
+The 12G handoff (§10.3) carries these as device-run items; 12F adds no Android
+claim of any kind, and the Android emulator-input flake stays with 12G as
+directed.
+
+### 8.1 What *can* be said about constrained resources (explicitly not W8)
+
+A cheap, reproducible probe was run on the compiler itself, because "does it run
+in a 512 MiB CI container" is a question `SB-2C4G` *can* answer. Method: the
+release binary under a hard address-space limit (`ulimit -v`), which is stricter
+than RSS.
+
+| Case | Smallest address-space limit that succeeds |
+|---|---|
+| `nexa check benchmarks/workloads/fib30.nx` | **48 MiB** |
+| `nexa build benchmarks/workloads/fib30.nx` (incl. host `cc`) | **64 MiB** |
+| `nexa check` on the synthetic 10 000-line corpus | **128 MiB** |
+
+Under a limit below those, the process does **not** report a diagnostic: it
+aborts (`memory allocation of 184 bytes failed`, exit 134) — the same
+availability-only failure shape as F-12D-04, arising here only when an external
+limit is imposed. Recorded as an observation; it is **not** a new finding (no
+crafted input, no untrusted surface) and it does **not** close target row 3,
+whose stated workload (≤20k LOC) still has no in-tree representative.
+
+**No desktop or sandbox number in this report is a substitute for a device
+measurement.** That sentence exists because it is the easiest one to violate in
+a report like this.
+
+## 9. Tests, gates, and what is deliberately not claimed
+
+### 9.1 Test suites: before → after
+
+| Suite | 12E (`c4749ef`) | 12F head | Notes |
+|---|---|---|---|
+| `cargo test --offline --locked --lib --tests` (rustc 1.97.0) | 1,248 passed / 0 failed / 128 ignored | **1,248 / 0 / 128** | re-measured at 12F start; unchanged because 12F touches no Rust source |
+| `cargo test --offline --locked --workspace` (rustc 1.100.1) | 1,318 passed / 0 failed / 164 ignored | **1,318 / 0 / 164** | CI-parity toolchain |
+| `cargo test --offline --locked -p nexa-ui --test phase10_5j_perf_contract` | 1 passed (plan "Existing") | **1 passed** | re-run in 12F, 8.8 s |
+| `python3 -m unittest discover -s benchmarks/tests` | 6 tests (12E-era harness tests) | **20 tests, OK** | +6 header/summary/corpus tests, +8 comparator tests |
+| `python3 tools/security/test_unsafe_inventory.py` | 17 tests, OK | **17 tests, OK** | unchanged, re-run |
+| `python3 tools/verify/test_sanitizer_evidence.py` | OK | **OK** | re-run |
+| **new** `python3 tools/security/test_nesting_depth_probe.py` | — | **9 tests, OK** | new tool, also run from `ci.yml` |
+
+No test was disabled, skipped, weakened or deleted in 12F. Every new test is a
+new file or a new test case; none replaces an existing assertion.
+
+### 9.2 Gate-by-gate against plan §5.5
+
+| Plan §5.5 gate | Status | Evidence |
+|---|---|---|
+| Reproducible command + raw results for every reported number | **met** | §4.1 commands; raw samples in the five JSON artifacts; HTTP log; §7 probe JSON |
+| Each benchmark JSON has a complete header | **met** | all five headers carry git_sha/git_dirty/toolchain/cc/profile/os/cpu/hardware label/workload/method/protocol/limitations; **the Phase 06 harness gained its header in 12F** because it had none |
+| Hardware labels accurate | **met** | every header and table says `SB-2C4G`; `HW-DEV-STD`, `HW-DEV-LOW`, `HW-MOB-LOW` are never claimed |
+| Rerun reproduces medians within a documented tolerance | **met** | tolerance proposed in §6.1, verified over 80 metrics in §6.2 (0 violations) |
+| Unmeasured targets explicitly unmeasured | **met** | §5.3 marks 11 rows `UNMEASURED` / not declarable, with the reason for each |
+| Low-resource outcome recorded as outstanding unless a device run exists | **met** | §8 `OUTSTANDING` |
+| No comparative claim | **met** | no Flutter/Kotlin/Go comparison appears in this report; the gcc C reference figures are the harness's own baseline, labelled as a reference, and the interop "native loop" is labelled a floor, not a peer |
+
+### 9.3 Security re-verification (the brief's "security audit" — 12D's gates, re-checked at the 12F head)
+
+12F did not run a new security audit (that is 12D's scope; see §2). It did verify
+that the 12D gates still hold at the 12F head:
+
+| Check | Command | Result |
+|---|---|---|
+| Unsafe/FFI inventory gate | `python3 tools/security/unsafe_inventory.py --check` | **87 sites / 36 crates, all classified and dispositioned** |
+| Inventory self-tests | `python3 tools/security/test_unsafe_inventory.py` | 17 tests, OK |
+| Sanitizer evidence gate | `python3 tools/verify/sanitizer_evidence.py --check` | 21 files, 159 tests, 2 justified LSan suppressions |
+| Frozen front end untouched | `git diff --stat c4749ef -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir compiler/nexa-lexer` | **empty** |
+| No new dependencies | `git diff c4749ef -- '**/Cargo.toml' Cargo.lock nexa.lock` | **0 lines** |
+| F-12D-04 disposition | §7 | **Medium retained; PD-14 trigger did not fire** |
+
+Findings ledger after 12F (unchanged from 12D/12E except where noted):
+
+| ID | Severity | Status after 12F |
+|---|---|---|
+| F-12D-01 | Low | Fixed (12D) |
+| F-12D-02 | Info | Fixed (12D) |
+| F-12D-03 | Low | Deferred to 12H (owner: 12H) |
+| F-12D-04 | Medium | **Deferred; open**; PD-14 trigger tested in 12F and **did not fire** (§7); fix needs PD-11 freeze-lift |
+| F-12D-05 | High | Fixed with regression test (12D) |
+| F-12D-06 | Info | Deferred (TLS/DB fuzz; owner 12D→12H) |
+| F-12D-07, F-12D-08 | Info | Accepted (expiry 2027-12-25) |
+| **new in 12F** | Info (observation) | Allocation failure under an **externally imposed** VA limit aborts rather than reporting (§8.1) — no untrusted surface, no crafted input; recorded, not raised |
+
+No finding was downgraded in 12F, and no finding was closed without a fix.
+
+### 9.4 Explicit non-claims
+
+* **No release declaration, no RC, no 12H decision.** Phase 12 remains
+  `INCOMPLETE`.
+* **No comparative claim** against Flutter, Kotlin, Go, Node, Python or any other
+  framework/runtime. The report contains no such comparison, and the one external
+  set of figures in `PERFORMANCE_TARGETS.md` §5 remains a *published third-party
+  reference*, not a Nexa result.
+* **No performance target is declared met from substitute hardware** (PD-12). The
+  two `MET` rows are binary sizes, which do not depend on the profile.
+* **No device, macOS or Windows claim** (PD-9). `HW-MOB-LOW`, `HW-DEV-STD`,
+  `HW-SRV-SMALL` attainment stays unmeasured.
+* **No frozen-crate edit, no OQ resolution, no new dependency** (§9.3).
+* **No "the compiler is fast/slow" verdict.** The numbers describe `SB-2C4G` at
+  one commit; §5.4 lists the four places where the measurement contradicts
+  either the specification's wording or an assumed behaviour.
+
+## 10. Commits, gates, preserved open questions, handoff
+
+### 10.1 Commits (this phase)
+
+| Commit | Contents |
+|---|---|
+| `68df7f2` | three harness gaps closed: Phase 06 header, new interop harness, new CLI-extras harness; harness header/comparator tests; report §1–§4 |
+| `34813ff` | measured results + raw artifacts at `68df7f2`; report §5 (nine dimensions, 17-row target table, four documented discrepancies) |
+| `1bc1651` | executable rerun tolerance (`compare_phase12f_runs.py`), 80-metric verification, report §6 |
+| `97ce4ab` | PD-14 probe tool +9 tests, CI step, PD-14 verdict (§7) |
+
+CI: the Python self-test step in `ci.yml` now also runs the nesting-depth probe
+self-test and the corpus report, so §7's evidence stays re-checkable. Rust
+sources and the workspace test counts are unchanged, so the Rust CI matrix is
+expected to stay green as it was at `c4749ef`; the authoritative confirmation is
+the CI run attached to this branch (§10.4).
+
+### 10.2 Limits of this phase, stated plainly (PD-9)
+
+Reproducible on `SB-2C4G` only. Not available and therefore not measured:
+`HW-DEV-STD`, `HW-SRV-SMALL`, `HW-MOB-LOW`/`HW-MOB-MID`, macOS, Windows, other
+architectures, cross-hardware reproducibility, cold page cache, external
+`wrk`/`hey` load generation. Sub-10 ms metrics carry ±30 % uncertainty (§6);
+loopback throughput carries ±16 % cross-session drift and is **not** a gate.
+
+### 10.3 Handoff to 12G (and the items 12G must not absorb silently)
+
+12G owns platform/UI/mobile and compatibility verification. Carry forward:
+
+1. **W8 device run** (§8) — cold start, APK/`.so` size, PSS, 60 Hz jank, 16 KB
+   pages. This is the only way target rows 13–15 ever leave `UNMEASURED`.
+2. **Android emulator input flake** — 12G's, untouched by 12F.
+3. **Target row 6's missing workload** (§5.4 item 2): either a real 10k-LOC Nexa
+   project is added as a benchmark fixture, or the row is restated — an owner
+   decision, not a measurement.
+4. **Target row 7's finding** (§5.4 item 3): a body edit costs the same as a cold
+   build; if incremental `build` speed is a release goal, it needs a design
+   change, not a re-measurement.
+5. **`PERFORMANCE_TARGETS.md` §2 vs PD-12** (§5.4 item 1): the specification still
+   says the sandbox *is* `HW-DEV-LOW`. 12F followed the plan and PD-12; the
+   conflict is the owner's to resolve.
+6. **`wrk`-style external load harness** (§5.2): absent from the repository; the
+   HTTP figures here are supplemental loopback numbers.
+
+### 10.4 Gate status and preserved open questions
+
+* **12F gate:** `PASSED_WITH_DOCUMENTED_LIMITATIONS` (§1). No release blocker was
+  found in 12F's scope, and none was documented away: the four discrepancies in
+  §5.4 and the W8 gap in §8 are recorded as limitations with owners, not as
+  passing results.
+* **PD-14:** trigger tested, **not fired**; F-12D-04 stays Medium, 12D's status
+  unchanged (§7.3).
+* **Preserved open questions (unchanged):** `OQ-EDT-01` stays **OPEN** — the 12F
+  plan contains no formatter work, so resolving it here would have exceeded
+  scope; the register still lists 12E as its recorded owner, which is itself the
+  discrepancy to re-record. The package, plug-in and other OQs listed in
+  `docs/release/KNOWN_LIMITATIONS.md` are untouched.
+* **Blockers preserved:** BLOCKED-PD-3, BLOCKED-PD-9, BLOCKED-PD-11 and 12E-2
+  all remain exactly as they were.
+* **Next phase:** 12G. 12F stops here; no 12G, 12H or RC work is started.
