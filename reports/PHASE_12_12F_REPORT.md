@@ -591,6 +591,9 @@ No finding was downgraded in 12F, and no finding was closed without a fix.
 | `34813ff` | measured results + raw artifacts at `68df7f2`; report §5 (nine dimensions, 17-row target table, four documented discrepancies) |
 | `1bc1651` | executable rerun tolerance (`compare_phase12f_runs.py`), 80-metric verification, report §6 |
 | `97ce4ab` | PD-14 probe tool +9 tests, CI step, PD-14 verdict (§7) |
+| `73322f8` | report §8–§10: W8 outstanding, constrained-memory probe, gate-by-gate status, handoff |
+| `706f710` | §9.1/§9.3 corrections against the 12D register (test counts, F-12D-06/07/08 ownership) |
+| `577a499` | §9.2 precision: Phase 10.5j keeps its own frozen header schema |
 
 CI: the Python self-test step in `ci.yml` now also runs the nesting-depth probe
 self-test and the corpus report, so §7's evidence stays re-checkable. Rust
