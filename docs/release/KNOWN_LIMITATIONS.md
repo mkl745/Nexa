@@ -513,9 +513,24 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
 - **No platform font stacks.** The MVP 4 stack is the bundled Noto set only;
   hosts must not substitute system fonts for measured text (they would break
-  the parity claim). U+2212 (minus sign) is unmapped in the stack and yields
-  a labelled placeholder glyph, not a substitution; emoji/CJK faces are absent
-  (OQ-TXT-03, TXT-R-08 typed errors).
+  the parity claim). U+2212 (minus sign) is unmapped in the stack; emoji/CJK
+  faces are absent (OQ-TXT-03, TXT-R-08 typed errors).
+  **Surface behaviour verified 2026-12-26 (Phase 12G, per plan §5.6 item 5):**
+  what an uncovered codepoint *does* depends on which surface you are looking
+  at, and the earlier "yields a labelled placeholder glyph" wording was too
+  broad. `nexa preview` / `nexa screenshot` (9C measure → 9E shaping → 10C SVG)
+  reject the text with a typed `UnsupportedCharacter` and write a visible
+  `[structural-error]` document (exit 1) — **no placeholder glyph is drawn** for
+  U+2212, CJK or emoji. The 9D display list *does* carry
+  `Command::TextPlaceholder` (with `TextShapeError::placeholder_label`), but it
+  is emitted when a text node has **no shaped binding**, which is a different
+  condition. The TUI frame writes the string verbatim — logical order, no
+  shaping, so RTL text is *not* reordered there — while the SVG path applies
+  bidi and emits RTL runs in visual order. Evidence:
+  `benchmarks/workloads/i18n/*.nx`,
+  `docs/release/evidence/text_shaper_probe.json` and
+  `reports/PHASE_12_12G_REPORT.md` §9. Nothing here resolves OQ-TXT-03/04/05;
+  NFR-I18N-01 and cross-host parity (NFR-LAY-01) remain unverified.
 - **Line-break tables are shipped pre-generated** (Unicode 15.0.0,
   conformance-verified) because crates.io is unreachable in the build
   environment; the upstream generator was patched std-only
@@ -984,3 +999,57 @@ unsupported surfaces are enumerated in
   workspace test total is unrecoverable (no logs retained); the 11F
   1,178/112 → 1,205/117 delta stands as recorded. Two files share the
   number ADR-0035 — always cite full filenames.
+
+## Phase 12D Addendum (2026-12-26): `OQ-PKG-02` resolved by PD-13
+
+- **`OQ-PKG-02` is RESOLVED** (release owner, PD-13) —
+  `docs/release/PHASE_12_DECISIONS.md` §PD-13. `nexa.lock` v2 locks **all**
+  optional dependencies unconditionally (Cargo model), so the lockfile is
+  invariant across feature selection; toggling `--features` must never change
+  `nexa.lock` nor trip `--locked` drift (`E0816`). Target-specific `cfg(...)`
+  gating is unchanged. This supersedes the "`OQ-PKG-02` … remains explicitly
+  **OPEN**" wording in the Phase 11D/11E sections above, which stay as
+  written because they record the Phase 11 state at the time.
+  Implementation evidence (pre/post-fix tests) is in
+  `reports/PHASE_12_12D_REPORT.md`.
+- **Preserved boundaries (unchanged):** no public registry service
+  (`OQ-REG-01`/`OQ-REG-02` stay OPEN), local `file://`/loopback fixtures
+  only, no remote publishing. Resolving `OQ-PKG-02` does **not** widen the
+  package-manager support claim.
+- **`OQ-PKG-01`, `OQ-PLG-01`** status is unaffected by this addendum.
+
+## Phase 12D Addendum (2026-12-26): parser recursion depth (F-12D-04)
+
+- **Unbounded nesting depth in the frozen front end.** `compiler/nexa-parser`
+  has no nesting-depth limit, so a crafted or machine-generated expression with
+  a few hundred nested parentheses overflows the stack and **aborts** the
+  process (`fatal runtime error: stack overflow`) instead of reporting a
+  diagnostic. Measured on a debug build: aborts above ~128 levels of `(` on a
+  2 MiB stack and above ~512 levels on an 8 MiB stack (≈1 KB of source). The
+  JSON parser in the same tree bounds nesting at `MAX_DEPTH = 64`; the Nexa
+  front end does not.
+  Severity **Medium** (availability only: abort, no memory unsafety, no data
+  corruption, and no Nexa service compiles untrusted source — PD-1 source-only).
+  Fix requires a depth counter + diagnostic inside the **frozen** parser, i.e. a
+  freeze-lift ADR under `PD-11`. Owner: **12E**. Evidence and the exact
+  reproducer: `reports/PHASE_12_12D_REPORT.md` §7.4.
+- **Not a supported attack surface, not a mitigation.** This entry records a
+  known robustness gap; it is not a licence to feed `nexa` hostile input, and
+  no claim that the front end is fuzz-hardened is made anywhere.
+- **Owner decision (PD-14, 2026-12-26): severity stays Medium.** The release
+  owner reviewed F-12D-04 in 12E and retained Medium: no memory unsafety, no
+  data corruption, no soundness impact, and the front end stays frozen under
+  PD-11. 12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`; 12E-2 remains
+  BLOCKED.
+  **The failure is an abort, not a diagnostic.** Re-measured in 12E on the
+  1.97.0 debug build, `nexa check` on a 600-deep, 2,000-deep or 5,000-deep
+  nested expression exits **134** (SIGABRT) with `fatal runtime error: stack
+  overflow, aborting` and **no** diagnostic. Any statement that the front end
+  "rejects deep nesting gracefully" is wrong for this build and has been
+  withdrawn (`PHASE_12_DECISIONS.md` PD-14).
+  **Escalation trigger:** reclassify to **High** and re-status 12D as
+  `BLOCKED-PD-3` if an abort becomes reachable from non-crafted input (a
+  formatter/build/LSP path re-parsing accepted source), if the failure turns
+  into silent acceptance or a wrong result, if any soundness impact appears,
+  or if it becomes a denial of service on a supported long-running surface.
+  **Revisit when:** PD-11 is revisited, or any trigger above is observed.

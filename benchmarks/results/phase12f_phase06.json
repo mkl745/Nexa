@@ -1,0 +1,49 @@
+{
+  "check": {
+    "iqr_ms": 0.391524,
+    "median_ms": 2.264254,
+    "p95_ms": 3.05641,
+    "runs": 30.0
+  },
+  "header": {
+    "arch": "x86_64",
+    "backend": "c11",
+    "cargo_profile": "release",
+    "cc": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+    "cpu_count": 2,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "git_dirty": false,
+    "git_sha": "68df7f2ffacc28f1a884276d1c7fe73e96d56ff5",
+    "hardware_profile": "SB-2C4G (sandbox: 2 vCPU, ~3.9 GiB RAM, no KVM) - not HW-DEV-STD",
+    "limitations": [
+      "Process wall time includes ~1-2 ms process startup.",
+      "The 'warm build' case is a fully cached no-op rebuild, not an incremental edit (see benchmarks/run_phase12f_cli_extras.py for the incremental case).",
+      "x86-64 Linux only; OS page cache cannot be dropped without root."
+    ],
+    "method": "wall time with perf_counter_ns over whole CLI processes; median of `runs` after `warmups`",
+    "nexa_binary": "/home/user/Nexa/target/release/nexa",
+    "os": "Linux-6.1.158+",
+    "phase": "06",
+    "protocol": {
+      "runs": 30,
+      "warmups": 5
+    },
+    "recorded_for_phase": "12F",
+    "schema_version": 1,
+    "target": "x86_64-unknown-linux-gnu",
+    "timestamp_utc": "2026-12-26T11:47:12.972872+00:00",
+    "tool": "benchmarks/run_phase06_benchmarks.py",
+    "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "workload": "nexa new --template cli package: `nexa check` and a fully cached `nexa build`"
+  },
+  "protocol": {
+    "runs": 30,
+    "warmups": 5
+  },
+  "warm_build": {
+    "iqr_ms": 0.32263099999999945,
+    "median_ms": 4.834082,
+    "p95_ms": 5.527586,
+    "runs": 30.0
+  }
+}

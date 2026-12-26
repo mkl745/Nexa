@@ -25,6 +25,9 @@
 //! 3. The crate contains no FFI calls of its own: it describes foreign
 //!    boundaries, it does not execute them (`unsafe_code = "forbid"`).
 
+// Phase 12D hardening: the FFI *model* crate is pure data + rules and
+// contains no `unsafe` at all — freeze that with a crate-level lint.
+#![forbid(unsafe_code)]
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;

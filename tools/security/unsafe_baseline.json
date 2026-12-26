@@ -1,0 +1,739 @@
+{
+  "schema": "nexa.unsafe-inventory/v1",
+  "sites": [
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 69,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_libversion` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 75,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`CStr` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 86,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 95,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_extended_errcode` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 122,
+      "kind": "unsafe_impl",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`Send for Connection`: sound because SQLite is opened with `SQLITE_OPEN_FULLMUTEX` (serialised mode) and `Connection` is deliberately not `Sync`, so `&Connection` never crosses threads."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 158,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_open_v2` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 163,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_close_v2` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 174,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_busy_timeout` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 201,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_changes` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 207,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_last_insert_rowid` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 218,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 232,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`CStr` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 236,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_free` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 341,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_close_v2` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 374,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 386,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_finalize` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 404,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_finalize` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 414,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 424,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 468,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 517,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_step` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 527,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_clear_bindings` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 532,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_reset` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 550,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/conn.rs",
+      "line": 589,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`sqlite3_finalize` call; SQLite wrapper: handles owned by `Connection`/`Statement` (closed once in Drop), buffers copied out immediately, parameter indices validated."
+    },
+    {
+      "path": "runtime/nexa-db/src/ffi.rs",
+      "line": 24,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "extern declaration of a reviewed system C API; no Rust memory is passed across the boundary except owned buffers with explicit lengths."
+    },
+    {
+      "path": "runtime/nexa-db/src/ffi.rs",
+      "line": 24,
+      "kind": "fn_ptr_type",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`Destructor` alias is the SQLite destructor-callback type; only `SQLITE_TRANSIENT` (see line 33) or a real `extern \"C\"` fn may be passed."
+    },
+    {
+      "path": "runtime/nexa-db/src/ffi.rs",
+      "line": 33,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`SQLITE_TRANSIENT` sentinel: `transmute::<isize, Option<unsafe extern \"C\" fn(..)>>(-1)` is SQLite's documented value for this argument and is only compared by SQLite, never called (the value is not a valid function pointer)."
+    },
+    {
+      "path": "runtime/nexa-db/src/ffi.rs",
+      "line": 72,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "Mechanical SQLite 3 C-API declarations, linked from the system `libsqlite3.so.0` via `#[link(+verbatim)]`; signatures transcribed from the stable API."
+    },
+    {
+      "path": "runtime/nexa-platform/src/signals.rs",
+      "line": 30,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "extern declaration of a reviewed system C API; no Rust memory is passed across the boundary except owned buffers with explicit lengths."
+    },
+    {
+      "path": "runtime/nexa-platform/src/signals.rs",
+      "line": 39,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`extern \"C\" fn handle(signum: i32)` is installed as a signal handler: it performs only two atomic stores (async-signal-safe), and the signature must stay `extern \"C\" fn(i32)`."
+    },
+    {
+      "path": "runtime/nexa-platform/src/signals.rs",
+      "line": 51,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`signal(2)` registration: relies on POSIX `signal` semantics and on `handle` remaining async-signal-safe; Linux-only, not claimed portable. `sigaction` with explicit flags would be the hardening step if signals are ever used for anything but a cooperative flag."
+    },
+    {
+      "path": "runtime/nexa-platform/src/signals.rs",
+      "line": 82,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`raise` call; POSIX call with primitives only (no memory transfer)."
+    },
+    {
+      "path": "runtime/nexa-platform/src/signals.rs",
+      "line": 99,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`kill` call; POSIX call with primitives only (no memory transfer)."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 244,
+      "kind": "unsafe_impl",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "auto-trait assertion; relies on the documented threading discipline of the wrapped C object (see crate module docs)."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 246,
+      "kind": "unsafe_impl",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "auto-trait assertion; relies on the documented threading discipline of the wrapped C object (see crate module docs)."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 251,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 258,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`ERR_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 263,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`ERR_error_string_n` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 265,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`CStr` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 278,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 293,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_set_options` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 306,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 315,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`TLS_server_method` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 317,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 329,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 356,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_load_verify_locations` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 365,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 376,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`TLS_client_method` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 378,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 397,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_set_verify` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 401,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 404,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_CTX_set_default_verify_paths` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 418,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 535,
+      "kind": "unsafe_impl",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "auto-trait assertion; relies on the documented threading discipline of the wrapped C object (see crate module docs)."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 541,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 548,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 557,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 558,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 562,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 599,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 604,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 616,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 617,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 622,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_set_fd` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 624,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 625,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 631,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_get_verify_result` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 633,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 640,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 671,
+      "kind": "unsafe_fn",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`unsafe fn error_for`: caller must pass a live `SSL` pointer; the function only reads OpenSSL error state and copies messages into an owned `String`."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 673,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 699,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`ERR_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 704,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`ERR_error_string_n` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 706,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`CStr` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 724,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_read` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 729,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 753,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_write` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 758,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 780,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/sys.rs",
+      "line": 76,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "extern declaration of a reviewed system C API; no Rust memory is passed across the boundary except owned buffers with explicit lengths."
+    },
+    {
+      "path": "runtime/nexa-tls/src/sys.rs",
+      "line": 95,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "extern declaration of a reviewed system C API; no Rust memory is passed across the boundary except owned buffers with explicit lengths."
+    },
+    {
+      "path": "runtime/nexa-ui-android/src/lib.rs",
+      "line": 444,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    },
+    {
+      "path": "runtime/nexa-ui-android/src/lib.rs",
+      "line": 459,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    },
+    {
+      "path": "runtime/nexa-ui-android/src/lib.rs",
+      "line": 477,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    },
+    {
+      "path": "runtime/nexa-ui-android/src/lib.rs",
+      "line": 494,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    },
+    {
+      "path": "runtime/nexa-ui-android/src/lib.rs",
+      "line": 509,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    }
+  ],
+  "crates": {
+    "backend/nexa-server": "none",
+    "compiler/nexa": "none",
+    "compiler/nexa-adapter": "forbid",
+    "compiler/nexa-agent": "forbid",
+    "compiler/nexa-ast": "none",
+    "compiler/nexa-build": "forbid",
+    "compiler/nexa-cbind": "forbid",
+    "compiler/nexa-codegen": "forbid",
+    "compiler/nexa-codegen-c": "forbid",
+    "compiler/nexa-diag": "none",
+    "compiler/nexa-edit": "forbid",
+    "compiler/nexa-ffi": "forbid",
+    "compiler/nexa-format": "none",
+    "compiler/nexa-hir": "none",
+    "compiler/nexa-lexer": "none",
+    "compiler/nexa-lsp": "forbid",
+    "compiler/nexa-mir": "none",
+    "compiler/nexa-nidl": "none",
+    "compiler/nexa-parser": "none",
+    "compiler/nexa-pkg": "forbid",
+    "compiler/nexa-plugin": "forbid",
+    "compiler/nexa-recovery": "forbid",
+    "compiler/nexa-sema": "none",
+    "compiler/nexa-source": "none",
+    "compiler/nexa-token": "none",
+    "runtime/nexa-async": "forbid",
+    "runtime/nexa-db": "deny",
+    "runtime/nexa-http": "forbid",
+    "runtime/nexa-net": "forbid",
+    "runtime/nexa-platform": "allow",
+    "runtime/nexa-runtime-core": "forbid",
+    "runtime/nexa-tls": "allow",
+    "runtime/nexa-ui": "none",
+    "runtime/nexa-ui-android": "deny",
+    "tools/nexa-bench": "none",
+    "tools/nexa-preview": "none"
+  }
+}

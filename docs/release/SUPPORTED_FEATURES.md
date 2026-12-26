@@ -48,7 +48,7 @@ Memory-safety wording is the PD-2 safe-subset claim (see
 | LSP Stages L1+L2 (stdio) | Implemented | `compiler/nexa-lsp`; `docs/tooling/LSP_DEBUGGER_PROFILER.md` | Warm index / native DAP timing open (`OQ-LSP-01/02`); D2 → `E0847` |
 | Agent serve (read default, write-gated) | Implemented (v1 bounded) | `compiler/nexa-agent`, `compiler/nexa-edit`; ADR-0009/0034/0041 | `OQ-AGT-01/02/03`, `OQ-EDT-02` preserved OPEN |
 | NACR Stages A–E | Implemented (safe subset) | `compiler/nexa-recovery`; `docs/compiler/RECOVERY_ENGINE.md` | `OQ-REC-01/02` preserved OPEN |
-| Package manager (local/offline) | Implemented (local only) | `compiler/nexa-pkg`; `docs/tooling/PACKAGE_MANAGER.md` | No public registry (PD-1); `OQ-PKG-02`, `OQ-REG-01/02` OPEN |
+| Package manager (local/offline) | Implemented (local only) | `compiler/nexa-pkg`; `docs/tooling/PACKAGE_MANAGER.md` | No public registry (PD-1); `OQ-REG-01/02` OPEN; `OQ-PKG-02` resolved by PD-13 (universal optional-dep locking, 12D) |
 | Studio (headless) | Prototype (read-only boundary) | `docs/tooling/STUDIO.md` | Browser mutation / inspector transport not delivered |
 | Preview: TUI / SVG / screenshot / Web viewer | Implemented as preview | `tools/nexa-preview`; Phase 10 reports | Screenshot is SVG-only; PNG exits 2 honestly (`OQ-PRV-01` OPEN) |
 | Interop adapters beyond C ABI | Experimental / Designed — **not RC-supported claims** | `adapters/*/adapter.toml`; `COMPATIBILITY_MATRIX.md` | `python-embedded` experimental; JNI/Flutter/Kotlin/React-Native/WASM-host designed only |

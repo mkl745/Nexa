@@ -13,14 +13,42 @@ jobs:
     name: Docs, Links & Phase 1-2 Spikes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
       - name: Run ADR-0002 dual-surface syntax spike
         run: python3 poc/dual_surface_spike.py
       - name: Run ADR-0004 v2 / OQ-2 ownership model check (Exp 2B)
         run: python3 poc/exp_2b_ownership_model.py
+      - name: Unsafe/FFI inventory self-test and gate (Phase 12D)
+        run: |
+          python3 tools/security/test_unsafe_inventory.py
+          python3 tools/security/unsafe_inventory.py --check
+
+      - name: Parser nesting depth probe self-test and corpus report (Phase 12F, PD-14)
+        run: |
+          python3 tools/security/test_nesting_depth_probe.py
+          python3 tools/security/nesting_depth_probe.py --corpus
+
+      - name: Platform/adapter matrix self-test and evidence gate (Phase 12G)
+        run: |
+          python3 tools/release/test_platform_matrix.py
+          python3 tools/release/platform_matrix.py --check
+
+      - name: UI capability inventory self-test and coverage gate (Phase 12G)
+        run: |
+          python3 tools/release/test_ui_inventory_check.py
+          python3 tools/release/ui_inventory_check.py --check
+
+      - name: Text shaper probe self-test (Phase 12G, plan §5.6 item 5)
+        run: python3 tools/release/test_text_shape_probe.py
+
+      - name: Sanitizer evidence + LSan-suppression self-test and gate (Phase 12E)
+        run: |
+          python3 tools/verify/test_sanitizer_evidence.py
+          python3 tools/verify/sanitizer_evidence.py --check
+
       - name: Check required docs and relative Markdown links
         run: |
           python3 - <<'PY'
@@ -52,7 +80,7 @@ jobs:
     name: OQ-1 Rust Toolchain Provisioning Gate (1.100.1)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Installs exact channel/profile/components from ./rust-toolchain.toml
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -121,7 +149,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: "1.97.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.97.0"
@@ -181,7 +209,7 @@ jobs:
     name: Interop example (C, Python, Node)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.100.1"
@@ -214,9 +242,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup Java 17 & Android SDK/NDK r30
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"

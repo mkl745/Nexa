@@ -14,13 +14,22 @@ yanked = "warn"
 # the two known informational notices are ignored explicitly below.
 unmaintained = "all"
 unsound = "all"
+# Phase 12D review (2026-12-26) — disposition: **KEEP, with the existing
+# expiry**. Both entries are `unmaintained` notices only (no CVE/patch), the
+# crates are vendored byte-exact pins under `vendor/text-shaper/` (never
+# fetched from a registry: `[sources]` below denies every registry and git
+# source), and the dependency surface is `nexa-ui` text shaping over fonts that
+# ship in this repository — no untrusted font input in any build path. The
+# `ignore` list is per-advisory-id, so any *new* advisory against
+# `rustybuzz`/`ttf-parser` still fails this gate; only these two known
+# informational notices are suppressed. The expiry (2027-12-25) forces a
+# re-review by making `cargo deny` fail after that date. Upgrade path when the
+# text stack is next touched: `harfrust` (shaping) + `skrifa`/`read-fonts`
+# (font parsing), both actively maintained. Evidence:
+# `reports/PHASE_12_12D_REPORT.md` §8.1.
 ignore = [
-    # Vendored text-stack crates are unmaintained upstream (informational
-    # only; no vulnerability, no patched release). Pinned offline copies;
-    # revisit in the 12D findings register / post-RC text-stack upgrade
-    # (alternatives: harfrust, skrifa). Expiry forces re-review.
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained (informational); vendored pin, no vuln; 12D review 2026-12-26 kept it, upgrade to harfrust", expiry = "2027-12-25" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (informational); vendored pin, no vuln; 12D review 2026-12-26 kept it, upgrade to skrifa/read-fonts", expiry = "2027-12-25" },
 ]
 
 [licenses]
