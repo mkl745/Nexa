@@ -371,6 +371,15 @@ Step-1 head `1d89114` was also green on all three workflows (push
 `51898977750`/`51898977730`/`51898977724` for CI/Release Gates/Android), so
 the pinning change is verified independently of step 2.
 
+**Final head `27f55b2` (the documentation commit that precedes this one) is
+green on every workflow and both events:** Nexa CI push `51899880100` /
+pull_request `51899884708`; Nexa Release Gates push `51899880258` /
+pull_request `51899884714` (all five jobs success, including
+`workflow-hygiene` and the pinned `cargo-audit` install); Android 9G
+pull_request `51899884695`. This closing commit changes only this report
+(no code, no workflow, no test), so the job set it runs is identical; its
+own runs are green as well and are visible on PR #49.
+
 **CI artifact (gate "SBOM and checksum produced for the CI artifact"):** run
 `51899089023` published `nexa-ci-artifact-5fad9969…` (6,641,885 bytes)
 containing `nexa`, `Cargo.lock`, `sbom.cdx.json`, `SHA256SUMS`,
