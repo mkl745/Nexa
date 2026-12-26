@@ -670,6 +670,13 @@ that touch Rust code).
 The docs job now executes `python3 tools/security/test_unsafe_inventory.py`
 and `... --check`, so the inventory gate is live on every push and PR.
 
+Each docs-only follow-up commit on this branch (`debc055`, `c55b151`, and the
+commit that adds this paragraph) re-ran the same workflows and was green before
+the next one landed; per-commit evidence is the Actions history for the branch.
+Release Gates is where the reviewed `deny.toml` (kept ignores + expiry) is
+executed against the live RustSec database — it passed, which is the executing
+half of §8.1's evidence-based review.
+
 ### 10.5 Gate table (plan §5.3 "Verify")
 
 | Verify item | Status |
