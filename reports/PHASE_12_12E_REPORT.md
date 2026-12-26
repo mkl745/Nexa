@@ -307,3 +307,73 @@ regression.
   stands: this is not independent-host reproducibility).
 * `nexa debug` is **Stage D1**: capability status only; DAP is not implemented
   and fails with `E0847`. Nothing in this section upgrades that (PD-1).
+
+## 7. 12E-1 item 4 — Runtime reliability (W4) evidence
+
+Plan §5.4 item 4 lists seven dimensions and one honesty requirement. Each is
+mapped to an executed test; nothing below is inferred from design text.
+
+| Dimension | Tests executed in 12E (green) |
+|---|---|
+| **Shutdown** | `nexa-http` `graceful_shutdown_drains_an_in_flight_request`; `nexa-async` `shutdown_cancels_pending_tasks_and_reports_leaks_as_zero`, `shutdown_then_spawn_is_refused`, `scope_cancels_and_drains_its_members`; `nexa-net` `shutdown_flag_stops_accepting` |
+| **Cancellation** | `nexa-async` `abort_cancels_a_running_task`, `cancellation_token_is_observable_inside_a_task`, `dropping_a_scope_cancels_its_members`, `cancel::tests::*` (5), `dropping_the_receiver_closes_the_channel_and_wakes_the_sender` |
+| **Timeouts** | `nexa-http` `a_slow_client_is_disconnected_by_the_read_deadline`; `nexa-net` `read_timeout_is_enforced`, `udp_roundtrip_and_timeout`; `nexa-async` `timeout_reports_elapsed_without_cancelling_the_task`, `sleep_respects_its_deadline`; `nexa-db` `an_exhausted_pool_times_out_instead_of_blocking_forever` |
+| **Network failure** | `nexa-net` `connection_refused_is_classified`; `nexa-http` `a_client_that_disappears_mid_request_does_not_kill_a_worker`, `connections_beyond_the_queue_are_refused_but_the_server_survives`, `garbage_input_is_rejected_without_panicking`, `request_smuggling_attempts_are_refused` |
+| **DB failure** | `nexa-db` `a_broken_connection_is_not_returned_to_the_pool`, `a_file_that_is_not_a_database_is_reported_as_such`, `a_database_ahead_of_the_binary_is_refused`, `a_missing_file_is_not_created_when_creation_is_disabled`, `a_read_only_connection_refuses_writes`, `transactions_commit_atomically_and_roll_back_on_drop`, `constraint_violations_are_classified`, `sql_injection_payloads_stay_data` |
+| **Error propagation** | `nexa-net` `error::tests::io_error_keeps_the_source`, `io_kinds_map_to_the_network_vocabulary`, `retryable_classification`; `nexa-http` `handler_errors_become_problem_json`, `error_responses_are_problem_json_and_leak_nothing`, `async_handlers_without_a_runtime_fail_loudly`; `nexa-async` `blocking_pool_panics_become_join_errors`, `panicking_task_is_isolated_and_reported` |
+| **Load / leak soak** | `nexa-http` `file_descriptors_and_threads_do_not_leak_across_a_thousand_requests` (**run up to 100,000 requests, §7.3**); `nexa-net` `many_sequential_connections_do_not_leak`, `ledger_counts_sockets_and_returns_to_zero` |
+| **Graceful degradation** | `nexa-http` `upgraded_builder_rejects_invalid_configuration`, `a_response_larger_than_the_body_cap_is_served_and_a_request_above_it_is_refused`, `the_per_connection_request_cap_is_enforced` |
+
+Suite totals actually executed (1.97.0): `nexa-http` **3 targets / 76 tests**,
+`nexa-async` **3 / 53**, `nexa-db` **2 / 21**, `nexa-net` **2 / 13** — **0
+failed** everywhere.
+
+### 7.1 Deadlock detection — explicit non-claim
+
+The plan says deadlock detection "is not generally available; state that
+explicitly". Stated: **there is no general deadlock detector.**
+
+What exists is narrower: `nexa-async` keeps a task/`Mutex` **wait ledger** and
+detects *its own* cycles (`deadlock::tests::{self_wait_is_detected,
+two_task_cycle_is_detected, acyclic_chain_is_allowed, edges_are_removed_on_drop}`,
+`join_cycle_is_detected_instead_of_hanging`,
+`self_deadlock_on_the_async_mutex_is_reported`). That covers waits expressed as
+Nexa async task/mutex edges. It does **not** cover OS-thread mutex cycles,
+blocking-I/O interleavings, SQLite internal locking, or cross-process waits — and
+no test asserts those are detected.
+
+### 7.2 What the reliability evidence does not mean
+
+* These are **single-host, single-process, debug-profile** runs against
+  `/proc`-based fd/thread accounting on Linux. No macOS/Windows runner exists
+  (PD-9), so nothing here is a cross-platform reliability claim.
+* No throughput, latency or memory target is derived from this section — that
+  is 12F's job, under its own profile labels (PD-12).
+* "No leak **in 100,020 requests**" is a bounded observation, not a proof of
+  absence; RSS growth was deliberately not asserted because a threaded server's
+  allocator behaviour makes it noisy at this scale (a threshold would be flaky,
+  and a flaky gate gets disabled).
+
+### 7.3 Bounded leak soak — recorded run
+
+The soak previously hardcoded 1,000 requests. It now reads
+`NEXA_SOAK_REQUESTS` (default **1,000**, capped at 200,000, unparsable values
+fall back to the default), so a release-evidence run can be longer without a
+code change, and CI keeps its original cost. Nothing else about the test
+changed: same warm-up, same fd/thread bounds (`+8` descriptors, `+2` threads),
+same `in_flight == 0` assertion, same `requests == completed` accounting. The
+iteration count and the measured fd/thread numbers are now printed, so a run is
+self-documenting.
+
+| Run | Iterations | Duration | Result |
+|---|---|---|---|
+| default (CI parity) | 1,000 + 20 warm-up | 0.21 s (whole 7-test reliability suite) | pass |
+| bounded soak | 20,000 + 20 | **2.69 s** | pass |
+| bounded soak (recorded) | 100,000 + 20 | **13.22 s** | pass — `fds=8->8 threads=7->7`, `in_flight=0`, `requests == completed == 100020` |
+
+### 7.4 Rust-side runtime coverage note
+
+`runtime/nexa-ui` ABI smoke suites (5 files, 6 tests) run generated-C handlers,
+pins, schedules and spawns under ASan+UBSan with leak checking enabled; they are
+counted in §5, not here, because they exercise the UI ABI rather than the HTTP/
+async/DB/network runtime.
