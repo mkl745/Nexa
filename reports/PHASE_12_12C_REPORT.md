@@ -162,7 +162,92 @@ content scan, not a secret-scanning service, and history is not rewritten.
 
 ## 5. Findings and fixes — step 2: determinism evidence (plan §5.2 item 1)
 
-*(filled in by commit 2)*
+### F-12C-4 — two-build hash equality holds; the prefix-map flags are a no-op
+
+**Executed (plan §5.2 item 1):** six clean-target `--release --locked
+--offline -p nexa` builds with `SOURCE_DATE_EPOCH=0`, `CARGO_INCREMENTAL=0`
+and a fresh `CARGO_TARGET_DIR` per build.
+
+| Toolchain | Remap flags | Build 1 | Build 2 | Result |
+|---|---|---|---|---|
+| 1.100.1 | yes | `958765603c7e…db2bc8` | `958765603c7e…db2bc8` | **match** |
+| 1.100.1 | no | `958765603c7e…db2bc8` | `958765603c7e…db2bc8` | **match** |
+| 1.97.0 | yes | `2156589d3a5c…d207fc` | `2156589d3a5c…d207fc` | **match** |
+
+(Full digests in `docs/release/REPRODUCIBLE_BUILDS.md` §1.1.)
+
+**Finding (behaviour recorded, not assumed):** the
+`--remap-path-prefix` flags in the CI job do **not** change the hash —
+with and without them the binary is bit-identical, and `strings -a` on a
+no-remap binary contains **0** occurrences of the build directory and **0**
+of the absolute workspace path. Root cause: the root `Cargo.toml` sets no
+`[profile.*]` overrides, the release profile carries no DWARF (`readelf -S`
+shows no `.debug_*`), and panic locations are stored workspace-relative
+(`compiler/nexa/src/main.rs`). **Fix (documentation, not code):**
+`REPRODUCIBLE_BUILDS.md` §1.2 previously implied the remap flags were what
+prevents path leakage. It now states that they are a **defensive
+invariant** (they matter only if a future profile enables debug info or
+absolute `RUSTFLAGS`) and records the measured evidence. The flags are kept
+— that is the honest, fail-safe choice, and the claim now matches the
+measurement.
+
+**Not claimed:** independent rebuild (R3). Two same-host builds are the
+minimum evidence, not proof of cross-host reproducibility.
+
+### F-12C-5 — no regression test enforced NFR-COR-03 byte-identity
+
+**Found:** NFR-COR-03 requires byte-identical AST/HIR/MIR/C/NIDL output for
+identical inputs. Before 12C the only byte-identity assertions in the tree
+covered two preview surfaces (`cli_preview_runs_are_byte_identical…`,
+`cli_preview_writes_svg_that_is_byte_identical…`); nothing compared the
+compiler's own emitted surfaces across runs, working directories or output
+directories. A future iteration-order or timestamp regression would have
+shipped silently.
+
+**Fix + evidence (the plan's "check on the existing `examples/`")**: a
+two-sweep experiment over 15 committed sources (`examples/native/*.nx` 6,
+`examples/language/*.nx` 8, `examples/language/modules/src/main.nx`) ×
+{`tokens`, `parse`/AST, `--emit hir`, `--emit mir`, `--emit c`} plus
+`nexa nidl gen` on `examples/interop/mathkit/mathkit.nidl`, run from two
+different working directories into two different output directories with
+`--no-cache --source-date-epoch 0`:
+
+| Measure | Result |
+|---|---|
+| Checks executed | 76 |
+| Passed | 72 |
+| Pre-existing single-file-mode failures (not determinism) | 4 |
+| Emitted files compared | 80 (71 compiler surfaces + 9 NIDL files) |
+| Byte-identical | **80 / 80** |
+| Differences | **0** |
+
+**Regression test (new, fail-closed by construction):**
+`compiler/nexa/tests/determinism_tests.rs` — 2 tests. They compare tokens,
+AST, HIR, MIR, C11 and NIDL generation byte-for-byte between two runs from
+*different* CWDs into *different* output dirs with `--no-cache` (so a cache
+hit cannot make the comparison vacuous), assert every compared stream is
+non-empty (so the equality cannot pass on empty input), and assert that no
+build/output path leaks into any emitted surface. Locally green in the
+12C head run (§7); no fail-before variant is possible for a *new* guard —
+the fail-before evidence is the pre-test sweep, which shows the outputs
+really are being compared byte-for-byte (80 files, non-empty).
+
+**Observation (routed, not a 12C defect):** `examples/language/valid_core.nx`
+fails `--emit hir|mir|c` in single-file mode (`E0105`, it references
+`math::sum`) and `examples/language/async_examples.nx` fails `--emit c`;
+both still emit `tokens`/`parse`. Their `tokens`/`parse` output was
+compared and matched. Whether these examples should be labelled as
+package-context-only belongs to the 12H onboarding pass ("every example
+tested or labelled illustrative"); 12C does not change the examples.
+
+### Notes on scope for this step
+
+- The NIDL and C emissions embed the **source** path (`#line "<path>"` in
+  C11, by design; `--no-line-directives` suppresses it). Byte identity is
+  therefore stated for an identical source path — which NFR-COR-03 assumes
+  — and is independent of CWD, output directory and build cache.
+- No frozen crate was touched: the test lives in `compiler/nexa/tests/`,
+  and `compiler/nexa-format`'s printer was not modified.
 
 ## 6. Findings and fixes — step 3: lockfile, SBOM, evidence roll-up
 
