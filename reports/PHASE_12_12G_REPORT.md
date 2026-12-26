@@ -240,20 +240,28 @@ Evidence recorded here, all read from the GitHub API:
 | Run | Head | Event | Jobs | Result |
 |---|---|---|---|---|
 | `51946211331` | `0180b75` (12F head = 12G start) | `pull_request` | 6 | **all success** |
+| `51966253337` | `86d7426` (**12G head**) | `pull_request` | 6 | **all success** |
+| `51966569994` | `427b6c9` (**12G head, later commit**) | `pull_request` | 6 | **all success** |
 
 Jobs observed: `Build Nexa UI for Android (API 35+, NDK r28+)`, `Build debug APK
 from 9G generators (API 35)`, `API 35 Canvas pixels + 9D input (x86_64)`,
 `API 31 Canvas pixels + 9D input (x86_64)`, `API 30 reports shaped text
 unsupported (x86_64)`, `API 26 reports shaped text unsupported (x86_64)`.
 
-The 12G-head dispatch (and its run id) is recorded in §8.3 once it completes; if
-the dispatch is unavailable from this sandbox, §8.3 says so explicitly and the
-run above remains the newest observed evidence, labelled as the 12F head rather
-than quietly presented as the 12G head.
+**Manual dispatch was attempted and refused**: `gh workflow run android-9g.yml
+--ref arena/7debe82d-nexa` → `HTTP 403: Resource not accessible by integration`
+(the sandbox token has no `actions:write`; recorded as A-12G-04 in §12.3). The
+plan's requirement is "push **or** manual dispatch", and the workflow's
+`pull_request` trigger covers this branch, so the matrix did run at the 12G head:
+runs `51966253337` (`86d7426`) and `51966569994` (`427b6c9`), six jobs each, all
+success, both with the APK artifact attached. **No claim in this report rests on
+the dispatch that was refused.**
 
 ### 7.2 APK artifact verified
 
-`nexa-verify-apk` — **6,106,585 bytes**, attached to run `51946211331`, alongside
+`nexa-verify-apk` — **6,106,585 bytes** at `0180b75` (run `51946211331`),
+**6,106,592 bytes** at `86d7426` (run `51966253337`) and **6,106,591 bytes** at
+`427b6c9` (run `51966569994`) — alongside
 `nexa-verify-evidence-api-31` (181,766 B), `nexa-verify-evidence-api-35`
 (193,224 B), `nexa-compat-evidence-api-26` (56,398 B), `nexa-compat-evidence-api-30`
 (92,796 B) and `nexa-gradle-assemble-log` (944 B).
@@ -313,15 +321,31 @@ the 1.100.1 half of the baseline real in CI as well as locally. Locally, the
 12B `RUSTDOCFLAGS` requirement was re-verified the hard way in §3.2: without it,
 doctests fail to link; with it, 164/164 targets run and 1,318 tests pass.
 
-### 8.3 12G-head runs
+### 8.3 12G-head runs (observed)
 
-| Workflow | Run id | Head | Observed |
-|---|---|---|---|
-| (to be filled by the 12G-head push of this report's commits) | — | — | — |
+All read from the GitHub API after the 12G commits were pushed:
 
-*This row is completed in §12.4 with the run ids observed at the 12G head. If a
-workflow could not be observed at that head, the cell says `unobserved` and the
-report does not substitute an older run.*
+| Workflow | Run id | Head | Event | Observed | Jobs |
+|---|---|---|---|---|---|
+| Nexa CI | `51966246878` | `86d7426` | push | **success** | MSRV 1.97.0 ✓, OQ-1 1.100.1 ✓, Interop ✓, Docs ✓, OQ-3 skipped (manual) |
+| Nexa Release Gates | `51966246880` | `86d7426` | push | **success** | reproducibility ✓, sanitizers ✓, supply chain ✓, SBOM ✓, workflow hygiene ✓ |
+| Nexa CI | `51966253361` | `86d7426` | pull_request | **success** | same set |
+| Nexa Release Gates | `51966253313` | `86d7426` | pull_request | **success** | same set |
+| Android 9G Integration | `51966253337` | `86d7426` | pull_request | **success** | 6/6, APK 6,106,592 B |
+| Nexa CI | `51966562744` | `427b6c9` | push | **success** | MSRV ✓, OQ-1 ✓, Interop ✓, Docs ✓, OQ-3 skipped |
+| Nexa Release Gates | `51966562757` | `427b6c9` | push | **success** | 5/5 jobs |
+| Nexa CI | `51966569984` | `427b6c9` | pull_request | **success** | same set |
+| Android 9G Integration | `51966569994` | `427b6c9` | pull_request | **success** | 6/6, APK 6,106,591 B |
+| Nexa Release Gates | `51966569982` | `427b6c9` | pull_request | see note | 4/5 jobs success at the time of writing; the `Supply chain (cargo audit + cargo deny)` job was still running |
+
+**Note on the last row.** It is reported as observed at the time of writing, not
+as green: the supply-chain job had not finished. Nothing in this report depends
+on it (the equivalent push run `51966562757` is green at the same head), and the
+report says so rather than rounding a running job up to a pass.
+
+**Two runs, two heads, same result:** the matrix is green at both 12G heads, so
+the Android evidence is not a one-shot. It is still **emulator-only** — see
+§7.3 for what that does not prove.
 
 ## 9. Text and i18n: what the vendored shaper actually does (plan §5.6 item 5)
 
@@ -522,3 +546,69 @@ Severity vocabulary note: none of these is a product or security defect; A-12G-0
 12G-head CI evidence is recorded in §8.3;
 `workflow_dispatch` was refused (A-12G-04) and the Android matrix at the 12G head
 therefore comes from the pull_request trigger.
+
+## 13. Handoff to 12H, preserved open questions, limits, evidence index
+
+### 13.1 Handoff to 12H
+
+12H owns the release decision and every required output. 12G hands it **inputs**,
+not conclusions:
+
+| # | What 12G hands over | Where | What 12H must decide or produce |
+|---|---|---|---|
+| 1 | Platform matrix with per-row labels, evidence and limitations | §5.1, `docs/release/evidence/platform_evidence.json`, `--markdown` output | `COMPATIBILITY_MATRIX.md`, row-for-row from this data (plan §5.7 verify) |
+| 2 | Adapter tiers and honest readings | §6.1 | `SUPPORTED_FEATURES.md` rows for interop; keep `flutter`/`kotlin-jvm`/`react-native`/`wasm-plugin-host` as **designed** |
+| 3 | UI limitation inventory (13 sections, 88 bullets, owners, fail-closed behaviour) | `docs/release/UI_CAPABILITY_INVENTORY.md` | fold into `KNOWN_LIMITATIONS.md`'s update and the readiness matrix's UI/mobile row |
+| 4 | Text/i18n observed behaviour + the corrected §9E wording | §9, `docs/release/evidence/text_shaper_probe.json` | decide whether OQ-TXT-03/04/05 stay open (they must, absent an owner decision) |
+| 5 | Android emulator evidence at two 12G heads + APK artifacts | §7.1, §8.3 | state the Android claim at RC-head strength, or keep it emulator-only |
+| 6 | CI evidence ledger with run ids, heads and job names | §8, §8.3 | decide the final gate set; do **not** re-derive runs from badges |
+| 7 | Five 12F handoff items with pointers | §10 | resolve or carry each (H-2/H-3/H-4 need owner decisions) |
+| 8 | 12H precondition assessment | §11 | record the decision as `BLOCKED-PD-3` unless PD-3 is signed first |
+| 9 | Six audit findings, two already fixed | §12.3 | A-12G-06 (adapter-list column overflow) needs an owner |
+
+### 13.2 Preserved open questions and blocked decisions
+
+Nothing in this phase resolved an open question or unblocked a decision:
+
+| Item | Status after 12G |
+|---|---|
+| `OQ-TXT-03`, `OQ-TXT-04`, `OQ-TXT-05` | **OPEN** — §9 verified behaviour only; no owner decision was taken |
+| `OQ-UI-21`, `OQ-UI-20`, `OQ-UI-22`, `OQ-UI-23`, `OQ-PRV-01` | **OPEN** — referenced by the inventory, untouched |
+| `OQ-A11Y-02/03/05`, `OQ-RND-05`, `OQ-GFX-02/03` | **OPEN** — referenced by the inventory, untouched |
+| `OQ-EDT-01` | **OPEN** — the 12G plan contains no formatter work, so it was not touched; the register still lists 12E as owner (recorded discrepancy, unchanged) |
+| `OQ-3` Android 9A experiment | **skipped-by-design** in every run (manual/opt-in) |
+| **BLOCKED-PD-3** (security-disposition standard) | **still BLOCKED** — assessed in §11, not resolved |
+| **BLOCKED-PD-9** (device/other-host evidence) | **still BLOCKED** — no device, no macOS/Windows runner |
+| **BLOCKED-PD-11** (frozen front end) | **preserved** — `git diff` on the frozen crates is empty |
+| **12E-2** (Core-debt work) | **still BLOCKED** |
+| F-12D-04 (parser nesting) | **Medium, unchanged** — 12F's PD-14 evaluation stands; 12G did not re-open it |
+
+### 13.3 Limits of this phase (PD-9 and plan §6)
+
+Verified nowhere in 12G, and claimed nowhere: physical Android devices, TalkBack,
+on-device RTL/CJK rendering, macOS, Windows, iOS, arm64 Linux execution, emulator
+execution *inside this sandbox* (no KVM), independent (second-host) rebuilds,
+third-party reproduction, and any publication or signing act. The platform matrix
+is the place these absences are visible per row, which is why the two `verified`
+rows carry both a CI run and a local re-run.
+
+### 13.4 Evidence index
+
+| Artifact | What it is |
+|---|---|
+| `docs/release/evidence/platform_targets.txt` | verbatim `nexa targets` output (7 rows), captured from the binary |
+| `docs/release/evidence/platform_adapters.txt` | verbatim `nexa adapter list adapters --verify` output (7 rows) |
+| `docs/release/evidence/platform_evidence.json` | 14 evidence rows: status, support level, limitation, CI run ids / local commands |
+| `docs/release/evidence/text_shaper_probe.json` | per-fixture exit code, shaped runs with x positions, structural errors, `text_metrics` id |
+| `benchmarks/workloads/i18n/{latin,rtl,cjk,mixed,emoji,unmapped}.nx` | the six text fixtures (committed so the probe is reproducible) |
+| `docs/release/UI_CAPABILITY_INVENTORY.md` | 13 sections / 88 bullets with surface, owner, fail-closed behaviour, OQs |
+| `tools/release/platform_matrix.py`, `ui_inventory_check.py`, `text_shape_probe.py` (+ tests) | the three checks that keep the above honest; all three run in `ci.yml` |
+
+### 13.5 Closing statement
+
+Phase 12G delivered the platform, interop, Android, UI-inventory and text/i18n
+verification the plan assigns to it, with machine-checked evidence and with two
+documentation inaccuracies corrected rather than inherited. It produced **no**
+release decision, **no** RC, **no** SBOM/checksum/provenance artifact, **no**
+onboarding documentation and **no** PD-3 resolution, because those are 12H's and
+the owner's. **Phase 12 remains `INCOMPLETE`.** 12G stops here.
