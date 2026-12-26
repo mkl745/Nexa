@@ -369,11 +369,9 @@ pub fn resolve_project(
         && let Some(lf) = &existing_lockfile
     {
         let locked_names: BTreeSet<&str> = lf.packages.iter().map(|p| p.name.as_str()).collect();
-        let root_dep_names: BTreeSet<&str> = root_deps
-            .iter()
-            .filter(|d| !d.optional)
-            .map(|d| d.package.as_str())
-            .collect();
+        // PD-13: optional dependencies are part of the locked graph, so they
+        // participate in `--locked` drift detection as well.
+        let root_dep_names: BTreeSet<&str> = root_deps.iter().map(|d| d.package.as_str()).collect();
         let locked_direct: BTreeSet<&str> = lf
             .packages
             .iter()
@@ -410,10 +408,12 @@ pub fn resolve_project(
 #[must_use]
 pub fn build_lockfile_v2(manifest: &Manifest, packages: &[ResolvedPackage]) -> Lockfile {
     let mut locked_packages = Vec::with_capacity(packages.len());
+    // PD-13 (`OQ-PKG-02`, resolved 2026-12-26): the root package's locked
+    // dependency edges include **optional** dependencies, so the lockfile is
+    // byte-identical no matter which features a build enables (Cargo model).
     let mut direct_deps: Vec<String> = manifest
         .dependencies
         .values()
-        .filter(|d| !d.optional)
         .map(|d| d.package_name().to_string())
         .collect();
     direct_deps.sort();

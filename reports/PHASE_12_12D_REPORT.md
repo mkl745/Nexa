@@ -75,7 +75,56 @@ Implementation, tests and evidence follow in §4 (same milestone).
 
 ## 4. Implementation of PD-13
 
-*(filled in by the implementation commit)*
+**Sites changed** (`compiler/nexa-pkg`, non-frozen; +16/−16 lines):
+
+| File | Site | Change |
+|---|---|---|
+| `pubgrub.rs` | root seeding (`solve_pubgrub`) | removed `if dep.optional && dep.requested_features.is_empty() { continue; }` — optional root dependencies are always seeded |
+| `pubgrub.rs` | transitive propagation | removed the `dep.optional && !pkg_feats.contains(key/package)` skip — optional transitive dependencies are always propagated |
+| `lockfile_v2.rs` | `build_lockfile_v2` root entry | root `dependencies` now lists **all** declared dependencies (dropped `.filter(|d| !d.optional)`) |
+| `lockfile_v2.rs` | `--locked` drift check (`E0816`) | `root_dep_names` includes optional dependencies, so drift detection covers the whole locked graph |
+
+**Unchanged on purpose.** `cfg(...)`/`target_cfg` dependency gating (target
+specificity is not a feature), feature *activation* math in `features.rs`
+(what is compiled), the lockfile v2 format, and the public error codes
+(`E0816` drift, `E0834` conflict, `E0839`). No frozen parser/sema/HIR file
+touched, no new dependency.
+
+**Regression evidence — fail-before / pass-after.**
+
+New test file `compiler/nexa-pkg/tests/optional_dep_locking.rs` (4 tests, one
+end-to-end through `resolve_project` with the repository's
+`LocalRegistryHarness` fixture mirror, three at `solve_pubgrub` level):
+
+| Test | Before the fix | After the fix |
+|---|---|---|
+| `root_optional_dependency_is_resolved_without_edge_features_or_active_features` | **FAIL** `left: []` | pass |
+| `optional_and_required_dependency_lock_identically` | **FAIL** `left: []` | pass |
+| `transitive_optional_dependency_is_resolved_even_when_its_feature_is_inactive` | **FAIL** `left: ["lib@1.0.0"]` (optional `deep` missing) | pass |
+| `lockfile_is_invariant_across_feature_selection_and_locked_accepts_toggle` | **FAIL** `left: ["app"]` (optional dep absent from `nexa.lock`) | pass |
+
+The fail-before run was produced by reverting exactly the four sites above in
+place, running the new tests (`0 passed; 4 failed`), then re-applying the
+patch. The end-to-end test additionally asserts that enabling the activating
+feature under `--locked` does **not** set `lockfile_changed` (no `E0816`) and
+that `Lockfile::to_toml()` is byte-identical with and without the feature —
+the invariance property PD-13 requires, not just "the package appears".
+
+**Behaviour change to note for users.** Locking every optional dependency can
+surface a resolution error that was previously silent (an optional dependency
+that is not actually available in the configured mirror/local index now blocks
+resolution). This is the Cargo model and is reported with the existing solver
+diagnostics rather than skipped.
+
+**Verification run in this step.** `cargo test -p nexa-pkg` (1.97.0) — all
+suites green (6/3/6/4/5/4/4 = 32 tests, including the 4 new ones);
+`cargo test -p nexa --test pkg_cli` green (2/2); `cargo fmt -p nexa-pkg --
+--check` clean; `cargo clippy -p nexa-pkg --all-targets` clean. The only
+non-green line in the full `-p nexa-pkg` invocation is the *doctest* target,
+which cannot run on the 1.97.0 toolchain because that provisioning has no
+`rustdoc` binary (`could not execute process rustdoc … No such file or
+directory`) — an environment limitation, not a code failure; doctests are
+covered by the 1.100.1 leg (§10).
 
 ## 5. Unsafe / FFI inventory
 
