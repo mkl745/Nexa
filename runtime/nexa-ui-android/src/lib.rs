@@ -10,6 +10,10 @@
 //! JNI pointer handling remains in `jni/jni_bridge.c`; this crate uses safe
 //! Rust only (except the pre-existing, narrowly scoped no_mangle FFI boundary).
 
+// Phase 12D hardening: the only `unsafe` in this crate is the JNI boundary
+// below (`#[unsafe(no_mangle)] extern "C"` entries); deny anything else.
+#![deny(unsafe_code)]
+
 mod renderer;
 
 use std::cell::{Cell, RefCell};
@@ -435,6 +439,7 @@ fn into_c_string(value: String) -> *const c_char {
 
 /// Initializes the retained verification fixture. Called by the existing
 /// generated Android Activity before requesting its Canvas frame.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nexa_ui_verify_run() -> *const c_char {
     match build_session() {
@@ -449,6 +454,7 @@ pub extern "C" fn nexa_ui_verify_run() -> *const c_char {
 
 /// Serializes the currently retained frame for Android Canvas and Bitmap
 /// presentation. `density_dpi` is passed from Android's display metrics.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nexa_ui_render_frame(density_dpi: i32) -> *const c_char {
     let result = SESSION.with(|slot| {
@@ -466,6 +472,7 @@ pub extern "C" fn nexa_ui_render_frame(density_dpi: i32) -> *const c_char {
 /// Dispatches Android pointer activation through the existing 9D hit-test and
 /// `UiRuntime::event_dispatch` path. Coordinates are relative to the Canvas
 /// View and expressed in device pixels.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nexa_ui_pointer_click(x_px: i32, y_px: i32, density_dpi: i32) -> *const c_char {
     let result = SESSION.with(|slot| {
@@ -482,6 +489,7 @@ pub extern "C" fn nexa_ui_pointer_click(x_px: i32, y_px: i32, density_dpi: i32) 
 
 /// Moves focus through the existing 9E focus-order helpers and dispatches
 /// normalized 9D Focus notifications for the old and new identities.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nexa_ui_focus_step(backwards: i32) -> *const c_char {
     let result = SESSION.with(|slot| {
@@ -496,6 +504,7 @@ pub extern "C" fn nexa_ui_focus_step(backwards: i32) -> *const c_char {
 
 /// Activates the currently focused `Button` through 9D Click normalization;
 /// focusable nodes without an `on_click` event are not activated.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nexa_ui_activate_focus() -> *const c_char {
     let result = SESSION.with(|slot| {

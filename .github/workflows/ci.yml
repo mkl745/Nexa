@@ -21,6 +21,11 @@ jobs:
         run: python3 poc/dual_surface_spike.py
       - name: Run ADR-0004 v2 / OQ-2 ownership model check (Exp 2B)
         run: python3 poc/exp_2b_ownership_model.py
+      - name: Unsafe/FFI inventory self-test and gate (Phase 12D)
+        run: |
+          python3 tools/security/test_unsafe_inventory.py
+          python3 tools/security/unsafe_inventory.py --check
+
       - name: Check required docs and relative Markdown links
         run: |
           python3 - <<'PY'

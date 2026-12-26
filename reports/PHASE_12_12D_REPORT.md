@@ -126,9 +126,78 @@ which cannot run on the 1.97.0 toolchain because that provisioning has no
 directory`) — an environment limitation, not a code failure; doctests are
 covered by the 1.100.1 leg (§10).
 
-## 5. Unsafe / FFI inventory
+## 5. Unsafe / FFI inventory (plan §5.3 item 1)
 
-*(filled in by the inventory commit)*
+### 5.1 Method, and the 12A overcount reconciliation
+
+The 12A seed numbers came from textual matching. They are wrong in both
+directions, so 12D replaced them with a scanner that first blanks comments
+(nested, Rust rules) and string/char literals, and only then matches:
+
+| Seed (12A, textual) | 12D measured | Why the difference |
+|---|---|---|
+| 87 `unsafe {` | **70** `unsafe { }` blocks | 16 hits are inside string literals (test fixtures, NIDL codegen templates that *emit* `unsafe { … }`, `nexa-sema` diagnostic text) and comments; 2 lines carry two blocks each |
+| 1 `unsafe fn` | **1** `unsafe fn` + **1** `unsafe extern "C" fn` pointer *type* | `runtime/nexa-db/src/ffi.rs` `type Destructor = Option<unsafe extern "C" fn(*mut c_void)>` is a type, not an item |
+| 28 `.rs` files with `extern "C"` | **11** `extern "C"` items in 4 files | the other 37 hits are strings/comments (`nexa-cbind`/`nexa-nidl` emit `extern "C"` as *text*, `nexa-sema` mentions it in diagnostics) |
+| 18 lib crates without `forbid` | **16 / 36** crates with `forbid(unsafe_code)`, **4** with a scoped posture, **17** with none | see §5.3 |
+| (not in 12A) | **4** `unsafe impl` | auto-trait assertions in `nexa-tls` (3) and `nexa-db` (1) |
+
+Tooling (new, stdlib only, no new crate):
+
+- `tools/security/unsafe_inventory.py` — scanner + gate (`--summary`,
+  `--check`, `--emit`, `--doc`). `--check` fails on (a) any `unsafe` site
+  missing from the baseline, (b) a stale baseline record whose site no longer
+  exists, (c) a site without a valid class/disposition/reviewer note, (d) a
+  per-crate `unsafe_code` lint status change, (e) a generated document that is
+  out of date.
+- `tools/security/unsafe_baseline.json` — the authoritative per-site record:
+  one entry per site with `class` (`justified` / `bounded` / `unbounded`),
+  `disposition` and reviewer note.
+- `tools/security/test_unsafe_inventory.py` — 17 unit tests (comment nesting,
+  raw/byte strings, char-literal vs lifetime, `extern "C"` inside a string,
+  fn-pointer types, exact line numbers, and every `--check` failure mode,
+  including stale/missing generated-document drift).
+- `docs/release/UNSAFE_INVENTORY.md` — generated from the baseline (per-crate
+  status + per-site table); CI regenerates and compares.
+- CI: `.github/workflows/ci.yml` → `verify-specs-and-spikes` runs the self-test
+  and the gate. A future `unsafe` block cannot land unowned.
+
+### 5.2 Result: where `unsafe` actually is
+
+All 87 sites are in **4 of 36 crates**:
+
+| Crate | blocks | `unsafe fn` | `unsafe impl` | `extern "C"` | crate lint |
+|---|---|---|---|---|---|
+| `runtime/nexa-tls` (OpenSSL 3) | 42 | 1 | 3 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
+| `runtime/nexa-db` (SQLite 3) | 25 | 0 (1 fn-ptr type) | 1 | 2 | **`#![deny(unsafe_code)]`** + module-scoped `allow` (new) |
+| `runtime/nexa-ui-android` (JNI) | 0 | 0 | 0 | 5 | **`#![deny(unsafe_code)]`** + per-fn `allow` (new) |
+| `runtime/nexa-platform` (signals) | 3 | 0 | 0 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
+
+Every other crate (32) has zero sites; 16 of them `forbid(unsafe_code)`
+outright. `unsafe` is therefore *not* spread across the compiler: the frozen
+front end (`nexa-parser`, `nexa-sema`, `nexa-hir`) contains none, which is
+verified, not merely asserted.
+
+### 5.3 Classification (per site, in `unsafe_baseline.json`)
+
+| Class | Sites | Where / why |
+|---|---|---|
+| `justified` | 79 | thin system-API calls whose soundness argument is local and complete: live handle + non-null check + length/ownership documented at the site (`// SAFETY:` notes), buffers copied out before the pointer can be invalidated, `finalize`/`free` on every error path |
+| `bounded` | 8 | sound only under a documented invariant: `unsafe impl Send/Sync` for `Ctx`/`TlsStream`/`Connection` (threading discipline of the wrapped C object), the `SQLITE_TRANSIENT` `-1` sentinel transmute (never called), `signal(2)` registration, and the 5 JNI entries (returned pointer valid until the next call on the thread; a panic aborts rather than unwinding) |
+| `unbounded` | **0** | none |
+
+No site uses `transmute` for data, `from_utf8_unchecked`, `get_unchecked`,
+`set_len`, or manual `Box::from_raw` bookkeeping. Every `unsafe impl` has a
+matching `// SAFETY:` argument and each wrapped type is single-owner
+(`TlsStream` is `Send` but deliberately **not** `Sync`; `Connection` likewise).
+
+### 5.4 Findings from the inventory
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| F-12D-01 | Low | `runtime/nexa-db` and `runtime/nexa-ui-android` contain `unsafe`/`extern "C"` but declared **no** `unsafe_code` lint, so a new `unsafe` anywhere in those crates was invisible to the compiler lint. | **Fixed** in this step: `#![deny(unsafe_code)]` at the crate root, `#[allow(unsafe_code)]` only on the modules/items that need it (`conn`, `ffi`; the 5 JNI entries). `nexa-db` 3+18+9 tests and `nexa-ui-android` 9 tests green; inventory status now `deny` for both. |
+| F-12D-02 | Info | `compiler/nexa-ffi` (the FFI *model* crate) had no lint despite containing zero `unsafe`. | **Fixed**: `#![forbid(unsafe_code)]`; `cargo check -p nexa-ffi` green. |
+| F-12D-03 | Low | 17 crates still declare no `unsafe_code` lint (all with zero `unsafe` sites today). The frozen front end (3 crates) cannot be touched (PD-11). | **Deferred** (owner: 12H security review). Mitigation already in place: the inventory gate turns any new unowned `unsafe` into a CI failure, which is the property the lint was standing in for. |
 
 ## 6. Boundary review
 
