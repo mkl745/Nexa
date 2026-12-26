@@ -345,17 +345,21 @@ report section (Hard Gate rule 5), pushed without force or history rewrite:
 | `5fad996` | Step 2 — NFR-COR-03 determinism test, two-build hash evidence, docs §1.1–§1.3/§2.1/§3/§4.1/§5/§9, report §5 (F-12C-4..5) |
 | _(closing)_ | This report finalization (§6–§10) — docs only; no code, no workflow, no test change |
 
-Diff vs `15229c3` (including this docs-only closing commit): **8 files,
-+1,280 / −40** — `.github/scripts/check_workflow_pinning.py` (new),
+Files changed vs `15229c3`:
+`.github/scripts/check_workflow_pinning.py` (new),
 `.github/scripts/test_check_workflow_pinning.py` (new),
 `.github/workflows/android-9g.yml`, `.github/workflows/ci.yml`,
-`.github/workflows/release-gates.yml`, `compiler/nexa/tests/determinism_tests.rs`
-(new), `docs/release/REPRODUCIBLE_BUILDS.md`,
-`reports/PHASE_12_12C_REPORT.md` (new). Frozen crates
-(`compiler/nexa-parser`, `compiler/nexa-sema`, `compiler/nexa-hir`) are
-**zero-diff**; `Cargo.lock` is **untouched** (byte-identical regeneration,
-§6); no new external crates.io dependency; no production code changed (the
-only Rust change is a test file).
+`.github/workflows/release-gates.yml`,
+`compiler/nexa/tests/determinism_tests.rs` (new),
+`docs/release/REPRODUCIBLE_BUILDS.md`, plus this report (new).
+**Excluding this report: 7 files, +799 / −40** — a total that includes the
+report is self-referential (the report's own size changes with the
+sentence), so it is not quoted as a fixed number.
+
+Frozen crates (`compiler/nexa-parser`, `compiler/nexa-sema`,
+`compiler/nexa-hir`) are **zero-diff**; `Cargo.lock` is **untouched**
+(byte-identical regeneration, §6); no new external crates.io dependency; no
+production code changed (the only Rust change is a test file).
 
 **CI evidence at head `5fad996` — every workflow green on both events:**
 
