@@ -1021,3 +1021,20 @@ unsupported surfaces are enumerated in
 - **Not a supported attack surface, not a mitigation.** This entry records a
   known robustness gap; it is not a licence to feed `nexa` hostile input, and
   no claim that the front end is fuzz-hardened is made anywhere.
+- **Owner decision (PD-14, 2026-12-26): severity stays Medium.** The release
+  owner reviewed F-12D-04 in 12E and retained Medium: no memory unsafety, no
+  data corruption, no soundness impact, and the front end stays frozen under
+  PD-11. 12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`; 12E-2 remains
+  BLOCKED.
+  **The failure is an abort, not a diagnostic.** Re-measured in 12E on the
+  1.97.0 debug build, `nexa check` on a 600-deep, 2,000-deep or 5,000-deep
+  nested expression exits **134** (SIGABRT) with `fatal runtime error: stack
+  overflow, aborting` and **no** diagnostic. Any statement that the front end
+  "rejects deep nesting gracefully" is wrong for this build and has been
+  withdrawn (`PHASE_12_DECISIONS.md` PD-14).
+  **Escalation trigger:** reclassify to **High** and re-status 12D as
+  `BLOCKED-PD-3` if an abort becomes reachable from non-crafted input (a
+  formatter/build/LSP path re-parsing accepted source), if the failure turns
+  into silent acceptance or a wrong result, if any soundness impact appears,
+  or if it becomes a denial of service on a supported long-running surface.
+  **Revisit when:** PD-11 is revisited, or any trigger above is observed.

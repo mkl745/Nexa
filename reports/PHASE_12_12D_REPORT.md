@@ -23,6 +23,14 @@ fixed or accepted-with-owner. Every one has an owner, so the plan's gate
 test") is satisfied — the limitation is F-12D-04 plus the "unverifiable here"
 list in §11.3.
 
+**Owner review (recorded 2026-12-26 in 12E, `PHASE_12_DECISIONS.md` PD-14):**
+F-12D-04 was reviewed and **kept at Medium**; 12D keeps this status, PD-11 is
+preserved, and the escalation below is the recorded reopen condition. The
+review also corrected one premise: the front end does **not** reject deep
+nesting with a diagnostic — 12E re-measured a SIGABRT (exit 134) at 600 / 2,000
+/ 5,000 nesting with zero diagnostics. See `reports/PHASE_12_12E_REPORT.md`
+§2.1.
+
 **Escalation, stated plainly:** if the release owner classifies F-12D-04
 (abort on ~600 nested parentheses) as **High** rather than Medium, the 12D gate
 is *not* met — there is no fix (needs PD-11 freeze-lift) and no PD-3-signed

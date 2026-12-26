@@ -27,7 +27,8 @@ session brief grouped three plan decisions into its own “PD-5” (CI, lockfile
 | PD-5 CI / Cargo.lock / `nexa fmt` | PD-6 + PD-7 + PD-10 |
 
 PD-13 is **post-plan** (recorded 2026-12-26 in 12D); it is not in plan §8,
-which stops at PD-12.
+which stops at PD-12. PD-14 (also post-plan, recorded 2026-12-26 in 12E) is
+the owner's severity review of the 12D finding F-12D-04.
 
 Authority vocabulary: **owner-approved** = direction explicitly approved by
 the release owner for 12B; **principle-applied** = engineering-normative
@@ -54,6 +55,7 @@ is carried open without blocking 12B.
 | PD-11 | No frozen-stage freeze-lift in 12B; 12E-2 stays blocked | owner constraint + principle-applied |
 | PD-12 | Labelled sandbox profile acceptable for reproducibility-only benchmarks; no `HW-DEV-STD` substitution | principle-applied |
 | PD-13 | `OQ-PKG-02` **resolved**: `nexa.lock` locks *all* optional dependencies unconditionally (Cargo model); lockfile invariant across feature selection | owner-approved (12D) |
+| PD-14 | F-12D-04 (frozen-parser nesting depth) **kept at Medium**; parser stays frozen under PD-11; 12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`; crash-behaviour premise corrected to the measured abort | owner-approved (12E) |
 
 ---
 
@@ -333,6 +335,58 @@ for projects with many optional dependencies (e.g. a large optional graph
 whose archives must be fetched just to lock); at that point consider
 conditional/active-closure locking again with measured numbers, not
 speculation.
+
+
+## PD-14 — F-12D-04 severity retained (12E)
+
+**Decision (owner-approved, 2026-12-26).** Finding **F-12D-04** (the frozen
+front end has no nesting-depth limit) is **kept at Medium**. It is **not**
+reclassified to High, the parser stays frozen under **PD-11**, and 12D keeps
+its status `PASSED_WITH_DOCUMENTED_LIMITATIONS`. 12E-2 stays BLOCKED.
+
+**Rationale as recorded by the owner.** (1) PD-11 (no freeze-lift in this
+phase) is preserved; the parser remains frozen. (2) There is no memory
+unsafety, no data corruption and no ownership/soundness impact. (3) The
+documented limitation persists in `docs/release/KNOWN_LIMITATIONS.md`
+(Phase 12D addendum). (4) PD-1 scopes the RC to source, and a deliberately
+crafted few-hundred-deep expression is not a supported input.
+
+**Premise correction (12E measurement — the owner's first rationale item is
+wrong as written).** The owner's brief described the current behaviour as
+"the parser rejects deeply nested input with a diagnostic (graceful), not
+crash". That is **not** what the tree does. Re-measured in 12E on the 1.97.0
+debug build with `nexa check`:
+
+| Input | Result |
+|---|---|
+| 600-deep `((((1))))` | `thread 'main' has overflowed its stack` / `fatal runtime error: stack overflow, aborting`, exit **134** (SIGABRT), **0** diagnostics |
+| 2,000-deep | same abort, exit **134** |
+| 5,000-deep | same abort, exit **134** |
+
+The failure is an **uncatchable process abort**, not a diagnostic. The
+disposition above stands on the remaining rationale (availability-only, no
+memory unsafety, frozen front end, PD-1 source scope), not on the "graceful"
+premise, which is withdrawn here. `reports/PHASE_12_12E_REPORT.md` §2 records
+the same correction, and the `KNOWN_LIMITATIONS.md` entry is amended to match
+the measurement.
+
+**Escalation trigger (testable).** Reclassify F-12D-04 to **High** and
+re-status 12D as **BLOCKED-PD-3** if any of these becomes true:
+
+1. an abort is reachable from input a user did not deliberately craft — e.g.
+   `nexa fmt`, `nexa build` re-parsing already-accepted source, generated
+   code, or ordinary editor/LSP traffic over a legitimate project;
+2. the failure becomes silent acceptance or a wrong result rather than an
+   abort;
+3. any soundness, memory-safety or ownership impact appears;
+4. the abort becomes a denial of service on a supported long-running surface
+   (LSP server or agent daemon) compiling untrusted source.
+
+None of these is established today: the measured trigger is a deliberately
+crafted, few-hundred-deep expression, and the abort is loud.
+
+**Revisit when:** PD-11 is revisited (a freeze-lift ADR would carry the depth
+counter + diagnostic), or any escalation trigger above is observed.
 
 ---
 
