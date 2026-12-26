@@ -125,3 +125,149 @@ Two harness gaps were found and closed in 12F rather than worked around:
 2. **Interop overhead and preview generation had no harness** — the plan lists
    both dimensions. Both now have dedicated runners (§5.2) with the same header
    and protocol.
+
+## 5. Results (measured 2026-12-26 on `SB-2C4G` at commit `68df7f2`)
+
+All numbers below come from the JSON artifacts in `benchmarks/results/` listed in
+§4.1; every `header.git_sha` is `68df7f2ffacc28f1a884276d1c7fe73e96d56ff5` and
+every `header.git_dirty` is `false` (results were written to a scratch path while
+the tree was clean, then committed). Raw samples are in the JSON; the tables show
+median / p95 / p99 where the harness records them.
+
+### 5.1 Compilation, execution and peak RSS (Phase 05 harness)
+
+| Case | median | p95 | p99 | IQR | peak RSS (median) |
+|---|---|---|---|---|---|
+| `check` 01_hello | **2.07 ms** | 2.73 | 2.87 | 0.38 | 14.4 MiB |
+| `check` 05_ownership | **2.97 ms** | 4.30 | 4.35 | 0.45 | 14.4 MiB |
+| compile 01_hello **debug** (`-O0`, incl. host `cc`) | **364.7 ms** | 386.6 | 408.1 | 23.1 | 46.6 MiB |
+| compile 01_hello **release** (`-O2`, incl. host `cc`) | **983.7 ms** | 1157.7 | 1221.5 | 68.9 | 53.6 MiB |
+| compile 01_hello release + strip | **980.8 ms** | 1053.0 | 1054.9 | 56.1 | 53.6 MiB |
+| compile 01_hello **C-only emit** (no `cc`) | **3.80 ms** | 4.38 | 4.99 | 0.44 | 14.4 MiB |
+| compile 02_control release | **1020.3 ms** | 1135.6 | 1144.2 | 51.1 | 54.6 MiB |
+| compile 05_ownership release | **1016.8 ms** | 1089.6 | 1111.3 | 37.8 | 56.1 MiB |
+| compile 07_modules release | **965.0 ms** | 1035.2 | 1038.0 | 56.7 | 53.7 MiB |
+| execute 01_hello (release, stripped) | **1.04 ms** | 1.16 | — | — | 14.4 MiB |
+| execute 02_control / 05_ownership | **1.03 / 1.02 ms** | 1.13 / 1.10 | — | — | 14.4 MiB |
+| execute fib30 `-O0` / `-O1` / `-O2` | **42.7 / 6.01 / 5.62 ms** | 52.4 / 6.2 / 6.1 | — | — | 14.4 MiB |
+| *C reference* gcc `hello` `-O2` (run) | **34.8 ms** | 37.5 | — | — | 25.6 MiB |
+| *C reference* `hello` `-O2` binary (run) | **1.03 ms** | 1.11 | — | — | 14.4 MiB |
+
+Artifact sizes (bytes): `01_hello` debug **165,728**, release **59,616**,
+release+strip **51,480**, C-only emit **162,993**; `02_control` 59,728;
+`05_ownership` 60,000; `07_modules` 59,648; gcc `hello -O2` **15,960**;
+`fib30` `-O0/-O1/-O2` **168,688 / 143,960 / 208,360**.
+
+**Read this honestly:**
+* The 14.4 MiB peak-RSS floor is the **`os.wait4` measurement floor** the Phase 05
+  harness README already documents (a short-lived process's `ru_maxrss` is
+  dominated by the parent's copy-on-write footprint), so "14.4 MiB" means **"too
+  small to resolve"**, not "the compiler needs 14.4 MiB". Compile cases that
+  actually allocate are 46.6–56.1 MiB and are meaningful.
+* Release compile is ~2.7× the debug compile because the host `cc -O2` pass
+  dominates; pure front-end work (`check`) is **2.1–3.0 ms** and pure emission
+  (`emit_c_only`) is **3.8 ms**.
+* `network`/`sandbox` hardware makes ±10% noise on ms-scale numbers (§6).
+
+### 5.2 The other four dimensions
+
+**CLI extras (`benchmarks/results/phase12f_cli_extras.json`, 30 runs / 5 warm-ups each)**
+
+| Dimension | median | p95 | notes |
+|---|---|---|---|
+| Cold package build (fresh cache **and** fresh package copy per run) | **362.3 ms** | 414.0 | debug profile, includes `cc` |
+| Incremental build after a one-line function-body edit | **361.8 ms** | 391.3 | ≈ cold: the pipeline recompiles the unit, see §5.3 row 7 |
+| Fully cached no-op rebuild | **4.85 ms** | 5.34 | cache hit path |
+| `nexa preview` (4-widget counter → 5 artifacts) | **11.09 ms** | 11.74 | cold process each run |
+| `nexa screenshot` (→ SVG) | **11.14 ms** | 24.29 | tail is process-startup jitter |
+| Cache hit rate over 10 identical builds | **9/10 = 90 %** | — | first build misses, 9 hit; an edit misses; **reverting the edit hits again** (content-addressed) |
+| CAS entries after the probe | 1 | — | one distinct build key, as expected |
+| Synthetic `nexa check`, 1 000 / 5 000 / 10 000 lines | **19.95 / 127.1 / 310.1 ms** | 21.8 / 131.8 / 320.5 | peak RSS **14.1 / 42.3 / 79.2 MiB**; **SYNTHETIC corpus** (§4) |
+
+**Phase 06 (`phase12f_phase06.json`)**: `nexa check` **2.26 ms** (p95 3.06,
+IQR 0.39), fully cached `nexa build` **4.83 ms** (p95 5.53, IQR 0.32).
+
+**UI runtime, host-only (`phase12f_phase10_5j_ui_runtime.json`)**: process wall
+7.16 ms, main→first frame **4.51 ms** (`text_pipeline_init` 3.58 ms), first
+frame layout→scene→display list→semantics 0.90 ms, peak RSS **11.66 MiB**.
+Steady-state per-op medians: headless frame pipeline **16.04 µs**,
+state-write+execute **60.8 µs**, layout 8.43 µs, screen-tree build 4.95 µs,
+build-scene 3.65 µs, display list 1.55 µs, semantics 1.35 µs, schedule 1.70 µs;
+peak RSS 11.75 MiB. *Host desktop-class rendering on the CPU; **not** a device
+frame-time claim.*
+
+**Interop (`phase12f_interop_overhead.json`)**: one cross-language call through
+the generated `mathkit` C binding costs **3.376 ns/call** median over 2 M
+iterations; net of the 1.04 ms process startup that is **2.856 ns/call**. The
+pure-Nexa loop over the same 2 M iterations runs at **0.976 ns/iteration**, which
+is a **reference floor only** (gcc `-O2` may close-form or vectorize it) and is
+**not** an equal-work comparison.
+
+**HTTP (`phase12f_http_throughput.txt`, 6 × 2 s, `nexa-bench http --seconds 2
+--clients 8 --workers 4`)**: keep-alive **59,157 req/s** median (range
+57,535–66,732), p50 **50 µs**, p95 131 µs, p99 **204 µs**; new-connection
+**23,921 req/s** (range 23,049–25,316), p50 290 µs, p95 582 µs, p99 **897 µs**;
+**0 errors in all 6 runs**. On 2 vCPU that is ≈**29.6 k req/s/vCPU** keep-alive
+and ≈**12.0 k req/s/vCPU** new-connection.
+
+**Harness verification item the plan asked for:** there is **no `wrk`/`hey`
+harness in the repository** (verified: the only in-tree load generator is
+`tools/nexa-bench`, Phase 8H). `nexa-bench http` is therefore reported as a
+**supplemental, in-process loopback** measurement, not as the `wrk`-style
+external-client harness that `PERFORMANCE_TARGETS.md` §4 refers to; external
+load-generator numbers remain **unmeasured**.
+
+**Compiler executable size:** `nexa` **17,957,120 B (17.13 MiB)** release build
+with debug info; **14,750,480 B (14.07 MiB)** after `strip`; `nexa-bench`
+1,199,608 B; `nexa-ui-perf` 2,753,424 B.
+
+### 5.3 Target-by-target status (`PERFORMANCE_TARGETS.md` §4, all rows)
+
+PD-12 governs the "target status" column: `SB-2C4G` numbers may **not** be used
+to declare a target met, because the profile is a substitute. Rows whose
+quantity is profile-independent (binary sizes) are marked on measurement; rows
+that need `HW-DEV-LOW`/`STD`/`SRV-SMALL`/`MOB-LOW` are marked **not declarable**
+with the observation recorded as context, exactly as PD-12 requires.
+
+| # | Target (provisional) | Profile | 12F measurement | Within range? | Target status |
+|---|---|---|---|---|---|
+| 1 | Compiler CLI binary 5–20 MiB (release stripped) | x86-64 (profile-independent) | 14.07 MiB stripped / 17.13 MiB with debug info | **yes** | **MET** |
+| 2 | Compiler binary with Cranelift 15–40 MiB | — | no Cranelift backend exists (Backend-0 C11 only) | n/a | **UNMEASURED** (feature absent) |
+| 3 | Peak RAM small/medium ≤20k LOC **≤256 MiB** (stretch 128) | HW-DEV-LOW | hello compile 46.6–56.1 MiB; synthetic 10k-line check 79.2 MiB | yes | **not declarable** (measured on SB-2C4G) |
+| 4 | Peak RAM large 100k LOC **≤1.0 GiB** | HW-DEV-STD | no 100k-LOC Nexa project exists (in-tree total: 1,416 lines) | — | **UNMEASURED** |
+| 5 | Cold compile hello **100–500 ms** (incl. `cc`) | HW-DEV-LOW | debug **364.7 ms** (in range); release **983.7 ms** (out) | debug in / release out | **not declarable**; release outside range on this profile |
+| 6 | Incremental `nexa check`, 1 body edit, **10k LOC, <100 ms** | HW-DEV-LOW/STD | stated workload absent; synthetic **full** check at 10k lines = **310 ms** | — | **UNMEASURED** (workload absent); synthetic context recorded |
+| 7 | Incremental rebuild 1 body edit **<500 ms** | HW-DEV-STD | **361.8 ms** for a tiny package, and ≈ cold build (no per-function object reuse) | in range, but tiny workload | **not declarable**; observation: **no incremental speed-up** |
+| 8 | Runtime startup `nxr-core` hello **<5 ms** | HW-DEV-LOW | **1.02–1.04 ms** median | yes | **not declarable** (profile) |
+| 9 | Runtime startup `nxr-server` HTTP ready **<50 ms** | HW-SRV-SMALL | not measured: no harness emits time-to-ready (`nexa-bench` starts the server in-process) | — | **UNMEASURED** |
+| 10 | Runtime idle RSS `nxr-server` **5–20 MiB** | HW-SRV-SMALL | not measured for the server; the 11.7 MiB figure is a **host UI** process, a different workload | — | **UNMEASURED** |
+| 11 | Native stripped binary hello **30–250 KiB** | x86-64 (profile-independent) | **51,480 B = 50.3 KiB** | yes | **MET** |
+| 12 | `nxr-server` + SQLite stripped **2–8 MiB** | x86-64 | not measured in 12F | — | **UNMEASURED** |
+| 13 | Mobile `.so` per ABI **1–4 MiB** (compressed in AAB) | HW-MOB-LOW | no device/ABI build measured; PD-9 | — | **UNMEASURED** |
+| 14 | Android cold launch → first frame **≤400–800 ms** | HW-MOB-LOW | no device (W8 outstanding, §8) | — | **UNMEASURED** |
+| 15 | Frame budget **16.6 / 11.1 / 8.3 ms** p99 | HW-MOB-LOW/MID | host headless frame pipeline **16.04 µs** median — a CPU-side host number, not a device frame | — | **UNMEASURED** on device |
+| 16 | HTTP **≥50k req/s/vCPU** (MVP floor **≥15k req/s**) | HW-SRV-SMALL | **29.6k/vCPU** keep-alive, **12.0k/vCPU** new-connection; totals 59.2k / 23.9k | per-vCPU target: no; total floor: yes (keep-alive), no (new-conn per-vCPU) | **not declarable**; observed **below** the 50k/vCPU target |
+| 17 | Backend p99 **<5 ms** (MVP 3 SQLite read <20 ms) | HW-SRV-SMALL | p99 **204 µs** keep-alive, **897 µs** new-connection | yes | **not declarable** (profile) |
+
+Three of the seventeen rows are marked **MET**-eligible, eleven are
+**UNMEASURED**, and the rest are measured-but-not-declarable. No row is declared
+met from a substitute profile.
+
+### 5.4 Documented discrepancies found while measuring (not fixed here)
+
+1. **`PERFORMANCE_TARGETS.md` §2 vs PD-12.** §2 lists `HW-DEV-LOW` as "matches
+   current sandbox … **Yes** (current sandbox)", while plan §5.5 item 3 and PD-12
+   forbid presenting this sandbox as `HW-DEV-LOW`. 12F follows the plan and
+   PD-12 (`SB-2C4G`), and records the conflict for the owner rather than editing
+   the specification.
+2. **§4 row 6 has no measurable workload.** The row names "10k LOC", and the
+   repository contains **1,416 lines** of Nexa in total (largest file: 134
+   lines). A target cannot be verified against a workload that does not exist;
+   the synthetic probe is labelled synthetic and does **not** close the row.
+3. **§4 row 7 (incremental rebuild) is not exercised incrementally** in practice:
+   a one-function-body edit costs 361.8 ms against 362.3 ms cold — i.e. the
+   current pipeline has **no measurable incremental speed-up** for `build`.
+   Recorded as an observation, not a regression (there is no earlier number for
+   this exact case).
+4. **`wrk`-style harness absent** (plan §5.5 item 2 asked to verify this). It is
+   absent; §5.2 reports what exists.
