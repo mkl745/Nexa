@@ -181,13 +181,16 @@ All 87 sites are in **4 of 36 crates**:
 
 | Crate | blocks | `unsafe fn` | `unsafe impl` | `extern "C"` | crate lint |
 |---|---|---|---|---|---|
-| `runtime/nexa-tls` (OpenSSL 3) | 42 | 1 | 3 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
-| `runtime/nexa-db` (SQLite 3) | 25 | 0 (1 fn-ptr type) | 1 | 2 | **`#![deny(unsafe_code)]`** + module-scoped `allow` (new) |
-| `runtime/nexa-ui-android` (JNI) | 0 | 0 | 0 | 5 | **`#![deny(unsafe_code)]`** + per-fn `allow` (new) |
-| `runtime/nexa-platform` (signals) | 3 | 0 | 0 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
+| `runtime/nexa-tls` (OpenSSL 3) — 48 sites | 42 | 1 | 3 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
+| `runtime/nexa-db` (SQLite 3) — 29 sites | 25 | 0 (1 fn-ptr type) | 1 | 2 | **`#![deny(unsafe_code)]`** + module-scoped `allow` (new) |
+| `runtime/nexa-ui-android` (JNI) — 5 sites | 0 | 0 | 0 | 5 | **`#![deny(unsafe_code)]`** + per-fn `allow` (new) |
+| `runtime/nexa-platform` (signals) — 5 sites | 3 | 0 | 0 | 2 | `#![allow(unsafe_code)]` (pre-existing) |
 
-Every other crate (32) has zero sites; 16 of them `forbid(unsafe_code)`
-outright. `unsafe` is therefore *not* spread across the compiler: the frozen
+Every other crate (32) has zero sites. Crate-level lint posture across the 36
+workspace members: **16 `forbid(unsafe_code)`**, **2 `allow`** it at crate level
+(`nexa-tls`, `nexa-platform`), **2 `deny`** it with scoped module allows
+(`nexa-db`, `nexa-ui-android` — both hardened in 12D), and **16 declare no
+lint** (F-12D-03). `unsafe` is therefore *not* spread across the compiler: the frozen
 front end (`nexa-parser`, `nexa-sema`, `nexa-hir`) contains none, which is
 verified, not merely asserted.
 
@@ -195,8 +198,8 @@ verified, not merely asserted.
 
 | Class | Sites | Where / why |
 |---|---|---|
-| `justified` | 79 | thin system-API calls whose soundness argument is local and complete: live handle + non-null check + length/ownership documented at the site (`// SAFETY:` notes), buffers copied out before the pointer can be invalidated, `finalize`/`free` on every error path |
-| `bounded` | 8 | sound only under a documented invariant: `unsafe impl Send/Sync` for `Ctx`/`TlsStream`/`Connection` (threading discipline of the wrapped C object), the `SQLITE_TRANSIENT` `-1` sentinel transmute (never called), `signal(2)` registration, and the 5 JNI entries (returned pointer valid until the next call on the thread; a panic aborts rather than unwinding) |
+| `justified` | 74 | thin system-API calls whose soundness argument is local and complete: live handle + non-null check + length/ownership documented at the site (`// SAFETY:` notes), buffers copied out before the pointer can be invalidated, `finalize`/`free` on every error path |
+| `bounded` | 13 | sound only under a documented invariant: `unsafe impl Send/Sync` for `Ctx`/`TlsStream`/`Connection` (threading discipline of the wrapped C object), the `SQLITE_TRANSIENT` `-1` sentinel transmute (never called), `signal(2)` registration, and the 5 JNI entries (returned pointer valid until the next call on the thread; a panic aborts rather than unwinding) |
 | `unbounded` | **0** | none |
 
 No site uses `transmute` for data, `from_utf8_unchecked`, `get_unchecked`,
@@ -210,7 +213,7 @@ matching `// SAFETY:` argument and each wrapped type is single-owner
 |---|---|---|---|
 | F-12D-01 | Low | `runtime/nexa-db` and `runtime/nexa-ui-android` contain `unsafe`/`extern "C"` but declared **no** `unsafe_code` lint, so a new `unsafe` anywhere in those crates was invisible to the compiler lint. | **Fixed** in this step: `#![deny(unsafe_code)]` at the crate root, `#[allow(unsafe_code)]` only on the modules/items that need it (`conn`, `ffi`; the 5 JNI entries). `nexa-db` 3+18+9 tests and `nexa-ui-android` 9 tests green; inventory status now `deny` for both. |
 | F-12D-02 | Info | `compiler/nexa-ffi` (the FFI *model* crate) had no lint despite containing zero `unsafe`. | **Fixed**: `#![forbid(unsafe_code)]`; `cargo check -p nexa-ffi` green. |
-| F-12D-03 | Low | 17 crates still declare no `unsafe_code` lint (all with zero `unsafe` sites today). The frozen front end (3 crates) cannot be touched (PD-11). | **Deferred** (owner: 12H security review). Mitigation already in place: the inventory gate turns any new unowned `unsafe` into a CI failure, which is the property the lint was standing in for. |
+| F-12D-03 | Low | 16 crates still declare no `unsafe_code` lint (all with zero `unsafe` sites today). The frozen front end (3 crates) cannot be touched (PD-11). | **Deferred** (owner: 12H security review). Mitigation already in place: the inventory gate turns any new unowned `unsafe` into a CI failure, which is the property the lint was standing in for. |
 
 ## 6. Boundary review (plan §5.3 item 2)
 
@@ -465,7 +468,7 @@ runs, because the mutators do not reach that depth).
 
 ### 7.5 F-12D-06 — `unsafe`-heavy crates are not fuzzed (Info, deferred)
 
-`nexa-tls` (45 sites) and `nexa-db` (28 sites) are FFI wrappers whose bugs would
+`nexa-tls` (48 sites) and `nexa-db` (29 sites) are FFI wrappers whose bugs would
 be memory-safety bugs, and they are exactly the code a fuzzer should hit. They
 are not covered here: driving OpenSSL/SQLite through the public API needs a
 live server/certificate fixture and a database file, and the harness must stay
@@ -577,7 +580,7 @@ as fail-closed) is referenced rather than duplicated.
 | **F-12D-04** | `compiler/nexa-parser` (frozen) | **Medium** | Stack-overflow **abort** on deeply nested expressions (~1 KB of `(`); availability only, no memory unsafety; fix needs a frozen-crate change | **Deferred** — recorded in `KNOWN_LIMITATIONS.md`; needs a PD-11 freeze-lift ADR | 12E | Measured thresholds (128/160 levels @2 MiB, 512/640 @8 MiB) + reproducer in §7.4; harness caps depth at 48 and prints the skip count |
 | **F-12D-01** | `runtime/nexa-db`, `runtime/nexa-ui-android` | Low | `unsafe`/`extern "C"` without any crate-level `unsafe_code` lint, so a new block was invisible to the compiler | **Fixed** (12D) | 12D | `#![deny(unsafe_code)]` + scoped `allow`; 30 tests green; inventory status now `deny` and gate-enforced |
 | **F-12D-02** | `compiler/nexa-ffi` | Info | FFI *model* crate had no lint despite containing zero `unsafe` | **Fixed** (12D) | 12D | `#![forbid(unsafe_code)]`; `cargo check -p nexa-ffi` |
-| **F-12D-03** | 17 crates (3 frozen) | Low | No `unsafe_code` lint declared (all currently zero-site) | **Deferred** | 12H | Mitigated now by the inventory gate: an unowned `unsafe` fails CI |
+| **F-12D-03** | 16 crates (3 frozen) | Low | No `unsafe_code` lint declared (all currently zero-site) | **Deferred** | 12H | Mitigated now by the inventory gate: an unowned `unsafe` fails CI |
 | **F-12D-06** | `runtime/nexa-tls`, `runtime/nexa-db` | Info | The two `unsafe`-heavy FFI crates are not fuzzed; a memory-safety bug there would be found only by review | **Deferred** | 12E/12H | Needs `cargo-fuzz` + nightly plus the 12E-1 ASan/UBSan leg; current evidence is §5.3 + integration suites |
 | **F-12D-07** | `runtime/nexa-db` (`Statement::prepare`) | Info | `&sql[consumed..]` slices a byte offset derived from SQLite's tail pointer; a non-char-boundary offset would panic rather than error. Unreachable in practice (SQLite only stops at ASCII statement terminators) and it would be a panic, not UB | **Accepted** (no change) | 12E (if the parser path is ever fed non-ASCII SQL prefixes) | Rationale recorded here; the char-boundary-safe pattern applied to the lexer (F-12D-05) is the template if it is ever touched |
 | **F-12D-08** | `deny.toml` ignores | Info | Two unmaintained vendored text crates | **Accepted with expiry** (reviewed) | 12H | §8.1 |
@@ -685,7 +688,7 @@ that touch Rust code).
 | Item | Owner | Trigger |
 |---|---|---|
 | F-12D-04 parser nesting depth limit (+ regression test at the new limit) | 12E | needs a freeze-lift ADR (PD-11) |
-| F-12D-03 `unsafe_code` lint on the remaining 17 crates (3 frozen) | 12H | when SECURITY_REVIEW is written; the inventory gate already blocks unowned unsafe |
+| F-12D-03 `unsafe_code` lint on the remaining 16 crates (3 frozen) | 12H | when SECURITY_REVIEW is written; the inventory gate already blocks unowned unsafe |
 | F-12D-06 `cargo-fuzz` targets for `nexa-tls`/`nexa-db` (+ nightly runner) | 12E/12H | with the 12E-1 ASan/UBSan leg |
 | F-12D-07 defensive char-boundary slicing in `nexa-db::Statement::prepare` | 12E | only if that path is ever touched |
 | F-12D-08 expiry re-review of the two `deny.toml` ignores | 12H | **2027-12-25** (cargo-deny fails automatically) |
