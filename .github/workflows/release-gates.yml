@@ -1,0 +1,133 @@
+name: Nexa Release Gates
+
+# Phase 12B release machinery (PD-6 authorization; plan R-7). These jobs
+# produce evidence only: audit/deny reports, an SBOM + checksum manifest
+# for the CI-built binary, a same-host two-build reproducibility check,
+# and the generated-C sanitizer harnesses. NOTHING is published and no
+# signing/provenance identity is used (that needs separate authorization;
+# see docs/release/REPRODUCIBLE_BUILDS.md "Release workflow design").
+# All third-party actions are pinned to commit SHAs (tag shown in comment).
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  supply-chain:
+    name: Supply chain (cargo audit + cargo deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # dtolnay/rust-toolchain@master pinned by SHA (was a mutable ref).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      # Per-gate steps with failure-tail annotations (repo F-02 pattern):
+      # job logs are not reliably readable by all clients, so the checks
+      # API must show exactly which gate failed and why.
+      - name: Install cargo-deny (pinned 0.22.3)
+        run: |
+          cargo install cargo-deny --version 0.22.3 --locked > /tmp/deny-install.log 2>&1 || { msg=$(tail -n 60 /tmp/deny-install.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo-deny install failed::$msg"; tail -n 40 /tmp/deny-install.log; exit 1; }
+          cargo deny --version
+      - name: Install cargo-audit (latest compatible; version logged, pinning deferred to 12C)
+        run: |
+          cargo install cargo-audit --locked > /tmp/audit-install.log 2>&1 || { msg=$(tail -n 60 /tmp/audit-install.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo-audit install failed::$msg"; tail -n 40 /tmp/audit-install.log; exit 1; }
+          cargo audit --version
+      - name: Dependency audit (RustSec advisories on Cargo.lock)
+        run: |
+          cargo audit > /tmp/audit.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/audit.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 80 /tmp/audit.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo audit failed::$msg"; tail -n 60 /tmp/audit.log; exit 1; }
+          cat /tmp/audit.log
+      - name: License/source policy (deny.toml; no registry/git sources)
+        run: |
+          cargo deny check advisories licenses sources bans > /tmp/deny.log 2>&1 || { msg=$(grep -B3 -A15 '^error' /tmp/deny.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g'); [ -n "$msg" ] || msg=$(tail -n 80 /tmp/deny.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo deny failed::$msg"; tail -n 60 /tmp/deny.log; exit 1; }
+          cat /tmp/deny.log
+
+  sbom-and-checksums:
+    name: SBOM + checksum manifest (CI artifact, not a release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - name: Build nexa (release, locked)
+        run: cargo build --release --locked --offline -p nexa
+      - name: Generate SBOM from cargo metadata
+        run: python3 .github/scripts/sbom_from_metadata.py --out sbom.cdx.json
+      - name: Checksum manifest + build info
+        run: |
+          { sha256sum target/release/nexa Cargo.lock sbom.cdx.json; } > SHA256SUMS
+          {
+            echo "source_revision=$(git rev-parse HEAD)"
+            echo "rustc=$(rustc -Vv | head -1)"
+            echo "cargo=$(cargo -V)"
+            echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0 (nexa doctor default)}"
+          } > build-info.txt
+          cat SHA256SUMS build-info.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nexa-ci-artifact-${{ github.sha }}
+          path: |
+            target/release/nexa
+            Cargo.lock
+            sbom.cdx.json
+            SHA256SUMS
+            build-info.txt
+          retention-days: 30
+
+  reproducibility:
+    name: Reproducibility (two clean builds, hash compare)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Fixed epoch (matches `nexa doctor` default) + path remapping so the
+      # two builds differ only in target directory, never in inputs.
+      SOURCE_DATE_EPOCH: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - name: Build #1 (clean target)
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$RUNNER_TEMP=."
+          CARGO_TARGET_DIR="$RUNNER_TEMP/r1" cargo build --release --locked --offline -p nexa
+          sha256sum "$RUNNER_TEMP/r1/release/nexa" | tee "$RUNNER_TEMP/hash1.txt"
+      - name: Build #2 (clean target)
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$RUNNER_TEMP=."
+          CARGO_TARGET_DIR="$RUNNER_TEMP/r2" cargo build --release --locked --offline -p nexa
+          sha256sum "$RUNNER_TEMP/r2/release/nexa" | tee "$RUNNER_TEMP/hash2.txt"
+      - name: Compare hashes (same-host repeat; NOT an independent rebuild)
+        run: |
+          h1=$(cut -d' ' -f1 "$RUNNER_TEMP/hash1.txt")
+          h2=$(cut -d' ' -f1 "$RUNNER_TEMP/hash2.txt")
+          echo "build1=$h1"; echo "build2=$h2"
+          test "$h1" = "$h2"
+
+  sanitizers:
+    name: Sanitizers (generated-C ASan/UBSan/LSan harnesses)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # LeakSanitizer on by default; individual in-tree harnesses that opt
+      # out (process-lifetime UI arenas) say so explicitly in their code —
+      # see docs/release/REPRODUCIBLE_BUILDS.md.
+      ASAN_OPTIONS: "detect_leaks=1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - name: Generated-C sanitizer suites (nexa-codegen-c)
+        run: cargo test --locked --offline -p nexa-codegen-c

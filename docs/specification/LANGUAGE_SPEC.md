@@ -41,7 +41,7 @@ Keywords are globally reserved: `as async await break const continue defer else 
 
 ### 2.5 Formatting
 
-`nexa fmt` uses four-space indentation, braces on declaration/control-flow lines, one item per line, trailing commas in multiline lists, spaces around binary operators, no spaces around postfix operators or `::`/`.`, and exactly one blank line between top-level items. Formatter does not alter comments or literal contents. It emits canonical surface syntax and final newline. Formatting is semantics-preserving; conversion that cannot represent a construct in the requested surface fails with a source-located diagnostic and changes no file.
+`nexa fmt` uses four-space indentation, braces on declaration/control-flow lines, one item per line, trailing commas in multiline lists, spaces around binary operators, no spaces around postfix operators or `::`/`.`, and exactly one blank line between top-level items. Formatter does not alter comments or literal contents. It emits canonical surface syntax and final newline. Formatting is semantics-preserving; conversion that cannot represent a construct in the requested surface fails with a source-located diagnostic and changes no file. **Whole-file `nexa fmt` qualifier (Phase 12B / PD-10, 2026-12-25):** whole-file canonical printing is AST-based and cannot preserve comments (`OQ-EDT-01` OPEN); the CLI therefore *refuses* to format any file containing comments (non-zero exit, file untouched) rather than deleting them. The no-alter guarantee above applies to comment-free whole-file formatting and to localized trivia-preserving formatting (LSP/agent, ADR-0042), which preserves comments byte-for-byte.
 
 ## 3. Compilation, runtime, target-independent semantics
 

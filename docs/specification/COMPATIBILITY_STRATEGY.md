@@ -67,7 +67,7 @@ To avoid Kotlin/Compose/Gradle-style opaque version conflicts, Nexa defines a ma
 
 ## 6. Phase 11 Compatibility & Migration Tools (Workstream 8, normative)
 
-> **Status:** Phase 11A design-only (2026-12-24). Normative contract for Phase 11 implementation sub-milestone 11E. **No migration tool or extended compatibility CLI is implemented yet.**
+> **Status:** Phase 11A design (2026-12-24); compatibility & migration tools implemented in 11E (`nexa compat`, `nexa migrate`; see `reports/PHASE_11_11E_REPORT.md`). **12B reconciliation (2026-12-25):** the original “design-only / not implemented yet” banner predated implementation and is superseded by this note; normative text below is unchanged. `OQ-CMP-01/02` remain OPEN.
 
 Phase 11 Workstream 8 operationalizes the six compatibility axes of §1 through concrete, auditable tools covering all six required elements: language version compatibility checks, package compatibility metadata, adapter compatibility, migration diagnostics, deprecation warnings, and deterministic reversible automated migration.
 

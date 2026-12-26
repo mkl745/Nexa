@@ -1559,6 +1559,21 @@ fn cmd_fmt(opts: &GlobalOpts) -> ExitCode {
         emit_diagnostics(&result.diagnostics, &sources, opts.diag_format);
         return ExitCode::from(1);
     }
+    // Phase 12B / PD-10 (plan B-2): whole-file canonical printing is
+    // AST-based and cannot preserve comments (OQ-EDT-01). Never silently
+    // delete them — refuse in every mode and leave the file untouched.
+    // Localized formatting (LSP/agent via nexa-edit) preserves comments
+    // and remains the comment-safe path (ADR-0042).
+    let comment_count = count_source_comments(&source);
+    if comment_count > 0 {
+        eprintln!(
+            "nexa: refusing to format {}: whole-file formatting would delete {comment_count} comment(s) \
+             (whole-file comment preservation is not yet implemented, OQ-EDT-01); \
+             use LSP/agent localized formatting, which preserves comments",
+            input.display()
+        );
+        return ExitCode::from(1);
+    }
     let formatted = match nexa_format::format_program(&result.program, surface) {
         Ok(f) => f,
         Err(_) => {
@@ -1585,6 +1600,24 @@ fn cmd_fmt(opts: &GlobalOpts) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Counts `//`, `///`, and (nested) `/* */` comments in `source` via lexer
+/// token-leading trivia, so comment-like text inside string/char/bytes
+/// literals is (correctly) not counted. Used by `cmd_fmt` fail-closed gate.
+fn count_source_comments(source: &str) -> usize {
+    let lexed = nexa_lexer::lex(nexa_source::FileId(0), source);
+    lexed
+        .tokens
+        .iter()
+        .flat_map(|token| token.leading.iter())
+        .filter(|trivia| {
+            matches!(
+                trivia,
+                nexa_token::Trivia::LineComment(_) | nexa_token::Trivia::BlockComment(_)
+            )
+        })
+        .count()
 }
 
 fn cmd_new(cmd: &str, opts: &GlobalOpts) -> ExitCode {

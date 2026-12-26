@@ -100,6 +100,11 @@ export PATH=/tmp/rust100/rust/bin:$PATH
 export CARGO_HOME=/tmp/cargo-home100
 # This toolchain has no bundled lld, so force the system ld.
 export RUSTFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"
+# REQUIRED too: rustdoc compiles doctests WITHOUT inheriting RUSTFLAGS, so
+# the same linker override must be exported via RUSTDOCFLAGS or every
+# doctest that links fails with "the self-contained linker was requested,
+# but it wasn't found" (observed in Phase 12A on runtime/nexa-async).
+export RUSTDOCFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"
 
 rustc --version    # rustc 1.100.1 (20ddd0171 2026-11-25)
 rustdoc --version
@@ -141,6 +146,7 @@ CI parity check (formatting and lints must be clean under 1.100.1 too):
 ```bash
 export PATH=/tmp/rust100/rust/bin:$PATH CARGO_HOME=/tmp/cargo-home100
 export RUSTFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"
+export RUSTDOCFLAGS="-C link-self-contained=no -C linker=cc -C link-arg=-fuse-ld=bfd"
 cargo build --offline -p nexa
 cargo test --offline --workspace --doc
 ```

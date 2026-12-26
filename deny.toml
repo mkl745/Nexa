@@ -1,0 +1,50 @@
+# cargo-deny configuration — Nexa supply-chain gate (Phase 12B machinery, PD-6).
+# Policy: workspace + vendored path dependencies only. The workspace has ZERO
+# registry-sourced crates (53 packages in Cargo.lock, 0 `source =` lines);
+# any registry/git source appearing in the lockfile must fail this gate.
+# License allow-list derived from `cargo metadata` at 12B (see
+# docs/release/REPRODUCIBLE_BUILDS.md). Schema targets cargo-deny 0.22.x
+# (pinned in .github/workflows/release-gates.yml).
+
+[advisories]
+# RustSec advisory DB (fetched by CI runners; unreachable from the offline sandbox).
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "warn"
+# 0.22 schema: these are scopes, not lint levels. "all" = fail on any match;
+# the two known informational notices are ignored explicitly below.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # Vendored text-stack crates are unmaintained upstream (informational
+    # only; no vulnerability, no patched release). Pinned offline copies;
+    # revisit in the 12D findings register / post-RC text-stack upgrade
+    # (alternatives: harfrust, skrifa). Expiry forces re-review.
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (informational); vendored pin, no vuln; revisit 12D/post-RC", expiry = "2027-12-25" },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+]
+# NOTE: vendored unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0 and
+# unicode-normalization 0.1.23 declare the deprecated "MIT/Apache-2.0"
+# expression. No [[licenses.clarify]] entries are used: if cargo-deny
+# rejects the deprecated form, its diagnostic prints the file hashes
+# needed for clarification — add entries then, deliberately.
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = []
+allow-git = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+highlight = "all"

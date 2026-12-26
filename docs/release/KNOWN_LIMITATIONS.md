@@ -771,7 +771,7 @@ documented limitations and open questions:
 Phase 11D implements `compiler/nexa-edit` (all 7 semantic editing operations, lossless token-trivia overlay, ADR-0009/ADR-0034 gates, and `TxStore`-backed apply/rollback) and wires all 21 Agent API methods (including `edit/refactor`, `patch/preview`, `patch/apply`, `patch/rollback`, `symbols/changed(baseline_tx_id)`, and NACR `build/incremental(repair="suggest"|"syntax")`) behind `nexa agent serve --allow-writes`. Honest documented limitations and boundaries:
 
 - **Frozen front end untouched (`nexa-parser`, `nexa-sema`, `nexa-hir`).** `nexa-edit` builds `LosslessSourceIndex` read-only over `nexa-lexer`, `nexa-parser`, and `nexa-sema` (`ADR-0042 §2`).
-- **Whole-file `nexa fmt` still drops comments (`OQ-EDT-01` remains OPEN).** `compiler/nexa-format` is intentionally unmodified in 11D; `format_affected_region` in `nexa-edit` preserves 100% of comments and literals for localized formatting, while whole-file `nexa fmt` remains unchanged until `OQ-EDT-01` is resolved.
+- **Whole-file `nexa fmt` still drops comments (`OQ-EDT-01` remains OPEN).** `compiler/nexa-format` is intentionally unmodified in 11D; `format_affected_region` in `nexa-edit` preserves 100% of comments and literals for localized formatting, while whole-file `nexa fmt` remains unchanged until `OQ-EDT-01` is resolved. **12B addendum (PD-10, 2026-12-25):** the CLI now *refuses* to whole-file-format any file containing comments (all modes, non-zero exit, file untouched) instead of silently deleting them; the internal AST printer is unchanged and comment-preserving whole-file formatting remains future work. `OQ-EDT-01` is mitigated at the CLI boundary, **not** resolved.
 - **`extract_function` scope & ADR-0034 Core fences (`OQ-EDT-02` remains OPEN).** `extract_function` supports pure synchronous Copy / explicit-borrow slices in Compact and Pro surfaces. Slices touching `State<T>`, `Shared`, `Mutex`, `RefCell`, `LocalCell`, `Box`, ownership-sensitive modes or non-Copy types, `async fn`/`.await`, `defer`, `return`/`break`/`continue`/`?`, UI `component` (`state`/`view`), `extern` blocks, multi-return borrow origins (`E0411`), or `unsafe` fail closed with `AGT_CORE_WRITE_GATED` (`-32006`) or `AGT_TIER3_BLOCKED` (`-32008`).
 - **Conservative `T1` vs `T2` tiering on declarations.** Adding a private (non-`pub`) declaration is `T1`; adding a `pub` declaration, renaming a symbol, or changing a type is `T2` and requires explicit `approved: true` or non-empty `approval_token` (`AGT_APPROVAL_REQUIRED`, `-32007`). `T3` edits (`extern "C"` / `#[repr(C)]` rename, `unsafe`, raw pointers, builtins, security-sensitive code) are always hard-blocked (`AGT_TIER3_BLOCKED`, `-32008`) even when an approval token is supplied.
 - **Manual user-edit protection on rollback.** `patch/rollback` and `rollback_workspace_transaction` verify current file SHA-256 against the recorded post-image digest before restoring; any post-apply manual user edit causes fail-closed refusal (`AGT_PREIMAGE_MISMATCH`, `-32009`) with user edits preserved untouched.
@@ -950,3 +950,37 @@ and downstream release/dependency gates.
 The full seven-criteria evidence table, 11A–11H commit matrix, historical and
 current CI ledgers, reproduction commands, and Phase 12 handoff gates are in
 `reports/PHASE_11_REPORT.md`.
+unsupported surfaces are enumerated in
+  `docs/release/SUPPORTED_FEATURES.md` and
+  `docs/release/COMPATIBILITY_MATRIX.md`. Out-of-scope items (native
+  renderers beyond Android-emulator Canvas, public registry,
+  Wasmtime/WASI execution, LLVM/Cranelift, physical-device claims) must
+  never be described as supported.
+- **Memory-safety claim scope (PD-2).** Only an ownership/borrowing
+  checked safe-subset is claimed; fenced Core debts (P0.1 enum match,
+  P0.2 owned events, P0.3 one-shot closures, P1.1 partial moves, retained
+  `E0920` gates) are explicit non-claims. See
+  `docs/specification/SECURITY_MODEL.md` §7.
+- **Wasmtime / LLVM (PD-4/PD-5).** Wasmtime/WASI 0.3 execution remains
+  unavailable (`E0846`); Backend-0 (C11) is the sole RC backend and the
+  ROADMAP LLVM line is post-RC.
+- **Whole-file `nexa fmt` (PD-10 / B-2).** CLI refuses commented input
+  (see 11D addendum above); `OQ-EDT-01` remains OPEN.
+- **`OQ-ALLOC-01` — authoritative register entry (created 12B).** Heap
+  allocation profiling: `nexa profile heap` returns `E0847` (exit 1);
+  no heap profiler is advertised as functional. Owner: runtime profiler.
+  Next action: design an opt-in allocation hook with verification before
+  any heap-profiling claim (Phase 12 feature gate remains). Status: OPEN
+  (deferred); created here to satisfy the Phase 11 §15 register gap —
+  no resolution is implied.
+- **`OQ-UI-16` two-level note (reconciled wording, status OPEN).**
+  ADR-0020 / `STATE_MODEL.md` §14 resolve the erased-closure
+  representation at design level (Option C, generation-checked handles);
+  the native Backend-0 closure ABI implementation remains open
+  (`UI_LANGUAGE.md` §12). Citations must say which level they mean.
+- **Historical evidence gaps (PD-8).** `reports/PHASE_10_5_REPORT.md` does
+  not exist (closure evidence is the `PHASE_10_5{B..J}` reports +
+  `CORE_DEBT_PLAN.md`); do not cite the missing file. The 11E exact final
+  workspace test total is unrecoverable (no logs retained); the 11F
+  1,178/112 → 1,205/117 delta stands as recorded. Two files share the
+  number ADR-0035 — always cite full filenames.

@@ -1,4 +1,4 @@
-# Nexa Registry Protocol & Trust Model (Phase 11 — Workstream 6, Design-Only, normative)
+# Nexa Registry Protocol & Trust Model (Phase 11 — Workstream 6, normative; local client & conformance harness implemented, no public service)
 
 > **Document Status:** Normative protocol and trust-model specification (2026-12-24); local client & protocol conformance harness implemented in Phase 11E/11G (2026-12-26). **No public registry service exists or is operated.**
 > **HONESTY BANNER:** **No public Nexa registry service has been created, deployed, operated, or authorized, and no packages have been published.** Operating a public registry or publishing public packages/services requires separate explicit authorization per Master Prompt Phase 11 Workstream 6 and Contract §9.

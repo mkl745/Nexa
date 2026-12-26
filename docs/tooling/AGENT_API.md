@@ -515,6 +515,14 @@ Every query method in §4 and §5 MUST obey these hard rules:
 | **OQ-AGT-02** | What deterministic syntax for `symbol_id` remains maximally stable across insertions earlier in the same file (content-hash fingerprint vs structural path + span)? | v1 specifies canonical qualified name + path + span anchor (`sym:<mod>::<name>@<path>:<start_byte>`) plus explicit `qualified_name` lookup so edits outside a declaration never break symbol queries. | Phase 11B implementation & fuzz testing |
 | **OQ-AGT-03** | How should in-memory unsaved editor buffers (`changed_files` overlay in `diag/check`) interact with on-disk `.nexa/agent-tx/` pre-image SHA-256 digests during `patch/preview` and `patch/apply`? | v1 requires `patch/preview` and `patch/apply` to verify explicit `preimage_sha256` against either the supplied buffer digest or disk content; silent disk overwrite of dirty buffers is forbidden. | Phase 11D/11F (LSP + Agent buffer sync design) |
 
+> **12B wording reconciliation (2026-12-25):** the Phase 11A plan table
+> phrases `OQ-AGT-02` around stable *symbol identity policy* and
+> `OQ-AGT-03` around *unsaved-buffer/pre-image interaction*; the rows above
+> phrase the same open questions as `symbol_id` syntax stability and
+> overlay-vs-pre-image verification. Both wordings are preserved here as
+> the same OPEN questions; no protocol change is made in 12B (see
+> `docs/release/CLAIM_MATRIX.md`).
+
 ---
 
 ## 7. Acceptance criteria for Phase 11B / 11D implementation
