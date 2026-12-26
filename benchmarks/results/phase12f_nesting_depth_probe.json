@@ -1,0 +1,43 @@
+{
+  "binary": {
+    "abort_message_tail": "fatal runtime error: stack overflow, aborting",
+    "boundary": {
+      "aborts": 5,
+      "depth": 2682,
+      "repeats": 10
+    },
+    "ceiling": 65536,
+    "highest_ok_depth": 2681,
+    "lowest_abort_depth": 2682,
+    "path": "/home/user/Nexa/target/release/nexa",
+    "protocol": "binary search over `nexa check` on nested parentheses; 1 probe per step"
+  },
+  "corpus": {
+    "deepest": [
+      {
+        "depth": 12,
+        "path": "compiler/nexa-hir/tests/fixtures/ui/v03_todo_list.nx"
+      },
+      {
+        "depth": 11,
+        "path": "compiler/nexa-hir/tests/fixtures/ui/v05_accordion.nx"
+      },
+      {
+        "depth": 11,
+        "path": "compiler/nexa-hir/tests/fixtures/ui/v04_chooser.nx"
+      },
+      {
+        "depth": 10,
+        "path": "compiler/nexa-hir/tests/fixtures/ui/v10_gallery.nx"
+      },
+      {
+        "depth": 10,
+        "path": "compiler/nexa-hir/tests/fixtures/ui/v02_notes.nx"
+      }
+    ],
+    "files": 40,
+    "max_depth": 12
+  },
+  "schema_version": 1,
+  "tool": "tools/security/nesting_depth_probe.py"
+}

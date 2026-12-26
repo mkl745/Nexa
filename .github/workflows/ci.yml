@@ -26,6 +26,11 @@ jobs:
           python3 tools/security/test_unsafe_inventory.py
           python3 tools/security/unsafe_inventory.py --check
 
+      - name: Parser nesting depth probe self-test and corpus report (Phase 12F, PD-14)
+        run: |
+          python3 tools/security/test_nesting_depth_probe.py
+          python3 tools/security/nesting_depth_probe.py --corpus
+
       - name: Sanitizer evidence + LSan-suppression self-test and gate (Phase 12E)
         run: |
           python3 tools/verify/test_sanitizer_evidence.py

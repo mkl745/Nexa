@@ -347,3 +347,116 @@ tolerance"), and the tolerance is honest about what it can and cannot resolve:
 3. Any future `HW-DEV-STD` or device profile needs its own tolerance table —
    the bands above are calibrated to `SB-2C4G` noise and must not be copied to a
    quiet dedicated runner, where they would be far too loose.
+
+## 7. PD-14 escalation evaluation (the security question 12F makes decidable)
+
+PD-14 keeps finding **F-12D-04** (frozen parser has no nesting-depth limit, so a
+deeply nested expression aborts the process) at **Medium**, and records a
+testable escalation trigger. 12F is the phase where that trigger can be tested,
+so it is tested here with a measurement tool rather than an opinion:
+`tools/security/nesting_depth_probe.py` (9 unit tests, run from `ci.yml`).
+
+### 7.1 The trigger, restated as four questions
+
+Per PD-14, F-12D-04 becomes **High** and 12D is re-statused **BLOCKED-PD-3** if
+12F finds a **long-running/network path that reaches deep nesting in a
+non-crafted way**, evaluated against:
+
+1. **non-crafted reachability** — can ordinary code reach the abort depth?
+2. **silent acceptance** — does the tool report success while failing?
+3. **soundness impact** — can a rejected/partial tree still produce code?
+4. **DoS on a supported long-running surface** — can it be triggered on LSP or
+   `agent serve` without local write access?
+
+### 7.2 Evidence
+
+**Measurement (this phase, `target/release/nexa` at `68df7f2`, artifact
+`benchmarks/results/phase12f_nesting_depth_probe.json`):**
+
+| Quantity | Value |
+|---|---|
+| Highest nesting depth that passes | **2 681** |
+| Lowest nesting depth that aborts | **2 682** (exit −6 / SIGABRT, `fatal runtime error: stack overflow, aborting`) |
+| Boundary stability at depth 2 682 | **3–8 of 10–12 probes abort** — the boundary is **ASLR-dependent, not a fixed number** |
+| Deepest **non-crafted** source in the tree | **12** levels (`compiler/nexa-hir/tests/fixtures/ui/v03_todo_list.nx`) |
+| Corpus size scanned | 40 `.nx` files, 1,416 lines total; next deepest 11, 11, 10, 10 |
+| Deepest **generated** file | 4 levels (`examples/interop/mathkit/generated/mk_mathkit.nx`) |
+| Margin | ≈ **223×** below the abort threshold |
+| Debug build (12D, retained) | 512 levels pass / 640 abort on the 8 MiB main stack |
+| Artifacts written by an aborting run | **none** |
+
+**1. Non-crafted reachability — negative.** The parser survives 2,681 levels;
+real code in this repository peaks at 12. Reaching the threshold requires a
+generator or a person deliberately emitting hundreds of nested parentheses.
+Code that Nexa itself generates (NIDL bindings, C interop shims) nests 4 deep,
+because generated expressions mirror the source expression they came from.
+
+**2. Silent acceptance — negative.** Across repeated boundary probes there is no
+run that both printed `check passed` and emitted an overflow: either the check
+passes cleanly or the process aborts with a `stack overflow` message and a
+non-zero status (SIGABRT). The failure is loud, if uninformative — that is the
+documented limitation.
+
+**3. Soundness impact — negative.** The abort happens during parsing / AST drop,
+before any HIR lowering or codegen; an aborting run produces **no artifacts**
+(verified by directory diff). There is no path where a partially-nested tree is
+compiled, so this is an availability defect, not a correctness or memory-safety
+defect. No diagnostic is emitted, which is what PD-11/12D already record.
+
+**4. DoS on a supported long-running surface — not reachable without local
+write.** The two long-running surfaces are `nexa lsp` (stdio, editor-spawned)
+and `nexa agent serve` (network):
+
+* the agent's **frame** parser is bounded — `MAX_JSON_DEPTH = 64`,
+  `MAX_REQUEST_LINE_BYTES = 1 MiB`
+  (`compiler/nexa-agent/src/json.rs`) — so the network-facing parser cannot be
+  driven into deep nesting at all;
+* reaching the *source* parser over the agent requires a deep `.nx` file to
+  **already exist in the workspace**, and the session's write methods are gated
+  off by default (`read_only`; `allow_writes` is required for
+  `patch/preview|apply|rollback` — 12C). An attacker who can write that file
+  already has local file-write access, i.e. more capability than the DoS;
+* LSP parses the developer's own buffers, and the deepest buffer this repository
+  contains is 12 levels;
+* the worst outcome is a process abort that the editor or agent client restarts.
+  Availability of a local dev service, not of a deployed service — Nexa ships no
+  service that compiles untrusted source (PD-1 is source-only).
+
+### 7.3 Verdict
+
+**The PD-14 escalation trigger did NOT fire.** Therefore:
+
+* **F-12D-04 stays Medium**; no reclassification.
+* **12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`**; not re-statused.
+* **PD-11 (frozen front end) is preserved**; no distance-freeze-lift was taken
+  and no parser edit was made in 12F.
+* **12E-2 remains BLOCKED**; no Core-debt work was attempted.
+
+This is a *decision with evidence*, not a deferral: the numbers above are
+reproducible with
+`python3 tools/security/nesting_depth_probe.py --nexa target/release/nexa --corpus --json`,
+and the corpus half of it now runs in CI on every push.
+
+### 7.4 What the evaluation added to the record
+
+1. **The abort depth is not a fixed constant.** On the release binary it is
+   ~2,682 for the main thread and the last few levels flip run-to-run under
+   ASLR (measured 3/12, 5/10, 8/10 abort at the boundary depth). Any future
+   "aborts above N" statement must say which binary, which stack size, and that
+   N is approximate.
+2. **Release is ~4–5× more tolerant than debug** (2,681 vs 512 levels at 8 MiB),
+   so the shipped binary's margin is larger than the debug-build figure 12D
+   quoted. Both are recorded; neither is a safety guarantee.
+3. **A reproducible probe exists now**, so 12H can re-run the check instead of
+   re-reading a report.
+
+### 7.5 Residual risk (unchanged in kind, now quantified)
+
+A user who pastes or generates a many-hundred-level nested expression loses the
+compiler invocation with an abort and no diagnostic. Severity stays **Medium**
+because exploitability requires crafted input and yields availability loss only.
+**What would change this verdict:** (a) evidence that a generator in the
+toolchain (adapter, bindings, formatter) can emit source hundreds of levels
+deep from ordinary input; (b) any service that compiles untrusted source
+(PD-1 would have to change); (c) a network path that reaches the source parser
+without a pre-existing workspace file. None holds at `68df7f2`.
