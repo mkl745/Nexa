@@ -21,6 +21,21 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # Phase 12C: cheap, dependency-free gate that keeps the pinning/privilege
+  # invariants from regressing. It fails if any `uses:` reference is not a
+  # full 40-char commit SHA, if a workflow has no `permissions:` (top-level
+  # or per job), or if `pull_request_target` appears.
+  workflow-hygiene:
+    name: Workflow supply-chain hygiene (SHA pins + least privilege)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Gate self-tests
+        run: python3 .github/scripts/test_check_workflow_pinning.py
+      - name: Enforce SHA pins and `permissions:` on every workflow
+        run: python3 .github/scripts/check_workflow_pinning.py
+
   supply-chain:
     name: Supply chain (cargo audit + cargo deny)
     runs-on: ubuntu-latest
@@ -38,9 +53,12 @@ jobs:
         run: |
           cargo install cargo-deny --version 0.22.3 --locked > /tmp/deny-install.log 2>&1 || { msg=$(tail -n 60 /tmp/deny-install.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo-deny install failed::$msg"; tail -n 40 /tmp/deny-install.log; exit 1; }
           cargo deny --version
-      - name: Install cargo-audit (latest compatible; version logged, pinning deferred to 12C)
+      # Phase 12C: exact pin (was "latest compatible"), matching the
+      # cargo-deny pin policy. 0.23.0 is the release the unpinned gate
+      # resolved before the pin; a version bump is a reviewable change.
+      - name: Install cargo-audit (pinned 0.23.0)
         run: |
-          cargo install cargo-audit --locked > /tmp/audit-install.log 2>&1 || { msg=$(tail -n 60 /tmp/audit-install.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo-audit install failed::$msg"; tail -n 40 /tmp/audit-install.log; exit 1; }
+          cargo install cargo-audit --version 0.23.0 --locked > /tmp/audit-install.log 2>&1 || { msg=$(tail -n 60 /tmp/audit-install.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error title=cargo-audit install failed::$msg"; tail -n 40 /tmp/audit-install.log; exit 1; }
           cargo audit --version
       - name: Dependency audit (RustSec advisories on Cargo.lock)
         run: |

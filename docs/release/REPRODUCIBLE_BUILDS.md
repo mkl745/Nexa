@@ -1,9 +1,11 @@
 # Reproducible Builds & Release Machinery
 
 > **Document status:** Created in Phase 12B (2026-12-25) as PD-6/PD-7
-> machinery setup. **Status: machinery defined; CI evidence from branch
-> runs.** No binary is published (PD-1 source-only RC). Full evidence
-> sign-off belongs to 12C/12H (`reports/PHASE_12_12B_REPORT.md` §6).
+> machinery setup; **12C (2026-12-26) completed action pinning + the
+> secret scan (§7.1, §8) and is adding measured build/output evidence.**
+> **Status: machinery defined; CI evidence from branch runs.** No binary
+> is published (PD-1 source-only RC). Full evidence sign-off belongs to
+> 12C/12H (`reports/PHASE_12_12C_REPORT.md`).
 > **Related:** `docs/release/PHASE_12_DECISIONS.md` (PD-6, PD-7),
 > `.github/workflows/release-gates.yml`, `deny.toml`,
 > `.github/scripts/sbom_from_metadata.py`.
@@ -104,5 +106,52 @@ Third-party actions are pinned to full commit SHAs (tag recorded in a
 trailing comment). At 12B: all `release-gates.yml` actions plus every
 `dtolnay/rust-toolchain@master` use (previously a mutable ref) are
 SHA-pinned. Remaining major-version tags in `ci.yml`/`android-9g.yml`
-(`actions/checkout@v4` etc.) are inventoried as a 12C completion item —
-this document does not claim they are pinned.
+(`actions/checkout@v4` etc.) were inventoried as a 12C completion item.
+
+### 7.1 12C completion: every workflow reference is SHA-pinned
+
+All 39 external action references across `ci.yml`, `android-9g.yml` and
+`release-gates.yml` are now pinned to full commit SHAs with the tag kept in
+a trailing comment for review:
+
+| Action | Pin | Replaces |
+|---|---|---|
+| `actions/checkout` | `11d5960a326750d5838078e36cf38b85af677262` | `@v4` (×14) |
+| `actions/setup-python` | `a26af69be951a213d495a4c3e4e4022e16d87065` | `@v5` |
+| `actions/setup-java` | `cf277c60eb25467037889841efdb72551f06f6c3` | `@v4` (×3) |
+| `actions/upload-artifact` | `ea165f8d65b6e75b540449e92b4886f43607fa02` | `@v4` (×5) |
+| `actions/download-artifact` | `d3f86a106a0bac45b974a628896c90dbdf5c8093` | `@v4` (×2) |
+| `android-actions/setup-android` | `9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407` | `@v3` (×2) |
+| `gradle/actions/setup-gradle` | `48b5f213c81028ace310571dc5ec0fbbca0b2947` | `@v4` |
+| `reactivecircus/android-emulator-runner` | `a421e43855164a8197daf9d8d40fe71c6996bb0d` | `@v2` (×2) |
+| `dtolnay/rust-toolchain` | `d915a31d3cb64096b97269d1c7dd6373c82e7d31` | `@master` (×9, 12B) |
+
+Tags annotated `vN` are GitHub *annotated* tags (e.g. `gradle/actions@v4`,
+`reactivecircus/android-emulator-runner@v2`); the table records the
+**commit** the tag dereferenced to, which is what the workflow now
+references.
+
+This is enforced, not just documented: `.github/scripts/check_workflow_pinning.py`
+fails if any `uses:` reference is not a 40-hex SHA (or a `sha256:` digest for
+a container action), if a workflow declares no `permissions:` (top-level or
+per job), or if `pull_request_target` appears. The `workflow-hygiene` job in
+`release-gates.yml` runs it together with
+`.github/scripts/test_check_workflow_pinning.py` (9 tests). Fail-before /
+pass-after at the 12C change: **24 violations** against the pre-12C
+workflows → **0 violations, 39 pinned references** after.
+
+## 8. Secret scan (12C)
+
+A repository-wide credential scan (1213 text files; private-key blocks, AWS
+key IDs, GitHub/Slack/npm/Google token shapes, `key/secret/password/token =
+"…"` assignments) found **5 candidate matches, all intentional synthetic
+fixtures**: 3 truncated PEM blocks used by the agent redaction tests
+(`compiler/nexa-agent/src/security.rs`, `tests/protocol_security.rs`,
+`compiler/nexa/tests/agent_e2e_stdio.rs`), 1 `local-test-signing-secret-v1`
+string in a `nexa-pkg` mirror-trust test, and 1 report line quoting those
+tests. No real credential, no `.env`, no keystore/`*.jks`, no `id_rsa*`
+file is present. No secret is referenced from any workflow: the release
+gates use only the default `GITHUB_TOKEN` scope and no `secrets.*` context.
+This is a repo-content scan, not a secret-scanning service; history rewriting
+is neither performed nor implied.
+
