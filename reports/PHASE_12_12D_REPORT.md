@@ -663,16 +663,40 @@ that touch Rust code).
 | Workflow | Head | Result |
 |---|---|---|
 | Nexa CI (`ci.yml`: docs+links+unsafe-inventory gate, MSRV 1.97.0 fmt/clippy/tests, OQ-1 1.100.1 build/fmt/clippy/tests/doctests, interop) | `5720bac` | **success** |
-| Android 9G Integration | `5720bac` | **success** |
+| Android 9G Integration | `5720bac` | **success** (this is the head that contains **every** 12D code change) |
 | Nexa Release Gates (audit, `cargo deny` with the reviewed `deny.toml`, SBOM, checksum, reproducibility) | `5720bac` | success |
 | Nexa CI on `751ef9e` (step 4) | `751ef9e` | **failure** — clippy `-D warnings` on the new harness (dead helper, `manual_is_multiple_of`, unused counter); fixed in `5720bac`, re-verified green. Recorded here rather than quietly dropped. |
 
 The docs job now executes `python3 tools/security/test_unsafe_inventory.py`
 and `... --check`, so the inventory gate is live on every push and PR.
 
+**Android 9G anomaly, recorded rather than smoothed over.** On the docs-only
+heads after `5720bac`, the API-35 emulator job failed at the step "Boot
+emulator, install APK, launch and verify" with:
+
+```
+Enter did not dispatch a focused 9D on_click
+… NEXA_UI_OK nodes=6 dl_cmds=7 text_cmds=4 … focus_cmds=1 sema_diags=0 nav_depth=2
+… NEXA_PIXEL_OK api=35 width=320 height=480 visible_pixels=3956 …
+```
+
+i.e. the app launched, rendered and dispatched focus, but the injected Enter key
+produced no `on_click`. The APK-building jobs stayed green, API 26/30/31 matrix
+jobs stayed green on the same run, and the **identical sources** were green on
+`5720bac`. Classification: an `adb`-input **timing flake in the emulator step**,
+not a 12D regression — 12D's only `nexa-ui-android` change is a lint attribute
+pair that is semantically a no-op, and that change was already present in the
+green run.
+
+Stated as a limit: I could **not** re-verify it. `gh run rerun` refused ("cannot
+be rerun; its workflow file may be broken") and `gh workflow run` returns 403
+for this token, so the flake verdict is inference from the evidence above, not a
+green re-run. Handed to **12G** (owner of platform evidence; PD-9 still blocks
+any device claim) with the exact signature. 12D makes **no** Android claim.
+
 Each docs-only follow-up commit on this branch (`debc055`, `c55b151`, and the
-commit that adds this paragraph) re-ran the same workflows and was green before
-the next one landed; per-commit evidence is the Actions history for the branch.
+commits after them) re-ran the same workflows; Nexa CI and Release Gates were
+green each time. Per-commit evidence is the Actions history for the branch.
 Release Gates is where the reviewed `deny.toml` (kept ignores + expiry) is
 executed against the live RustSec database — it passed, which is the executing
 half of §8.1's evidence-based review.
@@ -713,6 +737,7 @@ half of §8.1's evidence-based review.
 | F-12D-07 defensive char-boundary slicing in `nexa-db::Statement::prepare` | 12E | only if that path is ever touched |
 | F-12D-08 expiry re-review of the two `deny.toml` ignores | 12H | **2027-12-25** (cargo-deny fails automatically) |
 | `nexa_http::server::read_request` in the fuzz loop | 12E | needs a test-visible parse entry point |
+| Android 9G API-35 "Enter did not dispatch a focused 9D on_click" flake | 12G | flaked on docs-only heads after a green `5720bac`; could not be re-run here (rerun refused, dispatch 403) — see §10.4 |
 
 ### 11.3 What 12D could **not** verify in this environment (do not claim it)
 
