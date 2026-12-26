@@ -446,7 +446,8 @@ tests green, runtime crates 163 tests green (§7).
 | `88ddc0b` | Core-debt matrix (§4) + gated LSan inventory: `tools/verify/sanitizer_evidence.py`, baseline, `docs/release/SANITIZER_EVIDENCE.md`, 9 self-tests, CI step (§5) |
 | `c64a3b2` | Compiler-correctness evidence (§6) + NFR-MNT-03 gate `diagnostic_contract.rs` + cache-invalidation gate `build_cache_cli.rs` |
 | `d8681de` | Runtime-reliability evidence (§7) + bounded-soak configurability with the recorded 100,020-request run |
-| _this commit_ | Status, 12E-2 blocking, leftovers, tests, gates, handoff (§8–§13) |
+| `f226cde` | Status, 12E-2 blocking, leftovers, tests, gates, handoff (§8–§13) |
+| `e0ec62e` | CI evidence for all five heads (§12.1.1) |
 
 ## 12. Gates, limitations and non-claims
 
