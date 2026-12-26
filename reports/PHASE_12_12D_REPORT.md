@@ -651,13 +651,26 @@ Lint/format gates re-run after the last code change, with the CI scoping:
 | `751ef9e` | 4 | Fuzz harness (R-9) + F-12D-05 lexer fix with regression test |
 | `386bd3d` | 5 | 12B leftovers: `deny.toml` review + Studio flake fix |
 | `642c1b2` | 6 | Boundary review + workflow security + OQ-PRV-04 confirmation |
-| (final) | 7 | Register (§9), counts (§10), handoff (§11) |
+| `5720bac` | 7 | Register (§9), counts (§10), handoff (§11), clippy fixes in the fuzz harness |
+| `debc055` | 7b | Report arithmetic corrected against `unsafe_baseline.json` (class split, per-crate totals, lint posture) |
 
 No force-push, no history rewrite, no frozen-stage edit, no new dependency
 (`Cargo.lock` unchanged — verified by `git diff --stat` on the three commits
 that touch Rust code).
 
-### 10.4 Gate table (plan §5.3 "Verify")
+### 10.4 CI evidence (GitHub Actions on this branch)
+
+| Workflow | Head | Result |
+|---|---|---|
+| Nexa CI (`ci.yml`: docs+links+unsafe-inventory gate, MSRV 1.97.0 fmt/clippy/tests, OQ-1 1.100.1 build/fmt/clippy/tests/doctests, interop) | `5720bac` | **success** |
+| Android 9G Integration | `5720bac` | **success** |
+| Nexa Release Gates (audit, `cargo deny` with the reviewed `deny.toml`, SBOM, checksum, reproducibility) | `5720bac` | success |
+| Nexa CI on `751ef9e` (step 4) | `751ef9e` | **failure** — clippy `-D warnings` on the new harness (dead helper, `manual_is_multiple_of`, unused counter); fixed in `5720bac`, re-verified green. Recorded here rather than quietly dropped. |
+
+The docs job now executes `python3 tools/security/test_unsafe_inventory.py`
+and `... --check`, so the inventory gate is live on every push and PR.
+
+### 10.5 Gate table (plan §5.3 "Verify")
 
 | Verify item | Status |
 |---|---|
