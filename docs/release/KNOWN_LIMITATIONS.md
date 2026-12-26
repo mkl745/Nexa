@@ -513,9 +513,24 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
 - **No platform font stacks.** The MVP 4 stack is the bundled Noto set only;
   hosts must not substitute system fonts for measured text (they would break
-  the parity claim). U+2212 (minus sign) is unmapped in the stack and yields
-  a labelled placeholder glyph, not a substitution; emoji/CJK faces are absent
-  (OQ-TXT-03, TXT-R-08 typed errors).
+  the parity claim). U+2212 (minus sign) is unmapped in the stack; emoji/CJK
+  faces are absent (OQ-TXT-03, TXT-R-08 typed errors).
+  **Surface behaviour verified 2026-12-26 (Phase 12G, per plan §5.6 item 5):**
+  what an uncovered codepoint *does* depends on which surface you are looking
+  at, and the earlier "yields a labelled placeholder glyph" wording was too
+  broad. `nexa preview` / `nexa screenshot` (9C measure → 9E shaping → 10C SVG)
+  reject the text with a typed `UnsupportedCharacter` and write a visible
+  `[structural-error]` document (exit 1) — **no placeholder glyph is drawn** for
+  U+2212, CJK or emoji. The 9D display list *does* carry
+  `Command::TextPlaceholder` (with `TextShapeError::placeholder_label`), but it
+  is emitted when a text node has **no shaped binding**, which is a different
+  condition. The TUI frame writes the string verbatim — logical order, no
+  shaping, so RTL text is *not* reordered there — while the SVG path applies
+  bidi and emits RTL runs in visual order. Evidence:
+  `benchmarks/workloads/i18n/*.nx`,
+  `docs/release/evidence/text_shaper_probe.json` and
+  `reports/PHASE_12_12G_REPORT.md` §9. Nothing here resolves OQ-TXT-03/04/05;
+  NFR-I18N-01 and cross-host parity (NFR-LAY-01) remain unverified.
 - **Line-break tables are shipped pre-generated** (Unicode 15.0.0,
   conformance-verified) because crates.io is unreachable in the build
   environment; the upstream generator was patched std-only

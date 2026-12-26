@@ -227,3 +227,167 @@ generated bindings are ABI-stable across targets, or that ownership transfer
 across the boundary is sound for non-trivial payloads. The interop *overhead*
 measurement is 12F's (`3.376 ns/call`, `reports/PHASE_12_12F_REPORT.md` §5.2) and
 is not re-derived here.
+
+## 7. Android emulator matrix (plan §5.6 item 2)
+
+### 7.1 What ran, and at which head
+
+The plan asks for a re-run at the 12G head ("push or manual dispatch, requires
+PD-6"). PD-6 authorizes manual dispatch of the Android emulator workflow at the
+RC head; **no RC head exists**, so the 12G head is used and labelled as such.
+Evidence recorded here, all read from the GitHub API:
+
+| Run | Head | Event | Jobs | Result |
+|---|---|---|---|---|
+| `51946211331` | `0180b75` (12F head = 12G start) | `pull_request` | 6 | **all success** |
+
+Jobs observed: `Build Nexa UI for Android (API 35+, NDK r28+)`, `Build debug APK
+from 9G generators (API 35)`, `API 35 Canvas pixels + 9D input (x86_64)`,
+`API 31 Canvas pixels + 9D input (x86_64)`, `API 30 reports shaped text
+unsupported (x86_64)`, `API 26 reports shaped text unsupported (x86_64)`.
+
+The 12G-head dispatch (and its run id) is recorded in §8.3 once it completes; if
+the dispatch is unavailable from this sandbox, §8.3 says so explicitly and the
+run above remains the newest observed evidence, labelled as the 12F head rather
+than quietly presented as the 12G head.
+
+### 7.2 APK artifact verified
+
+`nexa-verify-apk` — **6,106,585 bytes**, attached to run `51946211331`, alongside
+`nexa-verify-evidence-api-31` (181,766 B), `nexa-verify-evidence-api-35`
+(193,224 B), `nexa-compat-evidence-api-26` (56,398 B), `nexa-compat-evidence-api-30`
+(92,796 B) and `nexa-gradle-assemble-log` (944 B).
+
+The artifact exists and is the debug APK the workflow builds from the 9G
+generators. **It is not a release APK and not a W8 size measurement**: it is a
+debug build, unsigned by any production identity, and its size says nothing
+about the per-ABI `.so` budget in `PERFORMANCE_TARGETS.md` §4 (that stays
+`UNMEASURED`, 12F §8).
+
+### 7.3 What the emulator matrix does and does not prove
+
+| Claim | Status |
+|---|---|
+| The Android host shell + Rust JNI bridge build and run on API 26/30/31/35 x86_64 emulators | **verified by CI** (6 jobs, run `51946211331`) |
+| API 26/30 correctly report shaped text as unsupported (fail-closed, typed) | **verified by CI** (two dedicated jobs) |
+| Canvas pixel assertions and 9D input (Enter/Tab) behave on API 31/35 emulators | **verified by CI** |
+| A physical Android device behaves the same | **not verified, not claimed** (PD-9) |
+| TalkBack / screen-reader behaviour | **not verified, not claimed** (OQ-A11Y-05 open) |
+| On-device RTL/CJK rendering quality | **not verified** (9E §; no CJK faces exist) |
+| arm64-v8a execution | **not verified by CI** — emulator is x86_64; owner-reported manual install only |
+| Emulator execution *inside this sandbox* | **not possible** — no `/dev/kvm`; all emulator evidence above is CI-side |
+
+## 8. Release-gate CI evidence ledger (plan §5.6 "run ids"; §5.7 finalization is 12H)
+
+Every CI claim in this report, with its provenance. Nothing here is inferred from
+the colour of a badge in a previous report: each row was read from the GitHub
+API during 12G.
+
+| # | Workflow | Run id | Head | Event | Observed | Jobs relevant to 12G |
+|---|---|---|---|---|---|---|
+| 1 | Nexa CI | `51946205303` | `0180b75` | push | **success** | `MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests` ✓; `Interop example (C, Python, Node)` ✓; `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` ✓; `Docs, Links & Phase 1-2 Spikes` ✓; `OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)` **skipped** (manual, by design) |
+| 2 | Nexa Release Gates | `51946205310` | `0180b75` | push | **success** | `Reproducibility (two clean builds, hash compare)` ✓; `Sanitizers (generated-C ASan/UBSan/LSan harnesses)` ✓; `Supply chain (cargo audit + cargo deny)` ✓; `SBOM + checksum manifest (CI artifact, not a release)` ✓; `Workflow supply-chain hygiene (SHA pins + least privilege)` ✓ |
+| 3 | Android 9G Integration | `51946211331` | `0180b75` | pull_request | **success** | 6/6 jobs (§7.1) |
+| 4 | Nexa CI | `51946211347` | `0180b75` | pull_request | **success** | same job set as #1 |
+| 5 | Nexa Release Gates | `51946211324` | `0180b75` | pull_request | **success** | same job set as #2 |
+
+### 8.1 What is deliberately *not* claimed from this ledger
+
+* **The reproducibility job is not a reproducible-build claim.** It proves two
+  clean CI builds of the same commit hash-compare equal on one runner class.
+  Bit-for-bit reproducibility across hosts, toolchains and time is 12H's
+  `REPRODUCIBLE_BUILDS.md` question; 12G does not restate it as done. **No
+  checksums, SBOM or provenance artifacts are produced by 12G**, and none are
+  published (§11.2).
+* **The SBOM/checksum job artifact is CI-only.** The workflow name itself says
+  "CI artifact, not a release"; 12G neither inspects nor blesses it as a release
+  artifact.
+* **`OQ-3` skipped is correct, not a gap.** That job is manual/opt-in by design.
+* **Green CI is not a compatibility claim.** It says the workflows that exist
+  passed at that head — not that macOS, Windows or a device would.
+
+### 8.2 Toolchain provisioning gate (OQ-1) and the 12B recipe
+
+The `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` job passing is what makes
+the 1.100.1 half of the baseline real in CI as well as locally. Locally, the
+12B `RUSTDOCFLAGS` requirement was re-verified the hard way in §3.2: without it,
+doctests fail to link; with it, 164/164 targets run and 1,318 tests pass.
+
+### 8.3 12G-head runs
+
+| Workflow | Run id | Head | Observed |
+|---|---|---|---|
+| (to be filled by the 12G-head push of this report's commits) | — | — | — |
+
+*This row is completed in §12.4 with the run ids observed at the 12G head. If a
+workflow could not be observed at that head, the cell says `unobserved` and the
+report does not substitute an older run.*
+
+## 9. Text and i18n: what the vendored shaper actually does (plan §5.6 item 5)
+
+`OQ-TXT-03`, `OQ-TXT-04` and `OQ-TXT-05` are **open** and stay open. What
+follows verifies only observed behaviour on this desktop host, using
+`tools/release/text_shape_probe.py` over `benchmarks/workloads/i18n/*.nx`; raw
+output is committed as `docs/release/evidence/text_shaper_probe.json`.
+
+All six artifacts carry the 9E pipeline identity
+`text_metrics: nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9`,
+i.e. the vendored rustybuzz port produced them — **not** a system-font fallback.
+(The id appears in the provenance comment even for the structural-error
+documents, so it identifies the pipeline, not success.)
+
+| Fixture | Text | Exit | Shaped runs (visual order, x) | Verdict |
+|---|---|---|---|---|
+| `latin.nx` | `Hello Nexa` | 0 | 1 run: `Hello Nexa` @ x=0 | LTR single run, as expected |
+| `rtl.nx` | `مرحبا بالعالم` / `שלום עולם` | 0 | line 1: `بالعالم` @0, ` ` @2196, `مرحبا` @2462; line 2: `עולם` @0, ` ` @2149, `שלום` @2415 | **bidi is applied**: the logically-first word sits at the *larger* x, i.e. RTL visual order. Not a single reversed string; runs are reordered per the bidi algorithm. |
+| `mixed.nx` | `Nexa مرحبا 42` | 0 | `Nexa ` @0, `42` @2716, ` ` @3886, `مرحبا` @4152 | mixed-direction line splits into 4 visual runs; the RTL word is placed right of the LTR segment |
+| `cjk.nx` | `你好，世界` / `こんにちは世界` | **1** | `[structural-error] … UnsupportedCharacter('你')` | no CJK face → **typed error**, visible error document, no boxes |
+| `emoji.nx` | `rocket 🚀 nex a` | **1** | `[structural-error] … UnsupportedCharacter('🚀')` | no emoji face → typed error |
+| `unmapped.nx` | `5 − 3` (U+2212) | **1** | `[structural-error] … UnsupportedCharacter('−')` | **U+2212 is not covered** — typed error, no placeholder glyph |
+
+### 9.1 The discrepancy this found, and its disposition
+
+`KNOWN_LIMITATIONS.md` §9E stated that U+2212 "yields a labelled placeholder
+glyph, not a substitution". **Observed behaviour at this head is a typed error**
+(`UnsupportedCharacter`) with a visible `[structural-error]` document and exit
+code 1 on the preview/SVG path, and **verbatim passthrough with no shaping** in
+the TUI frame (`frame.txt` shows `مرحبا بالعالم` in *logical* order, unlike the
+SVG's visual order). The `Command::TextPlaceholder` /
+`TextShapeError::placeholder_label` path exists in the 9D display list, but it
+fires when a text node has **no shaped binding** — a different condition from an
+uncovered codepoint.
+
+Disposition: **documentation precision fix, no code change** (this commit).
+`KNOWN_LIMITATIONS.md` §9E and the inventory's UI-09 row now describe the three
+surfaces separately and cite this evidence. This is not a release blocker — the
+behaviour is fail-closed and loud in every case — but the old wording overstated
+graceful degradation for the user-facing `nexa preview`/`nexa screenshot`
+commands, and a release document may not claim a placeholder that is never drawn.
+
+Fail-before / pass-after: before this commit, `nexa preview
+benchmarks/workloads/i18n/unmapped.nx` produced a structural-error document while
+the limitations document claimed a placeholder glyph (contradiction); after it,
+the document states the observed behaviour for each surface. The verification is
+reproducible with the two commands in §9.2 and is pinned by 11 unit tests over
+the probe's parsing rules (run ordering, badge exclusion, error detection,
+provenance extraction).
+
+### 9.2 Reproduction
+
+```bash
+cargo build --offline --locked --release -p nexa
+python3 tools/release/text_shape_probe.py --nexa target/release/nexa \
+    --output docs/release/evidence/text_shaper_probe.json
+```
+
+### 9.3 What this does **not** establish
+
+* **No bidi conformance claim.** The runs *are* reordered and the RTL word is
+  placed at the right, but "matches UBA for every input" is not tested here.
+* **No parity claim.** `NFR-LAY-01`/`NFR-I18N-01` cross-host parity needs an
+  Android/iOS host and a parity runner that does not exist; this is desktop-only
+  observation.
+* **No CJK/emoji support claim** — the opposite: those codepoints are typed
+  errors by design until faces are added (OQ-TXT-03).
+* **No font-quality claim**: glyph shapes come from the bundled subset; nothing
+  here measures rendering quality, only presence, ordering and failure mode.

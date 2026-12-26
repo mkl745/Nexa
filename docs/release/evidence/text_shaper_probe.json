@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "phase": "12G",
+  "tool": "tools/release/text_shape_probe.py",
+  "nexa": "/home/user/Nexa/target/release/nexa",
+  "fixtures_dir": "benchmarks/workloads/i18n",
+  "note": "Runs `nexa preview` per fixture and reads the SVG runs. Right-to-left visual order is observable as descending x within a line; a [structural-error] document means the layout/shaping stage rejected the text with a typed error.",
+  "results": [
+    {
+      "fixture": "cjk.nx",
+      "exit_code": 1,
+      "stderr_tail": "nexa: svg preview: layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('你') }",
+      "svg_text_runs": 1,
+      "runs": [
+        {
+          "content": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('你') }",
+          "x": 3.0,
+          "y": 14.0,
+          "font_size": "11"
+        }
+      ],
+      "structural_error": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('你') }",
+      "svg_produced": true,
+      "frame_first_line": "你好，世界",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    },
+    {
+      "fixture": "emoji.nx",
+      "exit_code": 1,
+      "stderr_tail": "nexa: svg preview: layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('🚀') }",
+      "svg_text_runs": 1,
+      "runs": [
+        {
+          "content": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('🚀') }",
+          "x": 3.0,
+          "y": 14.0,
+          "font_size": "11"
+        }
+      ],
+      "structural_error": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('🚀') }",
+      "svg_produced": true,
+      "frame_first_line": "rocket 🚀 nex a",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    },
+    {
+      "fixture": "latin.nx",
+      "exit_code": 0,
+      "stderr_tail": null,
+      "svg_text_runs": 1,
+      "runs": [
+        {
+          "content": "Hello Nexa",
+          "x": 0.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        }
+      ],
+      "structural_error": null,
+      "svg_produced": true,
+      "frame_first_line": "Hello Nexa",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    },
+    {
+      "fixture": "mixed.nx",
+      "exit_code": 0,
+      "stderr_tail": null,
+      "svg_text_runs": 4,
+      "runs": [
+        {
+          "content": "Nexa ",
+          "x": 0.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": "42",
+          "x": 2716.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": " ",
+          "x": 3886.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": "مرحبا",
+          "x": 4152.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        }
+      ],
+      "structural_error": null,
+      "svg_produced": true,
+      "frame_first_line": "Nexa مرحبا 42",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    },
+    {
+      "fixture": "rtl.nx",
+      "exit_code": 0,
+      "stderr_tail": null,
+      "svg_text_runs": 6,
+      "runs": [
+        {
+          "content": "بالعالم",
+          "x": 0.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": " ",
+          "x": 2196.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": "مرحبا",
+          "x": 2462.0,
+          "y": 1094.0,
+          "font_size": "1024"
+        },
+        {
+          "content": "עולם",
+          "x": 0.0,
+          "y": 3398.0,
+          "font_size": "1024"
+        },
+        {
+          "content": " ",
+          "x": 2149.0,
+          "y": 3398.0,
+          "font_size": "1024"
+        },
+        {
+          "content": "שלום",
+          "x": 2415.0,
+          "y": 3398.0,
+          "font_size": "1024"
+        }
+      ],
+      "structural_error": null,
+      "svg_produced": true,
+      "frame_first_line": "مرحبا بالعالم",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    },
+    {
+      "fixture": "unmapped.nx",
+      "exit_code": 1,
+      "stderr_tail": "nexa: svg preview: layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('−') }",
+      "svg_text_runs": 1,
+      "runs": [
+        {
+          "content": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('−') }",
+          "x": 3.0,
+          "y": 14.0,
+          "font_size": "11"
+        }
+      ],
+      "structural_error": "[structural-error] layout failed: TextMeasure { node: NodeId { identity: Committed([NodeIdFrame { slot: 0, key: 0 }, NodeIdFrame { slot: 1, key: 0 }]) }, source: UnsupportedCharacter('−') }",
+      "svg_produced": true,
+      "frame_first_line": "5 − 3",
+      "text_metrics": "nexa-hb/1:068a7fe6171947efd7e27f14277dd557b337875ee84f1ed0bf32f914077a48c9"
+    }
+  ]
+}
