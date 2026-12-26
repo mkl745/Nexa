@@ -199,9 +199,118 @@ matching `// SAFETY:` argument and each wrapped type is single-owner
 | F-12D-02 | Info | `compiler/nexa-ffi` (the FFI *model* crate) had no lint despite containing zero `unsafe`. | **Fixed**: `#![forbid(unsafe_code)]`; `cargo check -p nexa-ffi` green. |
 | F-12D-03 | Low | 17 crates still declare no `unsafe_code` lint (all with zero `unsafe` sites today). The frozen front end (3 crates) cannot be touched (PD-11). | **Deferred** (owner: 12H security review). Mitigation already in place: the inventory gate turns any new unowned `unsafe` into a CI failure, which is the property the lint was standing in for. |
 
-## 6. Boundary review
+## 6. Boundary review (plan §5.3 item 2)
 
-*(filled in by the boundary-review commit)*
+Each boundary the plan names, what was actually checked in this session, and
+what it rests on. "Existing suite" means 12D re-ran it as part of the workspace
+run (§10) rather than writing a duplicate.
+
+### 6.1 FFI boundaries
+
+| Boundary | Review result |
+|---|---|
+| `compiler/nexa-ffi` (foreign declaration model) | Zero `unsafe`, now `#![forbid(unsafe_code)]` (F-12D-02). It *describes* boundaries (ABI descriptors, ownership, threading constraints) and executes nothing. |
+| `compiler/nexa-cbind` | Zero `unsafe`, `forbid(unsafe_code)` (pre-existing). Emits C headers/source as text; no FFI call sites. |
+| `runtime/nexa-ui-android` (JNI bridge) | 5 `extern "C"` entries, now behind `#![deny(unsafe_code)]` + per-function `allow` (F-12D-01). Reviewed: the returned `*const c_char` points into a thread-local scratch buffer that stays valid until the next JNI entry on the same thread (Java copies it immediately with `NewStringUTF`), interior NULs are escaped, and a panic aborts inside the `extern "C"` frame rather than unwinding across it. Contract-dependence is the residual risk; per-site note in `unsafe_baseline.json`. |
+| `runtime/nexa-db/src/ffi.rs` + `conn.rs` (SQLite 3) | System `libsqlite3.so.0` via `#[link(+verbatim)]` (pinned soname, recorded in crate metadata). 28 sites reviewed in §5; handles are single-owner with free-once `Drop`, `finalize` on every error path, binds use `SQLITE_TRANSIENT` so SQLite copies immediately, and column buffers are copied out inside the same `unsafe` block that reads them. |
+
+### 6.2 HTTP / net / TLS — certificate verification defaults (explicitly required by the plan)
+
+| Check | Result |
+|---|---|
+| Is OpenSSL vendored? | **No.** `runtime/nexa-tls/src/sys.rs` declares `#[link(name = "libssl.so.3")]` + `libcrypto.so.3` (`+verbatim`) — the system library, as documented. No crypto is implemented in-tree. |
+| Client verification **default** | There is **no `Default` impl** for `ClientConfig`; every construction is explicit. `ClientConfig::verifying(name)` → `VerifyMode::System` (system trust store + `SSL_set1_host` SNI/hostname verification); `with_ca_file()` → `VerifyMode::CaFile`. |
+| Insecure path | `ClientConfig::insecure()` → `VerifyMode::None`, documented "loopback tests only". `grep` over the whole tree finds it **only** in `runtime/nexa-tls/tests/handshake.rs` (3 call sites) — no production caller. |
+| Minimum protocol version | `TlsVersion::Tls12` in both constructors; `set_min_version` is applied and its failure is fatal (`TlsError::Configuration`), so a downgrade cannot be silent. |
+| Fallback behaviour | If the host lacks OpenSSL 3, every entry point returns `TlsError::Unavailable`; the crate never silently falls back to plaintext (crate doc + construction-time checks). |
+| Residual limitation | No ALPN, no session resumption, no cert hot-reload (documented; unchanged). Verification of the *server* side (`require_client_cert`) requires an explicit `client_ca` and fails closed if absent. |
+
+### 6.3 Package resolution and archive/tar defenses
+
+`compiler/nexa-pkg/src/archive.rs` (read, plus the existing conformance suites):
+digest verification **before** extraction (`E0837`), extraction into an isolated
+staging directory, and hard rejection of absolute paths, `..`/tar-slip, escaping
+symlinks **and** hardlinks, special files (devices/FIFOs/sockets), plus bomb
+limits (64 MiB compressed / 256 MiB uncompressed / path depth). `[sources]`
+denies every registry and git source; the resolver is a clean-room PubGrub
+(`OQ-PKG-01`). 12D added the optional-dependency locking semantics (PD-13, §3–4)
+and one honest limitation: **universal locking can now surface a resolution
+error for an optional dependency that is unavailable** — intended (Cargo model),
+reported with the existing `E0834`/`E0839` diagnostics instead of being skipped.
+Existing suites: `registry_conformance` 4/4, `trust_audit_revocation_security`
+4/4, `manifest_security` 6/6.
+
+### 6.4 Plugin broker (`PLUGIN_SECURITY.md` §3.2 six residual risks)
+
+The doc names six residual risks that survive Wasm memory isolation; the review
+separates what is **implemented** from what is **designed**:
+
+| # | Risk | Status in this tree |
+|---|---|---|
+| 1 | Host capability-broker bugs | Implemented defence: `compiler/nexa-plugin` is `forbid(unsafe_code)` (verified in the inventory) with canonical, root-pinned path resolution and strict UTF-8/length validation; negative tests in `broker_and_sandbox_security` (6/6) cover the traversal/escape cases. Residual: the broker is Rust code reviewed by hand, not fuzzed (§7.5, F-12D-06). |
+| 2 | Build-output poisoning | Implemented: generated output is tracked in the build graph and digest-logged; `nexa audit --plugins` reports what is active. Patch application routes through ADR-0009 T0–T3 gates (`E0848` for T3 / Core fences, tested). |
+| 3 | `.wasm` supply-chain compromise | Designed + partially implemented: digest pinning and signature verification exist for the local index path (`trust_audit_revocation_security` 4/4); `net: []` default. Plugin *execution* is unavailable, so this cannot be exercised end-to-end. |
+| 4 | Side channels / resource amplification | Designed: `max_host_calls`, `max_output_bytes`, `max_memory_bytes`, `max_wall_ms`, `max_diagnostics` defaults. Not enforced today because no Wasm engine is linked (`E0846` fail-closed) — recorded as a pre-enablement requirement, not a claim. |
+| 5 | Wasmtime / OS vulnerabilities | Out of scope by decision (PD-4): Wasmtime/WASI stays out of the RC; `E0846` fails closed. `OQ-PLG-02` (no OS secondary sandbox — Landlock/seccomp) remains **OPEN** and is unverifiable here. |
+| 6 | Confused deputy via Agent/LSP | Implemented: plugins cannot call `patch/apply`; edits flow through ADR-0009 gates + `E0848`; secrets are redacted at the host boundary (T6) with tests. |
+
+### 6.5 Agent redaction and write gates (ADR-0009)
+
+`compiler/nexa-agent` is `forbid(unsafe_code)`. The T0–T3 gate chain, `E0848`
+hard blocks for `unsafe`/FFI/auth/crypto/persistence/concurrency edits, atomic
+`.nexa/agent-tx/` transactions and secret redaction (`AGT_SECRET_REDACTED`,
+`-32010`) are covered by the existing `protocol_security` (4/4) and agent e2e
+suites, which 12D re-ran. §6.7 records the secret scan.
+
+### 6.6 Deserialization surfaces
+
+| Surface | Result |
+|---|---|
+| JSON (`nexa_http::json`) | Explicit `MAX_DEPTH = 64` (verified by a 200-deep array **and** object probe, §7.1); 3.6 M mutated inputs, no panic; parse → serialize → parse stability asserted. |
+| TOML (`nexa_build::manifest::parse_manifest`) | 3.6 M mutated manifests, no panic; errors are `BuildError`s, unknown keys ignored by design. |
+| NIDL (`nexa_nidl::load`) | 3.6 M mutated contracts, no panic. |
+| Nexa source lexer/parser | Found and fixed F-12D-05; F-12D-04 (depth) recorded as a known limitation. |
+
+### 6.7 Secrets handling and secret scan (verify item)
+
+- No credential files are tracked: `git ls-files` matches **nothing** for
+  `.env`/`credential`/`secret`/`*.pem`/`*.key`/`id_rsa`.
+- Pattern scan over the working tree (GitHub PATs, AWS access keys, Slack
+  tokens, `sk-…` API keys, PEM private-key headers) finds **3 hits, all
+  synthetic fixtures inside redaction tests**
+  (`compiler/nexa-agent/src/security.rs`, `tests/protocol_security.rs`,
+  `compiler/nexa/tests/agent_e2e_stdio.rs`) — they exist precisely to prove the
+  redactor removes them. No real credential in the tree.
+- `nexa-pkg` trust/audit paths do not read ambient credentials; nothing was
+  added in 12D.
+
+### 6.8 Vendored code (`vendor/`)
+
+`vendor/text-shaper/{rustybuzz,ttf-parser}`, `vendor/tinyvec`,
+`vendor/unicode-{ident,normalization}`, `vendor/fonts`. Byte-exact upstream
+pins, no `unsafe` auditing claim is made for them (they are third-party), and
+their license/advisory posture is governed by `deny.toml` (reviewed in §8.1).
+They are excluded from the unsafe inventory by construction (the tool scans
+workspace crates only) — stated explicitly so the 87-site number is not
+misread as covering third-party code.
+
+### 6.9 Workflow security (plan §5.3 item 5)
+
+| Check | Result |
+|---|---|
+| `permissions:` least privilege | Top-level `contents: read` in all three workflows (`ci.yml`, `release-gates.yml`, `android-9g.yml`); no `write` scope anywhere. |
+| SHA-pinned actions | `.github/scripts/check_workflow_pinning.py` → **PASS: 0 violations, 39 SHA-pinned references, 0 local actions** (re-run in 12D). |
+| `pull_request_target` misuse | Absent (the only textual occurrence is the checker's own explanatory comment). |
+| Artifact handling | `release-gates.yml` uploads exactly `target/release/nexa`, `Cargo.lock`, `sbom.cdx.json`, `SHA256SUMS`, `build-info.txt` (retention 30 days) — no workspace-wide globs, so no `.env`/key material or full source tarball is published. `android-9g.yml` uploads a Gradle log, the debug APK and evidence dirs. |
+| 12D addition | The docs job now also runs the unsafe-inventory self-test + gate (§5.1); no permission or trigger change was needed. |
+
+### 6.10 Question confirmations the plan assigned to 12D
+
+| Question | 12D finding |
+|---|---|
+| **`OQ-PRV-04`** — native-preview default capability grants (plan L-16: "confirm no default grant") | **Confirmed: deny-all by default.** `tools/nexa-preview/src/mocks.rs` states and implements deny-by-default: `interpreted` mode answers every external call with `UnsupportedInPreview`; `mocked` mode answers only manifest-declared mocks and otherwise returns `MockNotConfigured` — it never falls through to real I/O; `env` reads are limited to declared entries (T6). Existing tests assert both paths (`tools/nexa-preview/tests/engine_session.rs:329` `UnsupportedInPreview`, `:191` `MockNotConfigured`, `interp_core.rs:243`). No default grant exists, so the RC claim needs no change; `OQ-PRV-04` remains **OPEN** as a documentation question only (nobody wrote the default into a normative table). |
+| **`OQ-PLG-02`** — OS secondary sandbox | Unchanged and unverifiable here: no Landlock/seccomp implementation exists and none is claimed; plugin execution is fail-closed (`E0846`). Recorded in the register, **OPEN**. |
+| **12A `nexa fmt` comment loss** | Register entry with severity **High / RC-BLOCKER** as recorded in **PD-10**, and its 12B fix (fail-closed refusal on commented input, non-zero exit, file untouched) is the current behaviour; the comment-preserving formatter remains future work (`OQ-EDT-01` OPEN). Not re-litigated in 12D. |
 
 ## 7. Fuzzing (plan §5.3 item 3 / R-9)
 
