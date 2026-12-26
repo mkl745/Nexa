@@ -527,8 +527,8 @@ new file or a new test case; none replaces an existing assertion.
 | Plan §5.5 gate | Status | Evidence |
 |---|---|---|
 | Reproducible command + raw results for every reported number | **met** | §4.1 commands; raw samples in the five JSON artifacts; HTTP log; §7 probe JSON |
-| Each benchmark JSON has a complete header | **met** | all five headers carry git_sha/git_dirty/toolchain/cc/profile/os/cpu/hardware label/workload/method/protocol/limitations; **the Phase 06 harness gained its header in 12F** because it had none |
-| Hardware labels accurate | **met** | every header and table says `SB-2C4G`; `HW-DEV-STD`, `HW-DEV-LOW`, `HW-MOB-LOW` are never claimed |
+| Each benchmark JSON has a complete header | **met**, with one naming caveat | the four harnesses changed or added by 12F (Phase 05, Phase 06, interop, CLI extras) carry `git_sha`/`git_dirty`/`toolchain`/`cc`/`cargo_profile`/`os`/`cpu_model`/`hardware_profile`/`workload`/`method`/`protocol`/`limitations`. **Phase 06 had no header at all and gained one in 12F.** Phase 10.5j's header is complete but uses its own frozen schema names (`source.git_revision`, `source.worktree_dirty_before_result_write`, `system.cpu_model`/`kernel`/`memory_total_kib`, `workload`, `measurement_method`, `methodology_minimum_met`) and identifies the hardware by those fields rather than by a profile label; it is reported here under `SB-2C4G`. Its schema was left unchanged because `phase10_5j_perf_contract` pins the artifact shape. |
+| Hardware labels accurate | **met** | every table, and every header written by the harnesses 12F touched, says `SB-2C4G`; `HW-DEV-STD`, `HW-DEV-LOW` and `HW-MOB-LOW` are never claimed for this environment |
 | Rerun reproduces medians within a documented tolerance | **met** | tolerance proposed in §6.1, verified over 80 metrics in §6.2 (0 violations) |
 | Unmeasured targets explicitly unmeasured | **met** | §5.3 marks 11 rows `UNMEASURED` / not declarable, with the reason for each |
 | Low-resource outcome recorded as outstanding unless a device run exists | **met** | §8 `OUTSTANDING` |
