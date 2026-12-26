@@ -353,10 +353,17 @@ logcat download and no artifact byte-compare were possible.
 | `51966253337` | `86d7426` | success |
 | `51966569994` | `427b6c9` | success |
 | `51967486188` | `dcb8123` | **failure** (input dispatch only) |
+| `51968395913` | `ece6d21` (final 12G head) | success |
 
-Three green, one red — a flaky gate, not a demonstrated product regression, and
-**1-in-4 is far too small a sample to state a flake rate**. It is stated as
-"observed once in four 12G runs" and nothing more.
+Four green, one red in five runs — a flaky gate, not a demonstrated product
+regression, and **1-in-5 is far too small a sample to state a flake rate**. It is
+stated as "observed once in five 12G runs" and nothing more.
+
+The fifth observation matters for the reading: `ece6d21` differs from `dcb8123`
+only in this report (no harness, workflow or source change — `git diff
+dcb8123..ece6d21` touches one Markdown file), and the API 35 input job **passed**
+there. Nothing was "fixed" between the runs, which is exactly what distinguishes
+a race from a deterministic defect.
 
 **Required change (exact, for 12H or the owner — not done in 12G).**
 In `.github/scripts/android-emulator-verify.sh`: replace the fixed `sleep 5`
@@ -438,15 +445,20 @@ All read from the GitHub API after the 12G commits were pushed:
 | Nexa CI | `51967486171` | `dcb8123` | pull_request | **success** | same set |
 | Nexa Release Gates | `51967486175` | `dcb8123` | pull_request | **success** | 5/5 jobs |
 | **Android 9G Integration** | **`51967486188`** | `dcb8123` | pull_request | **FAILURE** | 5/6 jobs; `API 35 Canvas pixels + 9D input` failed on input dispatch — **§7.4 (A-12G-07)** |
+| Nexa CI | `51968390960` | `ece6d21` (**final 12G head**) | push | **success** | MSRV ✓, OQ-1 ✓, Interop ✓, Docs ✓ — **including all three new 12G gates** (matrix, UI inventory, text probe), so the gates are proven to run and pass in CI, not only locally |
+| Nexa Release Gates | `51968390962` | `ece6d21` | push | **success** | 5/5 jobs |
+| Nexa CI | `51968395836` | `ece6d21` | pull_request | **success** | same set |
+| Nexa Release Gates | `51968395840` | `ece6d21` | pull_request | **success** | 5/5 jobs |
+| Android 9G Integration | `51968395913` | `ece6d21` | pull_request | **success** | 6/6 jobs (API 35 input job passed), APK 6,106,592 B |
 
 **Note on the last row.** It is reported as observed at the time of writing, not
 as green: the supply-chain job had not finished. Nothing in this report depends
 on it (the equivalent push run `51966562757` is green at the same head), and the
 report says so rather than rounding a running job up to a pass.
 
-**Not "green at every head".** The matrix is green at `0180b75`, `86d7426` and
-`427b6c9`, and at `dcb8123` five of six jobs passed with the API 35 input job
-failing on an injected-keystroke race (§7.4). The report states that plainly
+**Not "green at every head".** The matrix is green at `0180b75`, `86d7426`,
+`427b6c9` and `ece6d21`, and at `dcb8123` five of six jobs passed with the API 35
+input job failing on an injected-keystroke race (§7.4). The report states that plainly
 instead of citing only the green runs; the flake is a finding with a required
 change, not a passing detail. The matrix remains **emulator-only** — see §7.3 for
 what that does not prove.
@@ -647,7 +659,8 @@ Severity vocabulary note: none of these is a product or security defect; A-12G-0
 | `c0696fc` | UI capability inventory (13 sections / 88 bullets) + checker + 11 tests, report §5–§6 |
 | `86d7426` | text/i18n probe + 11 tests + six fixtures + evidence JSON, `KNOWN_LIMITATIONS` §9E and UI-09 corrections, report §7–§9 |
 | `dcb8123` | report §10–§13, 12G-head CI ledger (§8.3) |
-| (this commit) | §7.4 / A-12G-07: the API 35 input-job failure at `dcb8123` recorded, with the required change; §1 status, §8.3 ledger and §10 H-1 corrected — the earlier "no flake observed" claim was true when written and is now superseded |
+| `ece6d21` | §7.4 / A-12G-07: the API 35 input-job failure at `dcb8123` recorded, with the required change; §1 status, §8.3 ledger and §10 H-1 corrected — the earlier "no flake observed" claim was true when written and is now superseded |
+| (this commit) | §8.3/§7.4: the final-head runs at `ece6d21` added — CI green including all three new gates, Android 6/6 green, APK 6,106,592 B |
 
 12G-head CI evidence is recorded in §8.3;
 `workflow_dispatch` was refused (A-12G-04) and the Android matrix at the 12G head
