@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "phase": "12G",
+  "recorded_utc": "2026-12-26T15:20:00Z",
+  "snapshots": {
+    "targets": "docs/release/evidence/platform_targets.txt (captured from `nexa targets`, 1.97.0 release build)",
+    "adapters": "docs/release/evidence/platform_adapters.txt (captured from `nexa adapter list adapters --verify`)"
+  },
+  "head_under_observation": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+  "head_note": "No release-candidate head exists (Phase 12 is INCOMPLETE). Plan §5.6 item 1 asks for a run id at the RC head; the run ids below are the 12F head the 12G work started from, plus the 12G head recorded in reports/PHASE_12_12G_REPORT.md §8 once its own runs complete. No row is promoted on the strength of an older head alone.",
+  "rows": [
+    {
+      "id": "x86_64-unknown-linux-gnu",
+      "kind": "target",
+      "status": "verified",
+      "support_level": "supported",
+      "limitation": "Only fresh-verified host target. Cross-host behaviour (macOS/Windows/aarch64) is unverified and PD-9 forbids claiming it. Verification is compile+link+execute on x86-64 Linux only.",
+      "evidence": [
+        {
+          "workflow": "Nexa CI",
+          "run_id": 51946205303,
+          "head_sha": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+          "job": "MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests",
+          "observed_status": "success"
+        },
+        {
+          "workflow": "Nexa Release Gates",
+          "run_id": 51946205310,
+          "head_sha": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+          "job": "Reproducibility (two clean builds, hash compare)",
+          "observed_status": "success"
+        },
+        {
+          "workflow": "local",
+          "command": "cargo test --offline --locked --lib --tests -j 4 (rustc 1.97.0)",
+          "observed_status": "success",
+          "note": "1,248 passed / 0 failed / 128 test targets at 0180b75 (re-run in 12G)"
+        }
+      ]
+    },
+    {
+      "id": "aarch64-unknown-linux-gnu",
+      "kind": "target",
+      "status": "experimental",
+      "support_level": "experimental",
+      "limitation": "Descriptor only: the target triple parses and an ABI is defined, but no cross-compilation, linking or execution is exercised in this repository's CI. No aarch64 Linux runner exists.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa targets",
+          "observed_status": "success",
+          "note": "reported as experimental by the compiler itself; nothing to promote"
+        }
+      ]
+    },
+    {
+      "id": "x86_64-pc-windows-gnu",
+      "kind": "target",
+      "status": "planned",
+      "support_level": "planned",
+      "limitation": "Roadmap only. No Windows runner, no MinGW toolchain in CI, no execution evidence; nothing about Windows is claimed anywhere in Phase 12.",
+      "evidence": [
+        {
+          "workflow": "unobserved",
+          "observed_status": "unobserved",
+          "note": "no Windows runner available (plan §6 unverifiable-here)"
+        }
+      ]
+    },
+    {
+      "id": "x86_64-pc-windows-msvc",
+      "kind": "target",
+      "status": "planned",
+      "support_level": "planned",
+      "limitation": "Roadmap only; MSVC toolchain and Windows runner absent. Not verified, not claimed.",
+      "evidence": [
+        {
+          "workflow": "unobserved",
+          "observed_status": "unobserved",
+          "note": "no Windows runner available (plan §6 unverifiable-here)"
+        }
+      ]
+    },
+    {
+      "id": "x86_64-apple-darwin",
+      "kind": "target",
+      "status": "planned",
+      "support_level": "planned",
+      "limitation": "Roadmap only; no macOS runner, no Apple SDK, no execution evidence. macOS is unverifiable in this environment and no macOS claim is made.",
+      "evidence": [
+        {
+          "workflow": "unobserved",
+          "observed_status": "unobserved",
+          "note": "no macOS runner available (plan §6 unverifiable-here)"
+        }
+      ]
+    },
+    {
+      "id": "aarch64-apple-darwin",
+      "kind": "target",
+      "status": "planned",
+      "support_level": "planned",
+      "limitation": "Roadmap only; same as x86_64-apple-darwin. NFR-LAY-01 cross-host layout parity needs an iOS host and remains unverifiable.",
+      "evidence": [
+        {
+          "workflow": "unobserved",
+          "observed_status": "unobserved",
+          "note": "no macOS/iOS runner available (plan §6 unverifiable-here)"
+        }
+      ]
+    },
+    {
+      "id": "aarch64-linux-android",
+      "kind": "target",
+      "status": "planned",
+      "support_level": "planned",
+      "limitation": "The COMPILER target is planned: no Nexa source is compiled to an arm64 Android binary in CI. The Android emulator matrix proves the RUNTIME/UI generator path (Kotlin Canvas host + Rust JNI bridge, x86_64 emulator), which is a different artifact and must not be read as this target being verified. arm64-v8a execution evidence remains owner-reported manual install only.",
+      "evidence": [
+        {
+          "workflow": "Android 9G Integration",
+          "run_id": 51946211331,
+          "head_sha": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+          "job": "Build debug APK from 9G generators (API 35)",
+          "observed_status": "success",
+          "note": "proves the UI generator/APK path on x86_64 emulators, NOT a Nexa-compiled aarch64-linux-android artifact; the target row stays planned"
+        },
+        {
+          "workflow": "Android 9G Integration",
+          "run_id": 51946211331,
+          "head_sha": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+          "job": "API 35 / API 31 Canvas pixels + 9D input (x86_64), API 30 / API 26 shaped-text-unsupported",
+          "observed_status": "success",
+          "note": "4 emulator jobs, emulator-only; no physical device (PD-9)"
+        }
+      ]
+    },
+    {
+      "id": "c-abi",
+      "kind": "adapter",
+      "status": "verified",
+      "support_level": "supported",
+      "limitation": "Verified for the C11 / SysV x86_64 path only: generated bindings compile and run against a C caller on x86-64 Linux. Cross-language ownership, per-target ABI (armeabi-v7a hard-float) and other ABIs are unverified.",
+      "evidence": [
+        {
+          "workflow": "Nexa CI",
+          "run_id": 51946205303,
+          "head_sha": "0180b753ff6c44d81f1d3817aef0a36895bfed0f",
+          "job": "Interop example (C, Python, Node)",
+          "observed_status": "success"
+        },
+        {
+          "workflow": "local",
+          "command": "examples/interop/c_caller/run.sh",
+          "observed_status": "success",
+          "note": "re-run in 12G; see reports/PHASE_12_12G_REPORT.md §6"
+        }
+      ]
+    },
+    {
+      "id": "python-embedded",
+      "kind": "adapter",
+      "status": "experimental",
+      "support_level": "experimental",
+      "limitation": "Manifest loads and validates; no Python embedding execution is exercised by CI for this adapter (the CI interop job runs a C/Python/Node CALLER against the C-ABI example, which is not this adapter). No stability or GIL/lifetime claim is made.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted and reported as experimental by the compiler"
+        }
+      ]
+    },
+    {
+      "id": "android-jni",
+      "kind": "adapter",
+      "status": "designed",
+      "support_level": "designed",
+      "limitation": "Designed, not implemented as an adapter product: the Android UI path uses a different generator (9G Canvas host). No JNI adapter execution evidence exists; nothing here overrides the aarch64-linux-android target row being planned.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted; reported as designed"
+        }
+      ]
+    },
+    {
+      "id": "flutter",
+      "kind": "adapter",
+      "status": "designed",
+      "support_level": "designed",
+      "limitation": "Design-only manifest (runtime-bridge, Flutter >=3.10 <4.0). No Flutter runtime, embedder or bridge is built or executed. No comparison with Flutter is made or implied anywhere in Phase 12.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted; reported as designed"
+        }
+      ]
+    },
+    {
+      "id": "kotlin-jvm",
+      "kind": "adapter",
+      "status": "designed",
+      "support_level": "designed",
+      "limitation": "Design-only manifest (source-transformer, Kotlin >=1.9 <2.1). No Kotlin source transformation is executed; the Android deliverable does not use this adapter.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted; reported as designed"
+        }
+      ]
+    },
+    {
+      "id": "react-native",
+      "kind": "adapter",
+      "status": "designed",
+      "support_level": "designed",
+      "limitation": "Design-only manifest (binding-generator, RN >=0.72 <0.78). No JS bridge, no Hermes/JSC integration, no execution evidence.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted; reported as designed"
+        }
+      ]
+    },
+    {
+      "id": "wasm-plugin-host",
+      "kind": "adapter",
+      "status": "designed",
+      "support_level": "designed",
+      "limitation": "Design-only manifest (wasm-component, preview 3). No WASM runtime is embedded; the plugin host that exists is the Rust capability broker (Phase 11G), not this adapter.",
+      "evidence": [
+        {
+          "workflow": "local",
+          "command": "nexa adapter list adapters --verify",
+          "observed_status": "success",
+          "note": "manifest accepted; reported as designed"
+        }
+      ]
+    }
+  ]
+}

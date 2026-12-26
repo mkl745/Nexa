@@ -31,6 +31,11 @@ jobs:
           python3 tools/security/test_nesting_depth_probe.py
           python3 tools/security/nesting_depth_probe.py --corpus
 
+      - name: Platform/adapter matrix self-test and evidence gate (Phase 12G)
+        run: |
+          python3 tools/release/test_platform_matrix.py
+          python3 tools/release/platform_matrix.py --check
+
       - name: Sanitizer evidence + LSan-suppression self-test and gate (Phase 12E)
         run: |
           python3 tools/verify/test_sanitizer_evidence.py

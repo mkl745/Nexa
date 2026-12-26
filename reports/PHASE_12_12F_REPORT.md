@@ -511,8 +511,8 @@ a report like this.
 
 | Suite | 12E (`c4749ef`) | 12F head | Notes |
 |---|---|---|---|
-| `cargo test --offline --locked --lib --tests` (rustc 1.97.0) | 1,248 passed / 0 failed / 128 ignored | **1,248 / 0 / 128** | re-measured at 12F start; unchanged because 12F touches no Rust source |
-| `cargo test --offline --locked --workspace` (rustc 1.100.1) | 1,318 passed / 0 failed / 164 ignored | **1,318 / 0 / 164** | CI-parity toolchain |
+| `cargo test --offline --locked --lib --tests` (rustc 1.97.0) | 1,248 passed / 0 failed / 128 test targets | **1,248 / 0 / 128** | re-measured at 12F start; unchanged because 12F touches no Rust source |
+| `cargo test --offline --locked --workspace` (rustc 1.100.1) | 1,318 passed / 0 failed / 164 test targets | **1,318 / 0 / 164** | CI-parity toolchain |
 | `cargo test --offline --locked -p nexa-ui --test phase10_5j_perf_contract` | 1 passed (plan "Existing") | **1 passed** | re-run in 12F, 8.8 s |
 | `python3 -m unittest discover -s benchmarks/tests` | 4 tests (`test_phase10_5j.py`) | **20 tests, OK** | +8 header/summary/corpus tests, +8 comparator tests |
 | `python3 tools/security/test_unsafe_inventory.py` | 17 tests, OK | **17 tests, OK** | unchanged, re-run |
@@ -653,3 +653,16 @@ loopback throughput carries ±16 % cross-session drift and is **not** a gate.
 * **Blockers preserved:** BLOCKED-PD-3, BLOCKED-PD-9, BLOCKED-PD-11 and 12E-2
   all remain exactly as they were.
 * **Next phase:** 12G. 12F stops here; no 12G, 12H or RC work is started.
+
+---
+
+## Correction note (recorded in Phase 12G, 2026-12-26)
+
+§9.1 originally labelled the third number of each baseline row "ignored". That
+label was wrong: `1,248 / 0 / 128` and `1,318 / 0 / 164` are **passed / failed /
+test targets** — the values are unchanged, only the column label was incorrect,
+and the `ignored` count is **0** in both suites. 12G re-measured both suites
+(`reports/PHASE_12_12G_REPORT.md` §3.3) and recorded the defect and its
+disposition (§12 of that report). The parse rule is: sum the `passed`, `failed`
+and `ignored` fields of every `test result:` line, and count those lines for the
+target count.

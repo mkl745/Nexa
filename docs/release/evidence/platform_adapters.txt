@@ -1,0 +1,15 @@
+android-jni                  direct     >=21 (API level), NDK r25+ 1 api(s)  designed
+c-abi                        binding-generator C11, SysV x86_64 (verified) 4 api(s)  verified
+flutter                      runtime-bridge >=3.10, <4.0       1 api(s)  designed
+kotlin-jvm                   source-transformer >=1.9, <2.1        1 api(s)  designed
+python-embedded              runtime-bridge >=3.8, <3.14       1 api(s)  experimental
+react-native                 binding-generator >=0.72, <0.78      1 api(s)  designed
+wasm-plugin-host             wasm-component >=0.3.0 (preview 3) 1 api(s)  designed
+ok   android-jni (direct) designed — 0 test(s)
+ok   c-abi (binding-generator) verified — 1 test(s)
+ok   flutter (runtime-bridge) designed — 0 test(s)
+ok   kotlin-jvm (source-transformer) designed — 0 test(s)
+ok   python-embedded (runtime-bridge) experimental — 0 test(s)
+ok   react-native (binding-generator) designed — 0 test(s)
+ok   wasm-plugin-host (wasm-component) designed — 0 test(s)
+7 manifest(s) loaded
