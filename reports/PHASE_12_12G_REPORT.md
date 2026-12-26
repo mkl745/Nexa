@@ -391,3 +391,134 @@ python3 tools/release/text_shape_probe.py --nexa target/release/nexa \
   errors by design until faces are added (OQ-TXT-03).
 * **No font-quality claim**: glyph shapes come from the bundled subset; nothing
   here measures rendering quality, only presence, ordering and failure mode.
+
+## 10. Status of the five 12F handoff items
+
+The 12F report handed five items forward. The 12G plan (§5.6) assigns **one** of
+them (the Android emulator work) to this phase; the rest belong to 12H or to an
+owner decision. Status below, with the exact pointer each one needs.
+
+| # | 12F handoff item | Assigned to 12G by plan §5.6? | Status after 12G | Exact pointer |
+|---|---|---|---|---|
+| H-1 | Android emulator **input timing flake** (adb-input timing; 12D §10.4) | **Partially** — §5.6 item 2 assigns the emulator *re-run*, not a flake investigation | **Run, not diagnosed.** The matrix ran green at `0180b75` (6/6 jobs) and again at the 12G head (§8.3) with **no flake observed**. That is an observation, not a fix: reproducing an adb-input timing flake needs a KVM-backed emulator, and this sandbox has `/dev/kvm` absent by design. | 12D §10.4 (evidence), plan §6 (unverifiable here) → **12H** with the flake still open |
+| H-2 | `PERFORMANCE_TARGETS.md` §2 still calls this sandbox `HW-DEV-LOW`, PD-12 forbids the label | **No** | **Not touched.** Editing the specification's hardware table is a performance-report/documentation action. | `docs/specification/PERFORMANCE_TARGETS.md` §2 row `HW-DEV-LOW` ("matches current sandbox … **Yes**"); PD-12; 12F §5.4 item 1 → **12H** (`PERFORMANCE_REPORT.md`) |
+| H-3 | Target row 6's 10k-LOC workload does not exist (corpus is 1,416 lines) | **No** | **Not touched.** Either a fixture is added or the row is restated — an owner decision, not a measurement. | `PERFORMANCE_TARGETS.md` §4 row "Incremental `nexa check` (1 fn body edit, 10k LOC)"; 12F §5.4 item 2 → **12H / owner** |
+| H-4 | Incremental `build` shows no speed-up (a body edit costs the same as a cold build) | **No** | **Not touched.** It is a design gap, not a measurement error. | 12F §5.4 item 3 + `benchmarks/results/phase12f_cli_extras.json` → **12H / owner** |
+| H-5 | No `wrk`-style external HTTP load harness exists | **No** | **Re-verified** at the 12G head: the only in-tree load generator is still `tools/nexa-bench` (Phase 8H, in-process loopback). | `find . -name '*wrk*' -o -name '*hey*'` → none; 12F §5.2 → **12H** |
+
+**Why not do H-2…H-5 here anyway:** the brief's own instruction is to handle a
+handoff item "only if 12G plan assigns them to 12G; otherwise record as
+still-pending with exact pointer". None of H-2…H-5 is in §5.6, and three of them
+are owner decisions rather than edits. Doing them in 12G would have meant
+rewriting performance-report content that 12H owns, in a phase whose gate is
+compatibility verification.
+
+## 11. 12H precondition assessment (report-only; PD-3 stays BLOCKED)
+
+The brief asks 12G to assess — not resolve — whether 12H can produce an
+**evidence-based release decision** given the current BLOCKED state.
+
+### 11.1 The blocking criterion
+
+Master Phase 12's acceptance criterion *"security findings have owners and
+dispositions"* is expressed in plan §7.1 **criterion 5** ("Security register
+complete: every finding has owner and disposition; no P0/P1 without an accepted
+disposition — **wording per PD-3**"). PD-3 is `BLOCKED-PD-3` and says so
+explicitly:
+
+> "**Revisit when:** the release owner signs the disposition standard at or
+> before 12H. Until then, §7.1 criterion 5 stays **not met** by construction."
+
+So the block is **not** missing evidence: 12D produced a complete register
+(F-12D-01…F-12D-08, each with an owner, a disposition and — for the High item —
+a fix with a regression test), and 12F re-verified the 12D gates at its head. The
+block is that **no one has signed the standard** those dispositions are judged
+against.
+
+### 11.2 Assessment
+
+| Question | Answer |
+|---|---|
+| Can 12H assemble the *evidence* for a release decision? | **Yes.** Claims audit (12B), test baselines, security register (12D), performance evidence (12F), compatibility evidence (12G, §5–§9), reproducible-build job results and CI ledger (§8) all exist. |
+| Can 12H satisfy plan §7.1 **criterion 5** without PD-3? | **No** — by construction, per PD-3's own text. |
+| Does that make the *whole* decision impossible? | **No, but it constrains the verdict.** 12H can still produce every required document and a `NOT READY` / `RC-with-limitations` analysis; what it cannot do is declare an RC **while relying on the unsigned criterion**. |
+| Therefore what must 12H record? | Either (a) the release owner signs PD-3 at/before 12H — then criterion 5 becomes decidable and the decision proceeds normally; or (b) 12H's decision is recorded as **`BLOCKED-PD-3`** with the exact question PD-3 poses ("which wording governs: Master 'owners and dispositions' or ROADMAP 'all P0/P1 closed'?"), because §7.1 requires *all* criteria to hold at one head. |
+| Is there any other criterion 12G's evidence newly unblocks or blocks? | **Criterion 9 (platform/language claims) moves from "Partial — matrix file missing" to "evidence complete, file still to be produced in 12H"**: the row-by-row data now exists and is machine-checked (§5, §6). Criterion 7 (reproducibility) is **still not satisfied** — a same-runner two-build hash match is not the independent-rebuild evidence 12H's `REPRODUCIBLE_BUILDS.md` needs (§8.1). Criterion 6 (artifacts traceable) is **not applicable yet**: nothing is published (PD-1 is source-only). |
+
+**Recommendation to 12H, stated plainly:** proceed with evidence assembly and a
+documented readiness matrix, and treat the **decision step** as `BLOCKED-PD-3`
+unless the owner signs PD-3 first. 12G does not resolve PD-3, does not sign
+anything, and makes **no release decision**.
+
+### 11.3 The brief's other required report fields — where they actually live
+
+The brief asked for several report fields that belong to 12H's scope. They are
+recorded here as **not done, with the reason**, so nothing looks accidentally
+omitted:
+
+| Field the brief expected | Plan owner | Status in 12G |
+|---|---|---|
+| Reproducible-builds verification (checksums, SBOM, RUSTDOCFLAGS recipe, R3 second-host rebuild) | §5.7 item 1/4 (`REPRODUCIBLE_BUILDS.md`), §7.1 criteria 6–7 | **Not produced here.** What 12G *did*: verified the `RUSTDOCFLAGS` recipe locally (§3.2), and recorded the CI reproducibility job result (§8) while explicitly refusing to call it a reproducible-build claim (§8.1). **No SBOM, no checksum manifest, no provenance artifact is produced or blessed by 12G.** No second host exists, so no R3 rebuild is claimed. |
+| Documentation/onboarding coverage (WS10) | §5.7 item 2 | **Not produced here** — 12H's thirteen onboarding deliverables are untouched by 12G. |
+| Release-gates *finalization* (WS11) | §5.7 + 12C delivery | **Ledger supplied, finalization is 12H.** The workflows exist and are green (§8); whether they are the final gate set for an RC is 12H's call. |
+| CI evidence ledger with run ids | §5.6 verify / §5.7 verify | **Done** (§8), with head SHAs and job names read from the API. |
+| ER3/R3 second-host rebuild or explicit non-claim | §7.1 criterion 7 | **Explicit non-claim**: no second host, and the plan lists it UNVERIFIABLE-HERE. |
+
+## 12. Tests, gates, audit findings, commits
+
+### 12.1 Tests before → after
+
+| Suite | 12F head (`0180b75`) | 12G head | Change |
+|---|---|---|---|
+| `cargo test --offline --locked --lib --tests` (1.97.0) | 1,248 passed / 0 failed / 128 targets | **1,248 / 0 / 128** | none — **no `.rs` file changed** (`git diff 0180b75..HEAD -- '*.rs'` is empty) |
+| `cargo test --offline --locked --workspace` (1.100.1 incl. doctests) | 1,318 passed / 0 failed / 164 targets | **1,318 / 0 / 164** | none |
+| `python3 -m unittest discover -s benchmarks/tests` | 20 | **20** | unchanged (re-run green) |
+| `python3 tools/security/test_nesting_depth_probe.py` | 9 | **9** | unchanged (re-run green) |
+| `python3 tools/security/test_unsafe_inventory.py` | 17 | **17** | unchanged (re-run green) |
+| `python3 tools/verify/test_sanitizer_evidence.py` | 9 | **9** | unchanged (re-run green) |
+| **new** `python3 tools/release/test_platform_matrix.py` | — | **18** | new tool + tests |
+| **new** `python3 tools/release/test_ui_inventory_check.py` | — | **11** | new tool + tests |
+| **new** `python3 tools/release/test_text_shape_probe.py` | — | **11** | new tool + tests |
+
+**40 new tests, none removed, none weakened, none skipped.** No Rust test count
+changed because 12G changes no Rust source — which is itself a checkable claim
+(the diff is empty).
+
+### 12.2 Gate-by-gate against plan §5.6
+
+| Plan §5.6 gate | Status | Evidence |
+|---|---|---|
+| Matrix rows match `nexa targets` and `nexa adapter list` | **met, machine-checked** | `tools/release/platform_matrix.py --check` → "7 target(s), 7 adapter(s), 14 evidence row(s), 2 verified row(s) each backed by a CI run id"; snapshots captured from the binary |
+| Every "verified" row has a run id | **met** | the checker refuses `verified` without a CI entry whose `observed_status` is `success`; §5.1/§6.1 name the two rows and their run ids |
+| No platform promoted without a run | **met** | no status differs from what the binary reports; `aarch64-linux-android` deliberately held at `planned` (§5.2) |
+| Unsupported UI APIs documented | **met** | `docs/release/UI_CAPABILITY_INVENTORY.md` (13 sections, 88 bullets), checked by `ui_inventory_check.py` |
+| `OQ-*` UI families remain LIMITATION unless an owner resolves them | **met** | no OQ resolved; the inventory references ten open UI questions and the checker validates every id against `docs/` |
+| Text/i18n: verify only what the shaper does, on desktop | **met** | §9 (observation + typed errors), with `OQ-TXT-03/04/05` open and bidi/parity non-claims stated |
+| Android matrix re-run + APK artifact | **met at the 12G head via the PR trigger**; `workflow_dispatch` refused (HTTP 403, token scope) | §7.1, §8.3 |
+| Every platform row labelled with evidence | **met** | §5.1/§6.1 — each row carries a label, evidence cells and a limitation |
+
+### 12.3 Audit findings from 12G (all fixed or recorded, none documented away)
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| **A-12G-01** | Low (documentation accuracy) | 12F report labelled the third baseline number "ignored"; it is the **test-target** count (`ignored` is 0). | **Fixed** — cells corrected + dated correction note in `PHASE_12_12F_REPORT.md`; §3.3 records the parse rule. Numbers were never wrong. |
+| **A-12G-02** | Low (documentation accuracy) | `KNOWN_LIMITATIONS.md` §9E claimed U+2212 "yields a labelled placeholder glyph"; observed behaviour is a typed `UnsupportedCharacter` + `[structural-error]` document (preview/SVG) and verbatim passthrough (TUI frame). | **Fixed** — §9E and inventory UI-09 now describe the three surfaces, cite the evidence and keep OQ-TXT-03/04/05 open. No code change: behaviour is fail-closed and loud; only the claim was wrong. |
+| **A-12G-03** | Info (process) | Plan §5.6 item 1 wants run ids "at the RC head"; **no RC head exists**. | **Recorded** — run ids are cited with their real head SHAs (`0180b75` and the 12G head), never silently presented as RC-head evidence. |
+| **A-12G-04** | Info (environment) | `gh workflow run android-9g.yml` → **HTTP 403** ("Resource not accessible by integration"): the sandbox token lacks `actions:write`, so manual dispatch (PD-6) cannot be executed here. | **Recorded** — the plan's "push or manual dispatch" is satisfied by the **pull_request** trigger, which produced a run at the 12G head (§8.3). No claim rests on a dispatch that never happened. |
+| **A-12G-05** | Info (environment) | The 21 GB sandbox cannot hold two full test builds: the first 1.100.1 run died with `ld.bfd: final link failed: No space left on device`. | **Recorded** — scratch space cleared, re-run with `-j 2` reproduced the baseline exactly; not a code failure (12A hit the same ceiling). |
+| **A-12G-06** | Info (cosmetic CLI) | `nexa adapter list` prints the version in an 18-character field, but values like `>=21 (API level), NDK r25+` overflow it and shift the row, so column-parsing by offset silently mis-reads two of seven adapters. | **Recorded, not fixed.** No test pins this format; changing CLI output is outside 12G's verification scope. The matrix tool anchors its parser from both ends and is covered by tests pinning the real output, and the evidence file records the parsed values, not the raw columns. Pointer: 12H/owner. |
+
+Severity vocabulary note: none of these is a product or security defect; A-12G-01/02 are *claim-accuracy* defects in release documents, which is why they were fixed rather than deferred (plan §7 B-2's spirit: a wrong claim in a user-facing document is not acceptable just because the behaviour is safe).
+
+### 12.4 Commits (this phase) and 12G-head CI
+
+| Commit | Contents |
+|---|---|
+| `f890e1b` | platform/adapter matrix tool + 18 tests, captured snapshots, evidence JSON with run ids, CI gate, report §1–§4, 12F "ignored"→"targets" correction |
+| `c0696fc` | UI capability inventory (13 sections / 88 bullets) + checker + 11 tests, report §5–§6 |
+| `86d7426` | text/i18n probe + 11 tests + six fixtures + evidence JSON, `KNOWN_LIMITATIONS` §9E and UI-09 corrections, report §7–§9 |
+| (this commit) | report §10–§13, 12G-head CI ledger |
+
+12G-head CI evidence is recorded in §8.3;
+`workflow_dispatch` was refused (A-12G-04) and the Android matrix at the 12G head
+therefore comes from the pull_request trigger.
