@@ -249,22 +249,241 @@ tested or labelled illustrative"); 12C does not change the examples.
 - No frozen crate was touched: the test lives in `compiler/nexa/tests/`,
   and `compiler/nexa-format`'s printer was not modified.
 
-## 6. Findings and fixes — step 3: lockfile, SBOM, evidence roll-up
+## 6. Findings and fixes — step 3: lockfile, SBOM, artifact evidence
 
-*(filled in by commit 3)*
+### F-12C-6 — R-5 (`Cargo.lock` format churn): closed by verification, not by churn
 
-## 7. Tests before → after
+**Executed (plan §5.2 item 2, PD-7 authorized):** clean `git archive`
+checkout, lock deleted, `cargo generate-lockfile --offline` under **both**
+toolchains, byte-compared against the committed file.
 
-*(finalized in §10)*
+| Toolchain | Regenerated | Diff vs committed | Package set |
+|---|---|---|---|
+| 1.97.0 | 53 `[[package]]`, 0 `source =` | **0 lines** (byte-identical) | unchanged |
+| 1.100.1 | 53 `[[package]]`, 0 `source =` | **0 lines** (byte-identical) | unchanged |
+
+**Conclusion:** the committed lock has no `version = 4` header, and neither
+toolchain rewrites one on regeneration — the header difference against the
+old pre-Phase-11 base is the *current* toolchains' deterministic output, not
+pending churn. PD-7's authorization is therefore consumed with **zero
+lockfile edits**; inventing a header would change bytes and buy nothing.
+R-5 is closed as *verified-deterministic*. Both toolchains build and test
+`--locked` against this exact file (§7), which is the standing guard: any
+future lockfile change must show an explained `(name, version, source)`
+diff and may never smuggle a dependency.
+
+### F-12C-7 — SBOM determinism re-verified (no defect; evidence added)
+
+Two consecutive local runs of `.github/scripts/sbom_from_metadata.py`
+produce **byte-identical** CycloneDX 1.5 output: 53 components,
+`sha256 = e2689a3be5a92ac88a1aeca64b40541403e22d9a97b46bbb3f0670c83a2d0dc1`.
+The document carries no `serialNumber` — a random UUID per run would break
+byte-identity, and traceability comes from the `build-info.txt` source
+revision + `SHA256SUMS` in the same bundle. This is recorded rather than
+silently "fixed", because the determinism property is what makes the SBOM
+reviewable. Downstream consumers that require a serial number must add it
+after the reproducible step.
+
+### F-12C-8 — plan divergence on the "fuzz job" (routed, not silently dropped)
+
+Plan §7.3 **R-7** lists a "fuzz job" among the 12C CI gates, while §5.2
+(the normative 12C scope) does not list one and §5.3 item 3 assigns the fuzz
+harness *decision* (in-tree stable mutation harness vs nightly `cargo-fuzz`
+job) to **12D**, where the corpus, iteration counts and crash-to-regression
+loop are defined. 12C did not invent a fuzz job that 12D would own: a gate
+that runs a harness nobody has designed would either be vacuous or flaky.
+R-7's fuzz item is therefore carried to 12D with this note; **no 12C gate in
+§10 depends on it**, and the omission is visible here rather than absorbed
+into a green checkmark.
+
+### Evidence roll-up for plan §5.2's "Verify" list
+
+| Requirement (plan §5.2 "Verify"/"Gates") | Status | Evidence |
+|---|---|---|
+| `cargo build --locked` under both toolchains | **met** | §5 (release builds) + §7 (full suites, `--locked`) |
+| Two-build hash equality | **met (same host, per toolchain)** | §5, `REPRODUCIBLE_BUILDS.md` §1.1 |
+| `cargo test` counts unchanged after lockfile normalization | **met** | no lockfile change; counts differ only by the +2 new tests (§7) |
+| New CI jobs green at the 12C head (push **and** PR) | see §10 | run IDs |
+| `permissions:` present in every workflow | **met** | `ci.yml`, `android-9g.yml`, `release-gates.yml` all `contents: read`; enforced by the gate |
+| No third-party action by mutable tag | **met** | §4 F-12C-1; gate + 9 tests |
+| Lockfile normalized and verified | **met** | §6 F-12C-6 (0-line diffs both toolchains) |
+| SBOM + checksum manifest for the CI artifact | **met** | §6 F-12C-7 local determinism + §10 CI artifact |
+| No secrets committed | **met** | §4 F-12C-3 scan (5 synthetic fixtures) |
+| Repro job hash match | **met** | §5 + §10 CI |
+| Release workflow design only, nothing enabled | **met** | `REPRODUCIBLE_BUILDS.md` §6; PD-1/PD-6 |
+
+## 7. Tests and gate results — before → after
+
+Repository test counts (`--locked`, `--offline`; counts include the vendored
+crates' own suites because the command is workspace-wide):
+
+| Suite / command | 12C start (`15229c3`) | 12C head (`5fad996`) | Delta explanation |
+|---|---|---|---|
+| 1.97.0 `cargo test --workspace --lib --tests` | 1,234 / 0 / 123 | **1,236 / 0 / 124** | +2 tests, +1 suite: `determinism_tests` (new NFR-COR-03 guard) |
+| 1.100.1 `cargo test --workspace` (incl. doctests) | 1,304 / 0 / 159 | **1,306 / 0 / 160** | same +2 tests / +1 suite; doctest suites unchanged (36 / 70 passes) |
+| 1.100.1 `nexa*` subset (Phase 11 method) | 1,238 / 0 / 156 | **1,240 / 0 / 157** | same +2 / +1 |
+| Workflow pinning gate (`check_workflow_pinning.py`) | n/a (new) | **0 violations, exit 0**, 39 pinned refs | fail-before: 24 violations, exit 1 |
+| Pinning-gate self-tests (`test_check_workflow_pinning.py`) | n/a (new) | **9 / 9 pass** | new |
+| `cargo fmt -p nexa -- --check` (1.97.0) | clean | **clean** | new test file formatted |
+| `cargo clippy -p nexa --all-targets -- -D warnings` (1.97.0) | clean | **clean** | new test file lint-clean |
+| Docs relative-link check (replicates `ci.yml`) | 253 md / 0 broken | **254 md / 0 broken** | +1 file (this report) |
+| SBOM script determinism | 53 components (12B) | **53, byte-identical rerun** | re-verified |
+| NFR-COR-03 sweep (examples) | not run | **76 checks, 80 files, 80 identical, 0 diffs** | new evidence |
+| Studio localhost flake (`studio_l3_serve_…`) | 1 failure observed in 12B CI | **25 / 25 pass locally** at head; green in all 5 head CI runs | §9 |
+
+No existing test was weakened, skipped, or deleted. The only test changes are
+additions (2 Rust tests, 9 Python gate tests).
 
 ## 8. Commits
 
-*(finalized in §10)*
+Branch `arena/7debe82d-nexa` from `15229c3`; each step = code/tests/docs +
+report section (Hard Gate rule 5), pushed without force or history rewrite:
+
+| Commit | Step |
+|---|---|
+| `1d89114` | Step 1 — SHA pins for 24 mutable action refs, `cargo-audit` 0.23.0 pin, `check_workflow_pinning.py` + 9 tests + `workflow-hygiene` job, docs §7.1/§8, report §1–§4 (F-12C-1..3) |
+| `5fad996` | Step 2 — NFR-COR-03 determinism test, two-build hash evidence, docs §1.1–§1.3/§2.1/§3/§4.1/§5/§9, report §5 (F-12C-4..5) |
+| _(closing)_ | This report finalization (§6–§10) — docs only; no code, no workflow, no test change |
+
+Diff vs `15229c3` (including this docs-only closing commit): **8 files,
++1,280 / −40** — `.github/scripts/check_workflow_pinning.py` (new),
+`.github/scripts/test_check_workflow_pinning.py` (new),
+`.github/workflows/android-9g.yml`, `.github/workflows/ci.yml`,
+`.github/workflows/release-gates.yml`, `compiler/nexa/tests/determinism_tests.rs`
+(new), `docs/release/REPRODUCIBLE_BUILDS.md`,
+`reports/PHASE_12_12C_REPORT.md` (new). Frozen crates
+(`compiler/nexa-parser`, `compiler/nexa-sema`, `compiler/nexa-hir`) are
+**zero-diff**; `Cargo.lock` is **untouched** (byte-identical regeneration,
+§6); no new external crates.io dependency; no production code changed (the
+only Rust change is a test file).
+
+**CI evidence at head `5fad996` — every workflow green on both events:**
+
+| Workflow | Event | Run | Result |
+|---|---|---|---|
+| Nexa CI | push | `51899089038` | **success** (Docs/Links/Spikes, OQ-1 1.100.1 fmt+clippy+tests+doctests+CLI smoke, MSRV 1.97.0 fmt+clippy+tests, Interop) |
+| Nexa Release Gates | push | `51899089023` | **success** — `workflow-hygiene` 6 s, `supply-chain` (cargo-audit **0.23.0** install + audit + deny) 4 m 22 s, `sbom-and-checksums`, `reproducibility` (hash compare), `sanitizers` |
+| Nexa CI | pull_request (PR #49) | `51899095037` | **success** |
+| Nexa Release Gates | pull_request (PR #49) | `51899095060` | **success** |
+| Android 9G Integration | pull_request (PR #49) | `51899095126` | **success** (pinned `setup-android`, `setup-gradle`, `android-emulator-runner` all execute) |
+
+Step-1 head `1d89114` was also green on all three workflows (push
+`51898977750`/`51898977730`/`51898977724` for CI/Release Gates/Android), so
+the pinning change is verified independently of step 2.
+
+**CI artifact (gate "SBOM and checksum produced for the CI artifact"):** run
+`51899089023` published `nexa-ci-artifact-5fad9969…` (6,641,885 bytes)
+containing `nexa`, `Cargo.lock`, `sbom.cdx.json`, `SHA256SUMS`,
+`build-info.txt`. **Honest limit:** the artifact body could **not** be
+downloaded in this sandbox (the results-blob host is unreachable — the same
+storage limitation 12B hit for job logs), so the checksum manifest was not
+independently re-verified here. What *is* verified is that the job produces
+the bundle and that the generator is deterministic locally (§6).
 
 ## 9. Preserved OPEN questions, deferred items and plan divergences
 
-*(finalized in §10)*
+**No OPEN question was resolved, closed or re-statused by 12C.** Preserved
+in full (plan §9.1): every `OQ-UI-*`, `OQ-PRV-01..04`,
+`OQ-LAY/RND/TXT/GFX/NAV/ANI/A11Y` family, `OQ-AGT-01..03`,
+`OQ-REC-01..02`, `OQ-EDT-01` (still OPEN, CLI fail-closed mitigation from 12B
+unchanged) / `OQ-EDT-02`, `OQ-LSP-01/02`, `OQ-PKG-01` / **`OQ-PKG-02`**,
+`OQ-REG-01/02`, `OQ-CMP-01/02`, `OQ-PLG-01` / `OQ-PLG-02`, `OQ-ALLOC-01`.
+Core debts B-1 (P0.1/P0.2/P0.3/P1.1) unchanged; PD-11 keeps 12E-2 blocked.
+
+Two plan §9.1 rows name 12C as the venue; both are owner/PD decisions, not
+12C edits, so they are **not** silently absorbed:
+
+- **`OQ-PKG-02`** (optional-dependency locking: universal vs active-closure)
+  — plan §9.1 says "12C (decision)". No PD authorizes this decision and it is
+  absent from the PD register (§8), so 12C made **no** change to dependency
+  locking and **does not** claim a resolution. It needs an explicit owner
+  decision (a PD-13-class item); until then the 12B/11E local-only package
+  behavior stands and `OQ-PKG-02` stays OPEN.
+- **`OQ-PLG-01` / MSRV (plan §5.2 item 4)** — resolved as a *decision* by
+  **PD-4** in 12B (Wasmtime out of the RC, no toolchain-floor change), so no
+  ADR or toolchain edit was required in 12C. `OQ-PLG-01` remains OPEN in the
+  register per the 12B reconciliation.
+
+**Carried to 12D (12B §11 seeds), unchanged here:**
+
+1. Two informational *unmaintained* advisories ignored in `deny.toml`
+   (`RUSTSEC-2026-0206` rustybuzz, `RUSTSEC-2026-0192` ttf-parser) with
+   expiry `2027-12-25`. 12C verified the `supply-chain` job is green with
+   these bounded ignores on every head run; the disposition itself belongs to
+   the 12D findings register.
+2. **Flaky localhost Studio test**
+   (`studio_l3_serve_enforces_localhost_token_csp_and_token_secrecy`).
+   Observed once in 12B CI (`5adcc8a`), **not reproduced** in 12C: 25/25
+   consecutive local runs at the head, and green in all five head/step-1 CI
+   runs. 12C added one piece of evidence for 12D without changing the test:
+   the harness parses the server URL from a **partial** stderr buffer
+   (`buf.lines().find(|l| l.contains("http://127.0.0.1:"))` then
+   `.split("token=").nth(1).unwrap()`), so a read that ends mid-URL yields a
+   line containing the URL prefix but not `token=` → `unwrap()` on `None`,
+   exactly the 12B failure signature. That is a test-side synchronization
+   defect (accept only a newline-terminated, complete line), **not** a product
+   defect, and fixing it is 12D's per plan §11 — 12C did not weaken or edit
+   the test.
+3. `cargo-audit`/`actions/*` pinning remainder — **done in 12C** (F-12C-1,
+   F-12C-2): no remainder.
+
+**Plan-table divergence recorded, not hidden:** §7.3 **R-7** lists a "fuzz
+job" among 12C's CI gates while §5.2 (12C scope) does not and §5.3 assigns
+the fuzz harness to **12D** (F-12C-8). Routed to 12D; no 12C gate depends on
+it.
+
+**Blocked items untouched:** `BLOCKED-PD-3` (security-disposition standard
+needs owner sign-off before 12H) and `BLOCKED-PD-9` (no physical devices /
+macOS / Windows runners). 12C neither needs nor attempts them.
 
 ## 10. Gates, limits and handoff
 
-*(finalized in commit 3)*
+### 10.1 12C gate (plan §5.2 "Gates", §10 table): **met, with documented limitations**
+
+| Gate | Result |
+|---|---|
+| Two-build hash equality | **met** — 1.100.1 ×2 and 1.97.0 ×2, clean targets, same host (R3 open, unclaimed) |
+| Lockfile normalized and verified | **met** — 0-line diff on both toolchains; PD-7 consumed without churn (F-12C-6) |
+| Required CI jobs green at the 12C head | **met** — 5/5 runs green across push and PR (§8) |
+| SBOM + checksums produced for the CI artifact | **met** (job + artifact published); contents not re-verified in-sandbox (§8) |
+| No mutable action refs | **met** — 39 pinned, 0 mutable, enforced by a gate with tests |
+| No secrets committed | **met** — 5 candidates, all synthetic fixtures |
+
+### 10.2 Plan §7.1 RC criteria: movement caused by 12C (no RC declared)
+
+| # | Criterion | Before 12C | After 12C |
+|---|---|---|---|
+| 6 | Artifacts traceable (A7) | Not met | **Improved, still not met for release**: a CI-only bundle (SBOM + `SHA256SUMS` + `build-info.txt`) exists; no published artifact exists because PD-1 is source-only. B-4 unchanged. |
+| 7 | Reproducibility (R3) | Not met | **Partially met**: same-host two-build hash match on both toolchains + NFR-COR-03 identity with a regression test. **Independent rebuild still not met** (no second host) — the wording "reproducible" must stay scoped to same-host. |
+| 3 | Baseline green at head | Met at 12B head | **Met at 12C head** (1,236/0/124 and 1,306/0/160, §7) |
+| 4 | Required test categories | Not met | **Unchanged** — fuzz, sanitizer matrix at scale, platform, device, performance belong to 12D/12E/12F/12G |
+| 1, 2, 5, 8, 9, 10 | claims / concealed issues / security register / perf / platform / docs | see 12B | **Unchanged** — 12D–12H |
+
+### 10.3 What 12C explicitly does **not** claim
+
+- No independent (second-host) rebuild; no cross-platform reproducibility.
+- No published, signed or provenance-attested artifact; no enabled release
+  workflow (PD-1/PD-6).
+- No advisory-freshness claim beyond the observed CI runs, and no statement
+  that the pinned actions were security-reviewed (pinning fixes *what* runs,
+  not whether it is safe).
+- No fuzz, sanitizer-at-scale, performance, platform or device evidence.
+- No new memory-safety or safe-subset claim (B-1 untouched, PD-2 scoping
+  unchanged).
+- **No release candidate, no release declaration, no Phase 12 completion.**
+
+### 10.4 Handoff to 12D (names only — 12D decisions stay with 12D)
+
+1. **Findings register**: the two bounded `deny.toml` ignores and the Studio
+   flake hypothesis (§9) are ready to be entered with owners.
+2. **Unsafe/FFI inventory + boundary review** (plan §5.3) is untouched by
+   12C; `nexa audit --deps/--unsafe/--licenses/--permissions` coverage was
+   **not** measured here (plan §5.2 "Existing" note says measure, don't
+   assume — 12C did not need it for any gate; 12D must).
+3. **Fuzz harness decision** (in-tree stable mutation harness vs nightly
+   `cargo-fuzz` job) is 12D's, per §5.3 item 3 and F-12C-8. The
+   `workflow-hygiene` and `supply-chain` jobs are the pattern to extend.
+4. **`OQ-PRV-04`** (native-preview default grants) must be confirmed by 12D
+   review, as 12B's handoff already required.
+5. Keep `permissions:` + SHA pinning invariant: any new job must keep
+   `workflow-hygiene` green (it fails closed otherwise).
