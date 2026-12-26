@@ -114,3 +114,123 @@ external crates.io dependency (the new tests use only in-tree crates); no test
 weakened or deleted (one test gained an env-configurable, default-identical
 iteration count — §7.3); source preservation (Contract §13) and fail-closed
 defaults unchanged; no OQ resolved; no RC declared.
+
+## 4. 12E-1 item 1 — Core-debt evidence matrix (`CORE_DEBT_PLAN.md` §5)
+
+Every item is classified **fenced** (a diagnostic blocks the shape),
+**closed-with-evidence** (a bounded contract is implemented *and* a sanitizer +
+exact-drop regression runs green), or **reproduced-open** (still broken). The
+plan forbids inferring closure from design text, so each row names the test that
+produced the evidence and the result of running it in 12E.
+
+**Bottom line: no item is `reproduced-open` today, none is closed
+unboundedly, and nothing in this matrix can be closed further without 12E-2
+(PD-11).** The "closed" column always means *within the stated shape set*; the
+fenced remainder is what keeps B-1 open.
+
+| Item | Classification | Evidence executed in 12E | Fence that still fires |
+|---|---|---|---|
+| **P0.1** enum match ownership (builtin `Option`/`Result`) | **closed-with-evidence (bounded) + fenced elsewhere** | `nexa-codegen-c/tests/enum_match_ownership.rs::option_result_match_matrix_is_sanitizer_clean_with_exact_drops` — O0/O2, ASan+UBSan, `detect_leaks=1`, stdout `DDDDDD` (six `Probe` payloads dropped exactly once) | `E0201` on materializing a borrowed payload as owned and on returning it (`borrowed_enum_payload_cannot_be_materialized_as_owned_string`, `…cannot_escape_as_owned_return_value`); `E0920` on non-Copy enum State ops (row P2/10.5h) |
+| **P0.2** owned event temporary on generated Handler dispatch | **closed-with-evidence (bounded)** | `nexa-codegen-c/tests/native_tests.rs::generated_owned_event_parameters_drop_exactly_once_at_o0_and_o2` — ignored / observed / forwarded event, O0/O2, ASan+UBSan, `detect_leaks=1`, stdout `EEE` | stale/rejected dispatch keeps its runtime drop glue; ordinary closure-parameter ownership stays gated (not exercised) |
+| **P0.3** one-shot UI closure environments | **closed-with-evidence (bounded)** | `nexa-codegen-c/tests/state_one_shot_cleanup.rs::one_shot_state_closures_drop_fresh_skipped_moved_and_remaining_captures` — fresh *and* skipped initializer, moved capture, remaining captures; LSan on; plus `persistent_handler_environment_remains_owned_until_handle_release` and `persistent_hook_environment_remains_owned_until_runtime_clear` proving the opposite (runtime-owned) case | `E0920` on partial moves out of a closure-environment capture (`partial_moves_inside_nested_captures_remain_fenced`) |
+| **P1.1** partial moves / remainder cleanup | **closed-with-evidence (bounded) + fail-closed remainder** | `nexa-codegen-c/tests/partial_move_cleanup.rs::partial_move_remainder_cleanup_is_exact_and_sanitizer_clean_at_o0_and_o2` (ASan+UBSan+LSan); `nexa-mir` `verify::ownership_path_tests` — 22 tests (4 accept / 18 reject), including `rejects_partial_move_through_dynamic_index`, `…through_user_drop_container`, `rejects_use_of_a_previously_moved_static_field`, `branch_join_allows_remainder_drop_but_not_a_maybe_moved_read` | dynamic index / deref / borrowed-place / user-`Drop`-container partial moves rejected; `E0913` verifier negatives; `E0920` State backstop |
+| **P1.2 / 10.5f** owned reassignment | **closed-with-evidence (bounded)** | `nexa-codegen-c/tests/owned_reassignment.rs::owned_reassignment_cleanup_is_exact_and_sanitizer_clean_at_o0_and_o2` (RHS-once order, old + replacement drops, ASan+UBSan+LSan); verifier `rejects_projected_reassignment_without_preceding_drop`, `rejects_drop_bearing_dynamic_index_reassignment` | unsupported projections fail closed; moved/uninitialized targets are not reinitialized |
+| **P2 / 10.5g** ordinary `.clone()` | **closed-with-evidence (bounded)** | `nexa-codegen-c/tests/ordinary_clone.rs::ordinary_clone_supported_shapes_are_independent_and_drop_exactly_once_at_o0_and_o2` (ASan+UBSan+LSan) | `E0801` on unsupported root/child shapes (`unsupported_root_and_child_clone_shapes_remain_e0801_gated`); custom `impl Clone` untouched |
+| **P2 / 10.5h** non-Copy `State::update` | **closed-with-evidence (bounded)** | `nexa-codegen-c/tests/state_update_noncopy.rs::noncopy_state_update_reassignment_drops_exactly_once_at_o0_and_o2` (ASan+UBSan+LSan) | `E0920` recursive-enum + interior-mutability gates unchanged (`state_enum_gate`, `state_interior_gate`); Copy-only `get` unchanged |
+
+### 4.1 Why "closed-with-evidence" is not "B-1 closed"
+
+The plan's gate is "every Core item classified with evidence; no fence removed
+without evidence; any unfixed item remains RC-BLOCKER for safe-subset
+memory-safety claims unless PD-2 removes that claim." Under PD-2 the RC claims
+the *bounded* checked safe subset and lists the fenced remainder as an explicit
+non-claim, so B-1 stays open in the register while no unbounded claim is made.
+12E neither narrows nor widens that; 12E-2 is what would.
+
+### 4.2 What was *not* re-derived in 12E (stated, not smoothed over)
+
+* The Phase 09 ASan/LSan **reproductions** of P0.1/P0.2/P0.3/P1.1 are not
+  re-run as "failing" cases: they now pass, which is the point. I did not
+  bisect which commit fixed each one; the reports cited in
+  `CORE_DEBT_PLAN.md` §2 and the `KNOWN_LIMITATIONS.md` entries carry that
+  history.
+* **User-enum** non-Copy match ownership remains genuinely unfixed — it is
+  *fenced* (`E0920` State gate), not fixed, and the P0.1 matrix above covers
+  the builtin `Option`/`Result` instantiations only.
+* The MIR verifier is a *lowering* checker. Its 22 ownership-path tests
+  constrain what codegen may accept; they are not a formal soundness proof and
+  no such proof is claimed (Contract §11 wording unchanged).
+
+### 4.3 Fences re-verified: each documented diagnostic still fires
+
+| Code | Meaning | Tests executed (green) |
+|---|---|---|
+| `E0920` | State enum / interior-mutability / unsupported-ownership gate | `state_enum_gate` 23, `state_interior_gate` 8, `get_clone_wiring` (`option_string_get_clone_remains_e0920`, `mutex_get_clone_remains_e0920_without_duplicate_diagnostics`, `user_enum_get_clone_remains_e0920`, `string_get_remains_copy_only`), `state_one_shot_cleanup` (nested-capture partial move) |
+| `E0801` | Unsupported profile/backend shape | `ordinary_clone` (`unsupported_root_and_child_clone_shapes_remain_e0801_gated`), `native_tests::handler_typed_component_in_core_profile_rejected_with_e0801` |
+| `E0913` | MIR verifier: use-after-move / double drop | `nexa-mir::rejects_use_after_move_and_double_drop_e0913` |
+| `E0201` | Borrow/ownership violation (borrowed payload materialized as owned) | `enum_match_ownership` (2 negatives) |
+| `E0412` | Forwarded/non-Copy `borrow` prop across a component boundary | `sync_reactive_e2e::composed_forwarded_borrow_str_prop_is_rejected_e0412`, `composed_non_copy_struct_borrow_is_rejected_e0412` |
+
+No fence was removed, relaxed or reworded in 12E. **12E-2 remains the only path
+to generalising them, and it is blocked (§8).**
+
+## 5. 12E-1 item 2 — Sanitizer-instrumented C-backend evidence
+
+### 5.1 What ran
+
+`cargo test -p nexa-codegen-c --lib --tests` on 1.97.0 (this sandbox, 2026-12-26):
+**19 targets (lib + 18 test files), 186 tests, 0 failed**, 84 s wall clock. (The package's doctest step
+cannot run on 1.97.0 — that toolchain ships no `rustdoc`; the 1.100.1 run
+covers doctests, §10.1.) The sanitizer-relevant subset:
+
+| Fixture family | Tests | Sanitizers | Leak check |
+|---|---|---|---|
+| `enum_match_ownership.rs` | 3 | ASan + UBSan | enabled |
+| `enum_payload_workaround.rs` | 4 | ASan + UBSan | enabled |
+| `native_tests.rs` | 37 | ASan + UBSan | enabled (2 sites) |
+| `state_one_shot_cleanup.rs` | 4 | ASan + UBSan | enabled |
+| `partial_move_cleanup.rs` | 1 | ASan + UBSan | enabled |
+| `owned_reassignment.rs` | 1 | ASan + UBSan | enabled |
+| `ordinary_clone.rs` | 7 | ASan + UBSan | enabled |
+| `state_update_noncopy.rs` | 1 | ASan + UBSan | enabled |
+| `state_noncopy_runtime.rs` | 11 | ASan + UBSan | **suppressed** (2 sites) |
+| `get_clone_wiring.rs` | 18 | ASan + UBSan | **suppressed** (1 site) |
+| `async_e2e`, `clone_fn_generation`, `drop_fn_generation`, `schedule_execution`, `sync_reactive_e2e`, `ui_run_e2e` | 63 | ASan + UBSan | enabled |
+| `runtime/nexa-ui/tests/*_abi_smoke.rs` (5 files) | 6 | ASan + UBSan | enabled |
+
+Totals from the generated inventory: **21 sanitizer-running test files, 159
+`#[test]` functions, 23 `ASAN_OPTIONS` call sites — 20 leak-checking, 3
+suppressed in 2 files.**
+
+### 5.2 Toolchain reality (unchanged from 12A)
+
+`gcc` 12.2 is present; **clang is absent**, so this is gcc's ASan/UBSan/LSan, not
+the clang/LLVM matrix the plan would prefer, and it is a *local* run rather than
+a CI job. That limitation is unchanged and is restated in §12.3.
+
+### 5.3 LeakSanitizer suppressions, listed exactly (and now gated)
+
+The plan's wording — "record which tests disable LeakSanitizer … listed
+exactly, not generalized" — cannot be met by prose that nobody re-checks. 12E
+adds a mechanical inventory and gate:
+
+* `tools/verify/sanitizer_evidence.py` scans the test tree, classifies every
+  `ASAN_OPTIONS` call site, and fails (`--check`) when a suppression is not in
+  `tools/verify/lsan_baseline.json`, when a baseline reason is empty, or when a
+  baseline entry has gone stale.
+* `tools/verify/test_sanitizer_evidence.py` — 9 self-tests, **9/9 green**.
+* Generated, reviewable evidence: **`docs/release/SANITIZER_EVIDENCE.md`**.
+* CI: the Docs job now runs the self-test plus `--check` next to the 12D
+  unsafe-inventory gate.
+
+The exact current suppression list (2 files, 3 call sites):
+
+| File | Sites | Why (verbatim from the baseline) |
+|---|---|---|
+| `compiler/nexa-codegen-c/tests/get_clone_wiring.rs` | 1 | `State::get_clone` component fixtures run against process-lifetime UI state arenas, so LSan would report the arena rather than an ownership defect. ASan/UBSan stay enabled, and the direct C harness asserts independent clone lifetimes and exact drops explicitly. |
+| `compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs` | 2 | `UiStateSlot` storage is process-lifetime byte storage without slot teardown (`KNOWN_LIMITATIONS` "Arena lifetime and teardown"), so LSan reports retained slots rather than a missed drop. ASan/UBSan stay enabled and the same fixtures assert exact drop counters, which is what catches a missed or doubled drop here. |
+
+**This is not a leak-free claim for those two files.** It is the documented
+arena limitation applied to two harnesses, with ASan/UBSan still on and
+exact-drop counters still asserted. The gate makes any *new* suppression a
+review event instead of a silent edit.
