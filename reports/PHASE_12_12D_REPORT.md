@@ -670,29 +670,30 @@ that touch Rust code).
 The docs job now executes `python3 tools/security/test_unsafe_inventory.py`
 and `... --check`, so the inventory gate is live on every push and PR.
 
-**Android 9G anomaly, recorded rather than smoothed over.** On the docs-only
-heads after `5720bac`, the API-35 emulator job failed at the step "Boot
-emulator, install APK, launch and verify" with:
+**Android 9G anomaly, resolved as a flake.** Three Android 9G runs on the
+same APK sources (every one of them is a docs-only delta from `5720bac`, which
+carries all 12D code):
 
-```
-Enter did not dispatch a focused 9D on_click
-… NEXA_UI_OK nodes=6 dl_cmds=7 text_cmds=4 … focus_cmds=1 sema_diags=0 nav_depth=2
-… NEXA_PIXEL_OK api=35 width=320 height=480 visible_pixels=3956 …
-```
+| Run | Head | Result |
+|---|---|---|
+| `51914490364` | `c55b151` | **success** |
+| `51914936884` | `6206a07` | **failure** |
+| `51915796460` | `56bbb3b` | **success** |
 
-i.e. the app launched, rendered and dispatched focus, but the injected Enter key
-produced no `on_click`. The APK-building jobs stayed green, API 26/30/31 matrix
-jobs stayed green on the same run, and the **identical sources** were green on
-`5720bac`. Classification: an `adb`-input **timing flake in the emulator step**,
-not a 12D regression — 12D's only `nexa-ui-android` change is a lint attribute
-pair that is semantically a no-op, and that change was already present in the
-green run.
+The failing run stopped at "Boot emulator, install APK, launch and verify" with
+`Enter did not dispatch a focused 9D on_click`, while its own log shows
+`NEXA_UI_OK … focus_cmds=1` and `NEXA_PIXEL_OK api=35 … visible_pixels=3956`
+(app launched, rendered, focus dispatched); the APK-build jobs and the API
+26/30/31 jobs stayed green, and the identical sources passed both before and
+after. Verdict: an `adb`-input **timing flake in the emulator step**, not a 12D
+regression — 12D's only `nexa-ui-android` change is a semantically no-op lint
+attribute pair, present in all three runs.
 
-Stated as a limit: I could **not** re-verify it. `gh run rerun` refused ("cannot
-be rerun; its workflow file may be broken") and `gh workflow run` returns 403
-for this token, so the flake verdict is inference from the evidence above, not a
-green re-run. Handed to **12G** (owner of platform evidence; PD-9 still blocks
-any device claim) with the exact signature. 12D makes **no** Android claim.
+The run could not be re-run in place (`gh run rerun` refused it; `gh workflow
+run` returns 403 for this token), so the confirmation above comes from a fresh
+push rather than a retry of the red run. Handed to **12G** (owner of platform
+evidence; PD-9 still blocks any device claim) as a flake-stability item. 12D
+makes **no** Android claim.
 
 Each docs-only follow-up commit on this branch (`debc055`, `c55b151`, and the
 commits after them) re-ran the same workflows; Nexa CI and Release Gates were
@@ -737,7 +738,7 @@ half of §8.1's evidence-based review.
 | F-12D-07 defensive char-boundary slicing in `nexa-db::Statement::prepare` | 12E | only if that path is ever touched |
 | F-12D-08 expiry re-review of the two `deny.toml` ignores | 12H | **2027-12-25** (cargo-deny fails automatically) |
 | `nexa_http::server::read_request` in the fuzz loop | 12E | needs a test-visible parse entry point |
-| Android 9G API-35 "Enter did not dispatch a focused 9D on_click" flake | 12G | flaked on docs-only heads after a green `5720bac`; could not be re-run here (rerun refused, dispatch 403) — see §10.4 |
+| Android 9G API-35 "Enter did not dispatch a focused 9D on_click" flake | 12G | 1 red / 2 green on identical sources (runs `51914936884`, `51914490364`, `51915796460`); the emulator input step needs a retry or a focus-settle wait — see §10.4 |
 
 ### 11.3 What 12D could **not** verify in this environment (do not claim it)
 
