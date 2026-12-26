@@ -377,3 +377,134 @@ self-documenting.
 pins, schedules and spawns under ASan+UBSan with leak checking enabled; they are
 counted in §5, not here, because they exercise the UI ABI rather than the HTTP/
 async/DB/network runtime.
+
+## 8. 12E-2 — `BLOCKED-PD-11` (not attempted)
+
+Plan §5.4 states 12E-2 verbatim as:
+
+> **12E-2 (fixes; BLOCKED until an explicit freeze-lift or ADR authorization
+> per ADR-0034 and `CORE_DEBT_PLAN.md` step 0):** P0.1 enum match, P1.1 partial
+> moves, and any sema/HIR/MIR change. Each fix: regression test, exact-drop
+> counters, ASan/UBSan/LSan evidence, and the full test baseline.
+
+The §9 gate row is equally explicit: "Freeze-lift not granted → remains BLOCKED
+(B-1)". PD-11 records that no freeze-lift is authorized in Phase 12, and the
+owner's brief for this session repeats it. **No 12E-2 work was attempted and no
+frozen file was opened for editing** (`git diff --stat -- compiler/nexa-parser
+compiler/nexa-sema compiler/nexa-hir` is empty for the whole 12E branch delta).
+
+What 12E-2 *would* have to deliver, so the next session does not have to
+rediscover it (`CORE_DEBT_PLAN.md` §4 steps 1–4):
+
+| Would-be fix | Why it needs frozen code | Gate it must clear |
+|---|---|---|
+| P0.1 **general** enum match ownership (user enums, nested payloads) | sema/HIR must carry ownership mode per binding (HIR patterns lack the field today), MIR must model move paths instead of local-level init | ASan/UBSan/LSan + exact drops on the enum matrix; unsupported shapes still diagnosed |
+| P1.1 **general** partial moves (dynamic index, deref, borrowed places) | MIR `FlowState`/`step_operand` move-path model | verifier negatives + aggregate matrix; unsupported shapes still fail closed |
+| P0.2 / P0.3 follow-ons (ordinary closure parameters, non-one-shot environments) | lowering changes in MIR/HIR | per-item exact-drop counters; runtime-owned cases must stay runtime-owned |
+| Any sema/HIR/MIR ownership change at all | it is the freeze itself | PD-11 freeze-lift with an exact allowed-file list (ADR-0034 step 0) |
+
+**Consequence for status:** B-1 remains open, the bounded contracts of §4 remain
+the claim boundary, and 12H cannot close the safe-subset memory-safety item
+beyond PD-2's wording. Nothing in 12E narrows that.
+
+## 9. 12B / 12C / 12D leftovers — status after 12E
+
+| Leftover | Assigned to | 12E status |
+|---|---|---|
+| `deny.toml` "unmaintained" ignores with 2027-12-25 expiry (12B) | 12D | done in 12D; 12E verified the file is unchanged and Release Gates `supply-chain` is green |
+| Studio localhost flake (12B) | 12D | fixed in 12D with 2 regression tests; 12E re-ran `studio_l3_cli` green in both baselines |
+| **F-12D-04** frozen-parser nesting depth | 12E (owner decision) | **owner decision recorded (PD-14, §2.1)**: stays Medium; premise corrected (abort, not diagnostic); escalation trigger recorded. No code change — PD-11. |
+| F-12D-03: 16 crates without `#![forbid(unsafe_code)]` | 12H (documentation of posture) | untouched; inventory gate still green at 87 sites / 36 crates |
+| F-12D-06: TLS/DB fuzzing deferred | 12E? — **no**: plan §5.3 assigned the fuzz scope to 12D; 12E took no fuzz work | unchanged, deferred (documented in 12D §9) |
+| F-12D-07/F-12D-08: accepted Info items | — | unchanged |
+| Android 9G API-35 emulator input flake | **12G** | not touched (§2.2) |
+| Sanitizer **CI** job (plan §5.2 item 3, "see 12E") | 12C wired it | verified present: Release Gates `sanitizers` runs `cargo test --locked --offline -p nexa-codegen-c` on 1.100.1 with `detect_leaks=1`; 12E added only the *suppression inventory* gate beside it |
+| **`OQ-EDT-01`** (`nexa fmt` comment preservation) | register lists "12B (root cause), 12E/12C (fix)" | **stays OPEN.** Plan §5.4 does not include formatter work in 12E-1/-2, and the owner constraint forbids resolving OQs not explicitly assigned here. PD-10's fail-closed refusal (12B) remains the mitigation; a preserving fix needs an explicit assignment. |
+| Cargo-deny / SBOM / reproducibility jobs | 12C | green; 12E ran nothing that touches them and changed no lockfile |
+
+## 10. Tests: before → after
+
+| Suite | 12D head (`42b68f0`) | 12E head | Delta |
+|---|---|---|---|
+| 1.97.0 `--workspace --lib --tests` | 1,245 passed / 0 failed / **126 targets** | **1,248 / 0 / 128** | **+3 tests, +2 targets** |
+| 1.100.1 `--workspace` (incl. doctests) | 1,315 / 0 / **162 targets** | **1,318 / 0 / 164** | +3 tests, +2 targets |
+
+The +3 are exactly the new gates: `diagnostic_contract` (2) and
+`build_cache_cli` (1). **No test was weakened, deleted, ignored or re-scoped.**
+`reliability.rs` gained a default-identical iteration knob (§7.3) and extra
+`eprintln!` output; its assertions are unchanged.
+
+Non-Rust evidence added: `tools/verify/test_sanitizer_evidence.py` **9/9** green,
+`python3 tools/verify/sanitizer_evidence.py --check` green, `nexa-codegen-c` 186
+tests green, runtime crates 163 tests green (§7).
+
+## 11. Commits (Hard Gate rule 5: each step carries code/tests/docs + its report section)
+
+| Commit | Content |
+|---|---|
+| `c45f70c` | PD-14 owner decision + premise correction (docs only) + 12E report §1–§3 |
+| `88ddc0b` | Core-debt matrix (§4) + gated LSan inventory: `tools/verify/sanitizer_evidence.py`, baseline, `docs/release/SANITIZER_EVIDENCE.md`, 9 self-tests, CI step (§5) |
+| `c64a3b2` | Compiler-correctness evidence (§6) + NFR-MNT-03 gate `diagnostic_contract.rs` + cache-invalidation gate `build_cache_cli.rs` |
+| `d8681de` | Runtime-reliability evidence (§7) + bounded-soak configurability with the recorded 100,020-request run |
+| _this commit_ | Status, 12E-2 blocking, leftovers, tests, gates, handoff (§8–§13) |
+
+## 12. Gates, limitations and non-claims
+
+### 12.1 Gate table (run at the 12E head, 1.97.0 unless stated)
+
+| Gate | Command | Result |
+|---|---|---|
+| Full test baseline (MSRV) | `cargo test --offline --workspace --lib --tests` | 1,248 / 0 failed / 128 targets |
+| Full test baseline (CI parity + doctests) | 1.100.1 `cargo test --offline --workspace` | 1,318 / 0 failed / 164 targets |
+| Scoped rustfmt (33 crates, excludes `vendor/` + frozen `nexa-parser`/`nexa-sema`/`nexa-hir`) | `cargo fmt -p … -- --check` | clean |
+| Clippy | `cargo clippy --offline --workspace --all-targets -- -D warnings` | clean (18 s) |
+| Sanitizer harnesses | `cargo test -p nexa-codegen-c --lib --tests` | 186 / 0 failed |
+| LSan-suppression gate | `tools/verify/sanitizer_evidence.py --check` + self-test | green, 9/9 |
+| Unsafe inventory (12D) | `tools/security/unsafe_inventory.py --check` + self-test | green, 87 sites / 36 crates, 17/17 |
+| Frozen-stage diff | `git diff --stat -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` | empty |
+| Dependency/lockfile diff | `git diff --stat -- Cargo.toml Cargo.lock` | empty (no new deps) |
+
+### 12.2 Gate conclusion
+
+Every 12E-1 gate is met. 12E-2's gate is **not met and not attempted** — it is
+blocked by PD-11, which is the planned outcome, not a failure of this session.
+
+### 12.3 Unverifiable here (carried forward verbatim, not softened)
+
+* **clang/LLVM sanitizer matrix** — clang is absent; only gcc 12 ASan/UBSan/LSan
+  ran, locally and in CI's Ubuntu runner (not this sandbox).
+* **valgrind / thread sanitizer** — not installed; no TSAN coverage exists.
+* **Windows / macOS sanitizer and runtime runs** — PD-9 blocked; no runner.
+* **General deadlock detection** — does not exist (§7.1).
+* **Independent-host reproducibility** — 12C R3 still applies.
+* **ASan/UBSan at scale** (full UI/event soak under sanitizers) — the C fixtures
+  are unit-scale; no long-running sanitized soak exists.
+* **Formal ownership soundness** — not claimed, not achievable here.
+
+### 12.4 Preserved OPEN items
+
+`OQ-PKG-01`, `OQ-REG-01`, `OQ-REG-02`, `OQ-EDT-01`, `OQ-CMP-01`, `OQ-CMP-02`,
+`OQ-ALLOC-01`, `OQ-PLG-02`, `OQ-PRV-04` — **all still OPEN**. 12E resolved
+nothing (`OQ-PKG-02` was resolved by PD-13 in 12D and is untouched here).
+`BLOCKED-PD-3`, `BLOCKED-PD-9`, `BLOCKED-PD-11` unchanged.
+
+### 12.5 Non-claims
+
+No RC. No certification. No "fuzz-hardened front end" claim (F-12D-04 alive). No
+general ownership-soundness claim (B-1 alive). No device, macOS or Windows
+verification. No performance target met or compared (that is 12F, and PD-12
+forbids substituting the sandbox profile). No claim about Flutter/Kotlin parity.
+
+## 13. Handoff to 12F
+
+1. **Nothing in 12E blocks 12F.** 12F is measurement under PD-12's `SB-2C4G`
+   label; the 12E gates it can assume green are the two baselines (1,248 / 1,318)
+   and the sanitizer/unfenced-`unsafe` inventories.
+2. **Do not re-run the 100,000-request soak inside 12F's measurement window** —
+   it is a correctness soak, not a benchmark, and would contaminate timings.
+   `NEXA_SOAK_REQUESTS` defaults to 1,000 for CI; leave it.
+3. **Carry these to 12H:** B-1 open (12E-2 `BLOCKED-PD-11`); F-12D-04 Medium with
+   PD-14's escalation trigger; `OQ-EDT-01` still OPEN and *not* covered by 12E.
+4. **Carry these to 12G:** the Android 9G emulator input flake, unchanged.
+5. If a future session is authorized to do 12E-2, §8's table is the required
+   scope and gate per fix; nothing else in the frozen front end is implied.
