@@ -85,6 +85,111 @@ class HeaderTests(unittest.TestCase):
             self.assertNotIn("HW-MOB-LOW", document["hardware_profile"])
 
 
+class ComparatorTests(unittest.TestCase):
+    """The tolerance is only documentation unless the checker enforces it."""
+
+    def setUp(self) -> None:
+        self.module = load("compare_phase12f_runs")
+        self.limits = {"macro": 10.0, "micro": 30.0, "rss": 5.0, "http": 30.0}
+
+    def check(self, before: dict, after: dict, strict: bool = False):
+        return self.module.compare(before, after, self.limits, strict)
+
+    def test_small_drift_passes_in_every_band(self) -> None:
+        before = {
+            "results": {
+                "big": {"median_ms": 1000.0, "peak_rss_median_bytes": 50_000_000.0},
+                "small": {"median_ms": 2.0},
+            }
+        }
+        after = {
+            "results": {
+                "big": {"median_ms": 1020.0, "peak_rss_median_bytes": 50_500_000.0},
+                "small": {"median_ms": 2.4},
+            }
+        }
+        rows, failures = self.check(before, after)
+        self.assertEqual(failures, [])
+        bands = {row["metric"]: row["band"] for row in rows}
+        self.assertEqual(bands["results/big"], "macro")
+        self.assertEqual(bands["results/small"], "micro")
+
+    def test_macro_breach_at_eleven_percent(self) -> None:
+        before = {"m": {"median_ms": 1000.0}}
+        after = {"m": {"median_ms": 1110.0}}
+        _, failures = self.check(before, after)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("macro band", failures[0])
+
+    def test_micro_band_tolerates_drift_that_macro_would_reject(self) -> None:
+        before = {"m": {"median_ms": 3.8}}
+        after = {"m": {"median_ms": 2.79}}  # -26.4 %: observed for emit_c_only
+        _, failures = self.check(before, after)
+        self.assertEqual(failures, [])
+        _, strict_failures = self.check(before, after, strict=True)
+        self.assertEqual(len(strict_failures), 1)
+
+    def test_rss_band_is_tighter_than_the_ci_gate(self) -> None:
+        before = {"m": {"median_ms": 1.0, "peak_rss_median_bytes": 1000.0}}
+        after = {"m": {"median_ms": 1.0, "peak_rss_median_bytes": 1100.0}}  # +10 %
+        _, failures = self.check(before, after)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("rss band", failures[0])
+
+    def test_metric_measured_in_only_one_run_is_a_failure(self) -> None:
+        before = {"a": {"median_ms": 5.0}, "b": {"median_ms": 6.0}}
+        after = {"a": {"median_ms": 5.0}}
+        _, failures = self.check(before, after)
+        self.assertTrue(any("measured only in the baseline run" in failure for failure in failures))
+
+    def test_unit_suffixed_medians_are_converted(self) -> None:
+        before = {"startup": {"metrics": {"rss": {"median": 11_940.0, "unit": "KiB"},
+                                          "wall": {"median": 7_158_287.5, "unit": "ns"}}}}
+        after = {"startup": {"metrics": {"rss": {"median": 11_950.0, "unit": "KiB"},
+                                         "wall": {"median": 7_000_000.0, "unit": "ns"}}}}
+        rows, failures = self.check(before, after)
+        self.assertEqual(failures, [])
+        kinds = {row["metric"]: row["kind"] for row in rows}
+        self.assertEqual(kinds["startup/metrics/rss"], "rss")
+        self.assertEqual(kinds["startup/metrics/wall"], "wall")
+        wall = next(row for row in rows if row["metric"] == "startup/metrics/wall")
+        self.assertAlmostEqual(wall["baseline"], 7.1582875)
+
+    def test_http_rates_use_the_same_median_rule_as_the_report(self) -> None:
+        import tempfile
+
+        text = "\n".join(
+            [
+                "http keep-alive: rps=57535 p50_us=52 p95_us=136 p99_us=210 errors=0",
+                "http keep-alive: rps=59157 p50_us=50 p95_us=131 p99_us=204 errors=0",
+                "http new-connection: rps=23049 p50_us=290 p95_us=582 p99_us=897 errors=0",
+            ]
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as handle:
+            handle.write(text)
+            path = Path(handle.name)
+        try:
+            rates = self.module.http_rates(path)
+        finally:
+            path.unlink()
+        self.assertAlmostEqual(rates["keep-alive"], 58346.0)
+        self.assertAlmostEqual(rates["new-connection"], 23049.0)
+
+    def test_cli_exit_code_reflects_a_violation(self) -> None:
+        import json as json_module
+        import tempfile
+
+        before = {"m": {"median_ms": 1000.0}}
+        after = {"m": {"median_ms": 1200.0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / "a.json"
+            right = Path(tmp) / "b.json"
+            left.write_text(json_module.dumps(before))
+            right.write_text(json_module.dumps(after))
+            code = self.module.main(["--baseline", str(left), "--candidate", str(right), "--quiet"])
+        self.assertEqual(code, 1)
+
+
 class SummaryTests(unittest.TestCase):
     def test_summarise_reports_ordered_statistics(self) -> None:
         module = load("run_phase12f_cli_extras")
