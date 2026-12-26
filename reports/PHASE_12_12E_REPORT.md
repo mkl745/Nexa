@@ -464,6 +464,33 @@ tests green, runtime crates 163 tests green (§7).
 | Frozen-stage diff | `git diff --stat -- compiler/nexa-parser compiler/nexa-sema compiler/nexa-hir` | empty |
 | Dependency/lockfile diff | `git diff --stat -- Cargo.toml Cargo.lock` | empty (no new deps) |
 
+### 12.1.1 CI evidence (GitHub Actions, `mkl745/Nexa`, branch `arena/7debe82d-nexa`)
+
+Every 12E head ran the full workflow set (push **and** pull_request) green:
+
+| Head | Commit content | Nexa CI | Nexa Release Gates | Android 9G |
+|---|---|---|---|---|
+| `c45f70c` | PD-14 docs + report §1–§3 | success | success | success |
+| `88ddc0b` | matrix + LSan inventory gate + CI step | success | success | success |
+| `c64a3b2` | W3 evidence + 2 new test gates | success | success | success |
+| `d8681de` | W4 evidence + bounded soak | success | success | success |
+| `f226cde` | status/gates/handoff sections | success | success | success |
+
+Notes, stated rather than implied:
+
+* The **Release Gates `sanitizers` job** is the CI half of §5: it runs
+  `cargo test --locked --offline -p nexa-codegen-c` on 1.100.1 with
+  `ASAN_OPTIONS=detect_leaks=1`. It is green on every head above.
+* The new **LSan-suppression gate** runs in the Docs job on every head from
+  `88ddc0b` on; a deliberately unlisted suppression fails it (proven by the
+  9 self-tests, not by breaking CI to demonstrate).
+* **Android 9G passed on all five 12E heads**, including on `pull_request`
+  events. That is consistent with the 12D conclusion (§10.4 there) that the
+  single API-35 failure was an `adb`-input timing flake; the flake-stability
+  item still belongs to 12G, and 12E still makes **no** Android claim.
+* Local gates (§12.1) were run on this sandbox; CI's runner is the authority
+  for the 1.100.1 numbers.
+
 ### 12.2 Gate conclusion
 
 Every 12E-1 gate is met. 12E-2's gate is **not met and not attempted** — it is
