@@ -594,12 +594,21 @@ No finding was downgraded in 12F, and no finding was closed without a fix.
 | `73322f8` | report §8–§10: W8 outstanding, constrained-memory probe, gate-by-gate status, handoff |
 | `706f710` | §9.1/§9.3 corrections against the 12D register (test counts, F-12D-06/07/08 ownership) |
 | `577a499` | §9.2 precision: Phase 10.5j keeps its own frozen header schema |
+| `59913a1` | §10.1 commit table completed |
 
 CI: the Python self-test step in `ci.yml` now also runs the nesting-depth probe
 self-test and the corpus report, so §7's evidence stays re-checkable. Rust
-sources and the workspace test counts are unchanged, so the Rust CI matrix is
-expected to stay green as it was at `c4749ef`; the authoritative confirmation is
-the CI run attached to this branch (§10.4).
+sources and the workspace test counts are unchanged, so the Rust matrix stays
+green as it was at `c4749ef` — confirmed, not assumed:
+
+| Commit | `Nexa CI` (×2) | `Nexa Release Gates` (×2) | `Android 9G Integration` |
+|---|---|---|---|
+| `706f710` | success | success | success |
+| `577a499` | success | success | success |
+| `59913a1` | success | success | success |
+
+The last row is the head these results are reported against. Any later
+documentation-only commit changes no code, no test and no measurement.
 
 ### 10.2 Limits of this phase, stated plainly (PD-9)
 
