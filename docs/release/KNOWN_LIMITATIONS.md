@@ -984,3 +984,21 @@ unsupported surfaces are enumerated in
   workspace test total is unrecoverable (no logs retained); the 11F
   1,178/112 → 1,205/117 delta stands as recorded. Two files share the
   number ADR-0035 — always cite full filenames.
+
+## Phase 12D Addendum (2026-12-26): `OQ-PKG-02` resolved by PD-13
+
+- **`OQ-PKG-02` is RESOLVED** (release owner, PD-13) —
+  `docs/release/PHASE_12_DECISIONS.md` §PD-13. `nexa.lock` v2 locks **all**
+  optional dependencies unconditionally (Cargo model), so the lockfile is
+  invariant across feature selection; toggling `--features` must never change
+  `nexa.lock` nor trip `--locked` drift (`E0816`). Target-specific `cfg(...)`
+  gating is unchanged. This supersedes the "`OQ-PKG-02` … remains explicitly
+  **OPEN**" wording in the Phase 11D/11E sections above, which stay as
+  written because they record the Phase 11 state at the time.
+  Implementation evidence (pre/post-fix tests) is in
+  `reports/PHASE_12_12D_REPORT.md`.
+- **Preserved boundaries (unchanged):** no public registry service
+  (`OQ-REG-01`/`OQ-REG-02` stay OPEN), local `file://`/loopback fixtures
+  only, no remote publishing. Resolving `OQ-PKG-02` does **not** widen the
+  package-manager support claim.
+- **`OQ-PKG-01`, `OQ-PLG-01`** status is unaffected by this addendum.

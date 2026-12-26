@@ -1,8 +1,10 @@
-# Phase 12 Owner Decisions (PD-1 … PD-12)
+# Phase 12 Owner Decisions (PD-1 … PD-13)
 
-> **Document status:** Phase 12B decision record (2026-12-25). Records the
-> owner decisions for every planning decision `PD-n` in
-> `docs/release/PHASE_12_PLAN.md` §8, with rationale and revisit criteria.
+> **Document status:** Phase 12B decision record (2026-12-25), extended in
+> Phase 12D (2026-12-26) with **PD-13** (`OQ-PKG-02`). Records the owner
+> decisions for every planning decision `PD-n` in
+> `docs/release/PHASE_12_PLAN.md` §8 plus the post-plan decision PD-13,
+> with rationale and revisit criteria.
 > **Normative basis:** `docs/release/PHASE_12_PLAN.md` (§5.1 12B scope, §7
 > gate classes, §8 PD register), `docs/NEXA_MASTER_PROMPTS.md` Phase 12,
 > Contract Part I.
@@ -23,6 +25,9 @@ session brief grouped three plan decisions into its own “PD-5” (CI, lockfile
 | PD-3 Wasmtime | PD-4 |
 | PD-4 LLVM backend | PD-5 (LLVM part) |
 | PD-5 CI / Cargo.lock / `nexa fmt` | PD-6 + PD-7 + PD-10 |
+
+PD-13 is **post-plan** (recorded 2026-12-26 in 12D); it is not in plan §8,
+which stops at PD-12.
 
 Authority vocabulary: **owner-approved** = direction explicitly approved by
 the release owner for 12B; **principle-applied** = engineering-normative
@@ -48,6 +53,7 @@ is carried open without blocking 12B.
 | PD-10 | `nexa fmt` comment loss reclassified **High / RC-BLOCKER**; 12B fix is fail-closed refusal | owner-approved |
 | PD-11 | No frozen-stage freeze-lift in 12B; 12E-2 stays blocked | owner constraint + principle-applied |
 | PD-12 | Labelled sandbox profile acceptable for reproducibility-only benchmarks; no `HW-DEV-STD` substitution | principle-applied |
+| PD-13 | `OQ-PKG-02` **resolved**: `nexa.lock` locks *all* optional dependencies unconditionally (Cargo model); lockfile invariant across feature selection | owner-approved (12D) |
 
 ---
 
@@ -283,6 +289,50 @@ both facts without blocking 12F’s reproducibility work.
 
 **Revisit when:** a genuine `HW-DEV-STD`-class runner or device is
 provisioned (see PD-9).
+
+## PD-13 — `OQ-PKG-02`: lock all optional dependencies unconditionally (12D)
+
+**Decision (owner-approved, 2026-12-26).** `nexa.lock` v2 locks **all**
+optional dependencies declared anywhere in the resolved graph, whether or
+not the corresponding feature is active — the same model as Cargo. The
+lockfile is therefore **invariant across feature selection**: features are a
+*build-time* concern, not a *lock-time* concern, so toggling `--features`
+must never change `nexa.lock` and must never trip `--locked` drift
+(`E0816`). `OQ-PKG-02` is **RESOLVED** by this decision.
+
+**Rationale.** (1) Reproducibility across the feature matrix: one lockfile
+must describe the same dependency versions for every feature combination,
+which is what NFR-COR-03-style byte-identity and `--locked --offline` builds
+need. (2) Cargo parity: users moving between the tools get the same lockfile
+semantics. (3) Active-closure locking makes the lock a function of build
+flags, so two CI jobs with different features disagree about `nexa.lock` —
+the failure mode is an `E0816` drift error on a tree that did not change.
+
+**Boundaries.** This changes *which packages are recorded as resolved*, not
+which packages are compiled/linked: feature activation still decides what is
+built. No public registry is authorized (PD-1/`OQ-REG-01/02` unchanged), and
+target-specific `cfg(...)`/`target_cfg` dependency gating is **unchanged** —
+the invariance claim is about *features*, not about cross-target locking.
+Locking every optional dependency can surface a previously silent resolution
+error when an optional dependency is genuinely unavailable; that is intended
+(Cargo behaves the same way) and must be reported with the package's solver
+diagnostic (`E0834`/`E0839`) rather than silently skipped.
+
+**Evidence of the pre-decision state (12D probe, recorded in
+`reports/PHASE_12_12D_REPORT.md` §3).** Before this decision the solver
+skipped every optional dependency unless the dependency edge itself declared
+`features = [...]` (`compiler/nexa-pkg/src/pubgrub.rs`, root seeding and
+transitive propagation), so an *activated* optional dependency was missing
+from `nexa.lock` entirely: a two-run probe resolved a manifest with
+`optdep = { optional = true }` and feature `extra = ["dep:optdep"]` and got
+`packages = ["app"]` **both** without and with `--features extra`. The lock
+was trivially invariant only because the dependency was never locked at all.
+
+**Revisit when:** build-performance analysis shows excessive resolution work
+for projects with many optional dependencies (e.g. a large optional graph
+whose archives must be fetched just to lock); at that point consider
+conditional/active-closure locking again with measured numbers, not
+speculation.
 
 ---
 
