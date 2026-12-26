@@ -350,9 +350,92 @@ hermetic and dependency-free. Disposition: **deferred**, owner 12H/12E —
 ASan/UBSan leg the plan already wants in 12E-1. Their current safety evidence
 is §5.3 (per-site review) and their own integration suites.
 
-## 8. 12B leftovers
+## 8. 12B leftovers assigned to 12D
 
-*(filled in by the leftovers commit)*
+Plan §5.3 and the 12C report hand off exactly two items; both are closed here.
+
+### 8.1 `deny.toml`: the two informational "unmaintained" ignores **kept with expiry** (reviewed)
+
+The entries (`RUSTSEC-2026-0206` rustybuzz, `RUSTSEC-2026-0192` ttf-parser,
+expiry `2027-12-25`) were reviewed rather than renewed by default:
+
+| Question | Answer (verified in-tree) |
+|---|---|
+| Is a vulnerability attached? | No — `unmaintained` class only, no patched release upstream. |
+| Are the crates fetched? | No. They are byte-exact vendored pins under `vendor/text-shaper/`; `[sources]` denies every registry and git source, and `Cargo.lock` has zero `source =` lines (12B/12C evidence). |
+| Who depends on them? | `nexa-ui` only (`cargo tree -i rustybuzz` / `-i ttf-parser`), i.e. text shaping over fonts that ship in this repository. No untrusted font input reaches them in any build path. |
+| Does `ignore` hide *future* advisories? | No. `ignore` is per advisory **id**: a new advisory for either crate still fails the gate. |
+| Is the expiry real? | Yes — `cargo deny` fails once the date passes, which forces the re-review. |
+| Upgrade path | `harfrust` (shaping) + `skrifa`/`read-fonts` (font parsing), both actively maintained. Recorded in `deny.toml`. |
+
+**Disposition: accepted (keep + expiry), reviewed 2026-12-26.** The comment
+block in `deny.toml` now records this review, the reasoning and the upgrade
+path. Nothing was deleted and no expiry was extended.
+
+*Limitation, stated honestly:* `cargo deny` itself is **not installed** in this
+sandbox and the RustSec database is not reachable, so this review is
+evidence-based (vendoring, dependency surface, per-id scoping, expiry
+semantics) rather than a fresh advisory-DB run. CI's `release-gates.yml`
+pinned `cargo-deny 0.22.3` job remains the executing check; `deny.toml` was
+verified to parse (TOML) after the edit.
+
+### 8.2 Flaky Studio localhost test — **root cause fixed on the test side**
+
+12C left
+`studio_l3_serve_enforces_localhost_token_csp_and_token_secrecy`
+(`compiler/nexa/tests/studio_l3_cli.rs`) as flaky (25/25 passes in 12C, root
+cause not yet fixed).
+
+**Root cause (test-side, not product-side).** The wait loop accepted the first
+stderr buffer that merely *contained* `http://127.0.0.1:`. A pipe read can stop
+mid-line, so on a slow spawn the buffer ended inside the port number:
+
+| Buffer fragment the loop accepted | Then |
+|---|---|
+| `… http://127.0.0.1:43` | `port_str.parse::<u16>()` yields **43** (valid!) → connect to port 43 → refused → panic |
+| `… http://127.0.0.1:` | `port_str.parse().unwrap()` panics on `""` |
+
+Two secondary defects made it worse: `Ok(0)` (child exited) was treated as
+"read again", so a failed spawn burned the whole 5 s budget and then failed with
+a misleading message; and the `KillOnDrop` guard was created *after* the loop,
+so any panic in the loop leaked a live listener into the rest of the test
+binary (a genuine cross-test flake amplifier).
+
+**Fix (no assertion weakened, no product code touched):**
+
+1. `read_studio_url_line` accepts only a **newline-terminated** line that
+   carries a numeric, `u16`-parsable port *and* a non-empty token
+   (`is_complete_studio_url_line`);
+2. `Ok(0)` (EOF) now fails immediately with the captured stderr; `Interrupted`
+   is retried; the deadline rose 5 s → 10 s only as a safety margin for the new
+   "wait for the whole line" semantics;
+3. `KillOnDrop` is armed before the wait, so no exit path leaks the server;
+4. all five security assertions (401 without token, 200 + strict CSP with
+   token, token absent from every bundle document, traversal → 404, localhost
+   binding) are unchanged.
+
+**Regression tests (fail-before / pass-after), deterministic, no sockets:**
+
+- `studio_url_wait_ignores_a_partial_line` — feeds the same chunk sequence
+  through the **pre-fix** logic (replicated inline) and the new helper: the
+  old logic yields port `43` (the wrong port) and `None` when the split falls
+  before the digits; the new helper yields `43210` from the complete line.
+- `studio_url_wait_fails_fast_on_early_exit` — a truncated announcement
+  followed by EOF must fail with "exited before announcing" instead of burning
+  the timeout.
+
+**Stability evidence:** the full `studio_l3_cli` suite (5 tests) run 20
+consecutive times → 20/20 green (12C's 25/25 measurement is superseded but
+consistent).
+
+### 8.3 R-7 fuzz job routing (12C → 12D)
+
+12C routed R-7's fuzz leg here; §7 records the harness, the four recorded runs
+(14.4 k / 180 k / 3.6 M / 3.6 M cases), the one crash found and fixed
+(F-12D-05) and the coverage boundary. No `cargo-fuzz` nightly job exists, and
+none is claimed: R-7's fuzz item is closed as *in-tree deterministic harness
+with recorded runs*, and the nightly/`cargo-fuzz` variant is the deferred
+F-12D-06 item.
 
 ## 9. Findings register
 
