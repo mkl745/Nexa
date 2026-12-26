@@ -11,10 +11,23 @@
 
 ## 1. Status
 
-**Phase 12D primary status: `PASSED_WITH_DOCUMENTED_LIMITATIONS`** (final
-verdict restated in §10 once the audit, fuzz runs and CI evidence are in).
+**Phase 12D primary status: `PASSED_WITH_DOCUMENTED_LIMITATIONS`.**
 **Phase 12 overall: `INCOMPLETE`** — 12E, 12F, 12G, 12H have not started; **no
-release candidate is declared**.
+release candidate is declared**; nothing here is a certification (§11.4).
+
+Why not simply "PASSED": one High finding was found and fixed (F-12D-05), one
+Medium finding is **deferred** because its fix needs a frozen-crate change that
+PD-11 forbids (F-12D-04, parser nesting depth), and four Low/Info items are
+fixed or accepted-with-owner. Every one has an owner, so the plan's gate
+("no unowned finding; no open Critical; every High has a fix with regression
+test") is satisfied — the limitation is F-12D-04 plus the "unverifiable here"
+list in §11.3.
+
+**Escalation, stated plainly:** if the release owner classifies F-12D-04
+(abort on ~600 nested parentheses) as **High** rather than Medium, the 12D gate
+is *not* met — there is no fix (needs PD-11 freeze-lift) and no PD-3-signed
+disposition — and 12D must be re-statused **BLOCKED-PD-3** until that decision
+is recorded. §7.4 gives the severity argument; the call is the owner's.
 
 ## 2. Scope actually executed, and the brief's scope note
 
@@ -336,7 +349,9 @@ the workspace has **zero** registry-sourced crates and builds `--offline
   round-trip stability (`parse → to_json_string → parse`), and no panic from
   HTTP query/header/body handling on arbitrary text.
 - **Recorded counts:** each target prints
-  `FUZZ target=… iterations=… seeds=… crashes=… skipped_deep_nesting=…`; the
+  `FUZZ target=… iterations=… seeds=… crashes=… skipped_deep_nesting=…` (the
+  `crashes=0` field is printed only on the success path — any panic propagates
+  out of the test first — so it cannot overstate a clean run); the
   default is 400 iterations × 6 seed indices × 6 targets = **14,400 cases**
   (CI cost ≈ 0.2 s), raisable with `NEXA_FUZZ_ITERS`.
 - **Reproducible failures:** a crash reports `target`, `seed_index`,
@@ -546,14 +561,193 @@ none is claimed: R-7's fuzz item is closed as *in-tree deterministic harness
 with recorded runs*, and the nightly/`cargo-fuzz` variant is the deferred
 F-12D-06 item.
 
-## 9. Findings register
+## 9. Findings register (12H will lift this into `docs/release/SECURITY_REVIEW.md`)
 
-*(finalized in §11)*
+Columns follow plan §5.3 item 4: id, component, severity, impact, disposition,
+owner, regression evidence. Severity vocabulary is the plan's own (compare
+PD-10: "silent data loss in a user-facing command" = High / RC-BLOCKER).
+
+The six Phase 11 plugin risks are covered in §6.4, `OQ-PLG-02` and `OQ-PRV-04`
+in §6.10, and the 12A `nexa fmt` finding (PD-10, High/RC-BLOCKER, fixed in 12B
+as fail-closed) is referenced rather than duplicated.
+
+| ID | Component | Severity | Impact | Disposition | Owner | Regression evidence |
+|---|---|---|---|---|---|---|
+| **F-12D-05** | `compiler/nexa-lexer` | **High** | Process abort (panic) on a 20-byte source with a multi-byte character after a backslash; violates the Phase-03 "never panics on malformed/truncated input" criterion; reachable from `nexa check`/`build`/`lsp` | **Fixed** (12D) | 12D | `multibyte_character_after_a_backslash_does_not_panic` (fails on the pre-fix lexer with the exact panic, passes after); inputs added to the fuzz corpus; `nexa check` now emits `E0001`/`E0002` |
+| **F-12D-04** | `compiler/nexa-parser` (frozen) | **Medium** | Stack-overflow **abort** on deeply nested expressions (~1 KB of `(`); availability only, no memory unsafety; fix needs a frozen-crate change | **Deferred** — recorded in `KNOWN_LIMITATIONS.md`; needs a PD-11 freeze-lift ADR | 12E | Measured thresholds (128/160 levels @2 MiB, 512/640 @8 MiB) + reproducer in §7.4; harness caps depth at 48 and prints the skip count |
+| **F-12D-01** | `runtime/nexa-db`, `runtime/nexa-ui-android` | Low | `unsafe`/`extern "C"` without any crate-level `unsafe_code` lint, so a new block was invisible to the compiler | **Fixed** (12D) | 12D | `#![deny(unsafe_code)]` + scoped `allow`; 30 tests green; inventory status now `deny` and gate-enforced |
+| **F-12D-02** | `compiler/nexa-ffi` | Info | FFI *model* crate had no lint despite containing zero `unsafe` | **Fixed** (12D) | 12D | `#![forbid(unsafe_code)]`; `cargo check -p nexa-ffi` |
+| **F-12D-03** | 17 crates (3 frozen) | Low | No `unsafe_code` lint declared (all currently zero-site) | **Deferred** | 12H | Mitigated now by the inventory gate: an unowned `unsafe` fails CI |
+| **F-12D-06** | `runtime/nexa-tls`, `runtime/nexa-db` | Info | The two `unsafe`-heavy FFI crates are not fuzzed; a memory-safety bug there would be found only by review | **Deferred** | 12E/12H | Needs `cargo-fuzz` + nightly plus the 12E-1 ASan/UBSan leg; current evidence is §5.3 + integration suites |
+| **F-12D-07** | `runtime/nexa-db` (`Statement::prepare`) | Info | `&sql[consumed..]` slices a byte offset derived from SQLite's tail pointer; a non-char-boundary offset would panic rather than error. Unreachable in practice (SQLite only stops at ASCII statement terminators) and it would be a panic, not UB | **Accepted** (no change) | 12E (if the parser path is ever fed non-ASCII SQL prefixes) | Rationale recorded here; the char-boundary-safe pattern applied to the lexer (F-12D-05) is the template if it is ever touched |
+| **F-12D-08** | `deny.toml` ignores | Info | Two unmaintained vendored text crates | **Accepted with expiry** (reviewed) | 12H | §8.1 |
+
+**Gate check (plan §5.3):** no unowned finding (every row has an owner) · no
+open Critical (none found) · every **High** has a fix **with** a regression
+test (F-12D-05) · fuzz results recorded (§7.2) · secret scan clean (§6.7) · no
+certification claim (§11.4).
 
 ## 10. Tests before → after, commits, gates
 
-*(finalized in §11)*
+### 10.1 Baseline and final counts (same commands, same machine)
+
+| Run | Command | Baseline (12C handoff) | 12D final | Delta |
+|---|---|---|---|---|
+| 1.97.0 | `cargo test --workspace --lib --tests --offline --locked` | **1,236 / 0 failed / 124 suites** | **1,245 / 0 failed / 126 suites** | +9 tests, +2 suites |
+| 1.100.1 | `cargo test --workspace --offline --locked` (adds doctests) | 1,306 / 0 failed | see §10.2 | — |
+
+The 1.97.0 baseline was re-measured at the start of 12D on a pristine
+`5fee742` tree before any change, and matched the 12C number exactly
+(`/tmp/base197.log`, `exit=0`).
+
+The +9 tests are fully accounted for:
+
+| New tests | Count | Where |
+|---|---|---|
+| PD-13 optional-dependency locking | 4 | `compiler/nexa-pkg/tests/optional_dep_locking.rs` (+1 suite) |
+| Fuzz harness (mutation loop + JSON nesting bound) | 2 | `compiler/nexa/tests/fuzz_mutation.rs` (+1 suite) |
+| F-12D-05 lexer regression | 1 | `nexa-lexer` unit test |
+| Studio flake regression (partial line, early exit) | 2 | `compiler/nexa/tests/studio_l3_cli.rs` |
+
+No test was deleted, skipped, or weakened; no `#[ignore]` was added. The
+unsafe-inventory suite is Python (`tools/security/test_unsafe_inventory.py`,
+17 tests, run by CI's docs job) and the Studio suite was run 20× consecutively
+(20/20 green, §8.2).
+
+### 10.2 1.100.1 leg
+
+`cargo test --workspace --offline --locked` with the sandbox linker recipe
+(`RUSTFLAGS` **and** `RUSTDOCFLAGS` = `-C link-self-contained=no -C linker=cc
+-C link-arg=-fuse-ld=bfd`, per `docs/tooling/SANDBOX_RUST_SETUP.md` — without
+the `RUSTDOCFLAGS` half the run dies building `libm` with "the self-contained
+linker was requested"):
+
+| Run | Result |
+|---|---|
+| 1.100.1 final | **1,315 passed / 0 failed / 162 test targets** (`exit=0`) |
+| 1.100.1 baseline (12C handoff) | 1,306 / 0 failed |
+| Delta | **+9** — exactly the nine new tests in §10.1; doctest counts unchanged |
+
+Lint/format gates re-run after the last code change, with the CI scoping:
+
+| Gate | Command | Result |
+|---|---|---|
+| fmt (scoped, CI policy) | `cargo fmt` over the 33 non-frozen, non-vendored crates `-- --check` | **clean** (`cargo fmt --all` is *not* clean — vendored sources stay byte-exact and the frozen front end is not rustfmt-clean by design; that is the documented 12B policy and why CI scopes the gate) |
+| clippy | `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | **clean** |
+| unsafe inventory | `python3 tools/security/unsafe_inventory.py --check` | **green** (87 sites, 36 crates) |
+| inventory self-test | `python3 tools/security/test_unsafe_inventory.py` | **17/17** |
+| `Cargo.lock` / `Cargo.toml` | `git diff` over the 12D range | **unchanged** — no new dependency, PD-7 normality preserved |
+
+### 10.3 Commits (all on `arena/7debe82d-nexa`, pushed)
+
+| Commit | Step | Content |
+|---|---|---|
+| `e46e5ee` | 1 | PD-13 decision record + register updates + report skeleton (docs only) |
+| `312490f` | 2 | PD-13 implementation (universal optional-dependency locking) + 4 tests |
+| `4cf15a0` | 3 | Unsafe/FFI inventory tool, baseline, generated doc, CI gate, F-12D-01/02 fixes |
+| `751ef9e` | 4 | Fuzz harness (R-9) + F-12D-05 lexer fix with regression test |
+| `386bd3d` | 5 | 12B leftovers: `deny.toml` review + Studio flake fix |
+| `642c1b2` | 6 | Boundary review + workflow security + OQ-PRV-04 confirmation |
+| (final) | 7 | Register (§9), counts (§10), handoff (§11) |
+
+No force-push, no history rewrite, no frozen-stage edit, no new dependency
+(`Cargo.lock` unchanged — verified by `git diff --stat` on the three commits
+that touch Rust code).
+
+### 10.4 Gate table (plan §5.3 "Verify")
+
+| Verify item | Status |
+|---|---|
+| Inventory complete for every crate in `Cargo.toml` | **Done** — 36/36 workspace members, per-crate lint status, `--check` green |
+| Each `unsafe` item has a disposition | **Done** — 87/87 sites classified + dispositioned + noted |
+| Fuzz harness executed with recorded counts | **Done** — 4 runs, 14.4 k → 3.6 M cases |
+| Every crash has a regression test | **Done** — the one crash (F-12D-05) has a fail-before/pass-after test; F-12D-04 is a *known limit* (abort-class, cannot be a unit test) recorded with its reproducer and thresholds |
+| Secret scan over the repository | **Done** — no credential files, 3 synthetic fixtures only |
+| Existing security suites re-run | **Done** — green in the workspace runs (broker 6/6, manifest 6/6, trust/audit 4/4, protocol 4/4, registry conformance 4/4, audit/query 3/3) |
 
 ## 11. Preserved OPEN questions, limits and handoff to 12E
 
-*(finalized at the end)*
+### 11.1 Open questions: what changed and what did not
+
+| Question | Before 12D | After 12D |
+|---|---|---|
+| **`OQ-PKG-02`** optional-dependency locking | OPEN | **RESOLVED by PD-13** (owner decision), recorded in `PHASE_12_DECISIONS.md`, `PACKAGE_MANAGER.md` §14, `KNOWN_LIMITATIONS.md` (dated addendum), `ADR-0044` (dated addendum, ADR status unchanged), `PUBGRUB_LICENSE_REVIEW_OQ_PKG_01.md`, `SUPPORTED_FEATURES.md` |
+| `OQ-PKG-01` (PubGrub license gate) | review complete, register note | unchanged |
+| `OQ-PLG-01` (Wasmtime feasibility) | reconciled in 12B | unchanged |
+| `OQ-PLG-02` (OS secondary sandbox) | OPEN | OPEN — no implementation, none claimed (§6.4) |
+| `OQ-PRV-04` (native-preview default grants) | OPEN, "confirm in 12D" | **confirmed deny-all by default** with test evidence (§6.10); the *documentation* question stays OPEN, no claim change needed |
+| `OQ-EDT-01` (`nexa fmt` comment preservation) | OPEN (mitigated by PD-10 fail-closed) | unchanged |
+| `OQ-REG-01`, `OQ-REG-02`, `OQ-ALLOC-01`, `OQ-CMP-01/02`, `OQ-AGT-02/03`, `OQ-UI-16` | OPEN | untouched |
+| **PD-3 / PD-9** | BLOCKED | **still BLOCKED** — nothing in 12D resolves them; PD-3 is exactly what F-12D-04 would need if reclassified High |
+
+### 11.2 Deferred work created by 12D (owner assignment)
+
+| Item | Owner | Trigger |
+|---|---|---|
+| F-12D-04 parser nesting depth limit (+ regression test at the new limit) | 12E | needs a freeze-lift ADR (PD-11) |
+| F-12D-03 `unsafe_code` lint on the remaining 17 crates (3 frozen) | 12H | when SECURITY_REVIEW is written; the inventory gate already blocks unowned unsafe |
+| F-12D-06 `cargo-fuzz` targets for `nexa-tls`/`nexa-db` (+ nightly runner) | 12E/12H | with the 12E-1 ASan/UBSan leg |
+| F-12D-07 defensive char-boundary slicing in `nexa-db::Statement::prepare` | 12E | only if that path is ever touched |
+| F-12D-08 expiry re-review of the two `deny.toml` ignores | 12H | **2027-12-25** (cargo-deny fails automatically) |
+| `nexa_http::server::read_request` in the fuzz loop | 12E | needs a test-visible parse entry point |
+
+### 11.3 What 12D could **not** verify in this environment (do not claim it)
+
+- **Independent external security review** — not available; nothing here is a
+  third-party audit.
+- **ASan/UBSan at scale** — no clang-based sanitizer run was performed; the
+  plan assigns that to 12E-1.
+- **Wasmtime/WASI execution** — not linked, `E0846` fail-closed (PD-4).
+- **OS secondary sandbox** (`OQ-PLG-02`, Landlock/seccomp) — not implemented.
+- **`cargo deny` / RustSec DB execution** — cargo-deny is not installed and the
+  advisory DB is unreachable; §8.1 is an evidence-based review.
+- **Android device / iOS / macOS / Windows** behaviour — unchanged from 12C
+  (`BLOCKED-PD-9`).
+- **`cargo-fuzz`, nightly toolchain** — not provisioned (F-12D-06).
+- Any **formal certification** — none exists and none is claimed.
+
+### 11.4 Release-claim boundaries after 12D
+
+- 12D does **not** certify the code base. It adds: a per-site `unsafe`
+  inventory with a CI gate, a deterministic fuzz harness with recorded runs, a
+  findings register with owners, a reviewed `deny.toml` posture, a
+  non-flaky Studio security test, and PD-13's lock semantics.
+- **PD-2 wording still applies**: the claim is an ownership/borrowing checked
+  safe-subset; fenced Core debts (P0.1–P1.1, `E0920`) remain explicit
+  non-claims.
+- The **87-site inventory is about first-party crates only**; `vendor/**` is
+  third-party code governed by `deny.toml`/license review, not by this audit.
+- **No performance, platform, registry, WASI, native-pixel or Android claim**
+  gains evidence from 12D.
+
+### 11.5 Handoff to 12E (compiler & runtime correctness; Core-debt verification)
+
+1. **Reuse, do not rebuild:** `tools/security/unsafe_inventory.py --check` is
+   already a CI gate; new `unsafe` needs a classified baseline entry. The fuzz
+   harness (`compiler/nexa/tests/fuzz_mutation.rs`) accepts
+   `NEXA_FUZZ_ITERS` for deeper local runs; add targets rather than new
+   harnesses, and lift the 48-level nesting cap **only** after F-12D-04 is
+   fixed.
+2. **F-12D-04 is 12E's first security item.** A depth counter + diagnostic in
+   the frozen parser behind a freeze-lift ADR, mirroring the JSON `MAX_DEPTH =
+   64` design, then a fail-before/pass-after test at the new limit and removal
+   of the harness cap.
+3. **12E-1's sanitizer leg should run the same corpus.** The mutation loop is
+   deterministic, so an ASan/UBSan build can replay exactly the inputs
+   recorded here.
+4. **`nexa-db`/`nexa-tls` need fuzz + sanitizer coverage** (F-12D-06) before any
+   claim that FFI wrappers are hardened.
+5. **PD-13 needs a build-perf check** whenever projects with large optional
+   graphs appear: universal locking resolves every optional dependency, and the
+   revisit criterion in PD-13 is measured resolution time, nothing else.
+6. **Do not re-litigate PD-10's `nexa fmt` decision or resolve `OQ-EDT-01`**
+   without a new owner decision; 12D recorded the finding, 12B fixed the
+   behaviour (fail-closed).
+7. 12H will lift §9 into `docs/release/SECURITY_REVIEW.md`; **keep the IDs
+   stable** so Phase 11 findings and 12D findings can be cross-referenced, and
+   keep F-12D-04's severity decision visible in the review's header.
+
+---
+
+*End of Phase 12D report. Phase 12 remains `INCOMPLETE`; the next milestone is
+12E. No release candidate is declared.*

@@ -58,10 +58,6 @@ impl Rng {
             (self.next_u64() % n as u64) as usize
         }
     }
-
-    fn chance(&mut self, one_in: u64) -> bool {
-        self.next_u64() % one_in == 0
-    }
 }
 
 // ------------------------------------------------------------ mutators -----
@@ -348,7 +344,6 @@ fn mutation_fuzzing_finds_no_crash_in_any_parser_target() {
         ] {
             let seeds = target.seeds();
             let mut rng = Rng::new(0xF00D_0000 + seed_index * 1_000 + target as u64);
-            let mut crashes = 0usize;
             let mut skipped = 0usize;
 
             for iteration in 0..iterations {
@@ -364,7 +359,6 @@ fn mutation_fuzzing_finds_no_crash_in_any_parser_target() {
                 let outcome = catch_unwind(AssertUnwindSafe(|| execute(target, &input)));
                 total += 1;
                 if let Err(panic) = outcome {
-                    crashes += 1;
                     let message = panic
                         .downcast_ref::<String>()
                         .cloned()
@@ -380,9 +374,12 @@ fn mutation_fuzzing_finds_no_crash_in_any_parser_target() {
 
             println!(
                 "FUZZ target={} seed_index={seed_index} iterations={iterations} \
-                 seeds={} crashes={crashes} skipped_deep_nesting={skipped}",
+                 seeds={} crashes={} skipped_deep_nesting={skipped}",
                 target.name(),
-                seeds.len()
+                seeds.len(),
+                // Reaching this line proves the loop above found no crash: any
+                // panic would have propagated out of the test.
+                0
             );
         }
     }
