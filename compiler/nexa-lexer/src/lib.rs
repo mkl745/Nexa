@@ -70,6 +70,30 @@ pub fn lex_bytes(file: FileId, source: &[u8]) -> Lexed {
     }
 }
 
+/// Source text for a token, clamped to UTF-8 character boundaries.
+///
+/// Phase 12D (F-12D-05): the lexer used to slice `&self.source[start..end]`
+/// directly, so a multi-byte character reached through an escape sequence
+/// (`"\\é"`) left the cursor inside `é` and panicked with "byte index is not a
+/// char boundary". The scan loop is fixed at its root (`Lexer::advance_char`);
+/// this free function keeps any *future* mid-character cursor position from
+/// turning a lexer bug into a crash. It borrows only the source string, so
+/// callers can still mutate the lexer afterwards.
+fn text_at(source: &str, start: usize, end: usize) -> &str {
+    let mut start = start.min(source.len());
+    let mut end = end.min(source.len());
+    while start < source.len() && !source.is_char_boundary(start) {
+        start += 1;
+    }
+    while end < source.len() && !source.is_char_boundary(end) {
+        end += 1;
+    }
+    if end < start {
+        end = start;
+    }
+    &source[start..end]
+}
+
 struct Lexer<'a> {
     file: FileId,
     source: &'a str,
@@ -107,7 +131,7 @@ impl<'a> Lexer<'a> {
                 self.emit(Token::new(
                     TokenKind::Newline,
                     self.span(start, end),
-                    &self.source[start..end],
+                    text_at(self.source, start, end),
                 ));
                 continue;
             }
@@ -142,7 +166,22 @@ impl<'a> Lexer<'a> {
     }
 
     fn span(&self, start: usize, end: usize) -> Span {
+        debug_assert!(
+            self.source.is_char_boundary(start) && self.source.is_char_boundary(end),
+            "span {start}..{end} must fall on UTF-8 character boundaries (Phase 12D F-12D-05)"
+        );
         Span::new(self.file, start as u32, end as u32)
+    }
+
+    /// Advances one whole UTF-8 scalar, never stopping inside a character.
+    fn advance_char(&mut self) -> bool {
+        match self.peek_char() {
+            Some(ch) => {
+                self.position += ch.len_utf8();
+                true
+            }
+            None => false,
+        }
     }
 
     fn peek_char(&self) -> Option<char> {
@@ -243,7 +282,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let text = &self.source[start..self.position];
+        let text = text_at(self.source, start, self.position);
         let span = self.span(start, self.position);
         let has_bidi = text.chars().any(is_bidi_control);
         let normalized = text.nfc().collect::<String>();
@@ -344,11 +383,15 @@ impl<'a> Lexer<'a> {
             self.emit(Token::new(
                 TokenKind::Error,
                 span,
-                &self.source[start..self.position],
+                text_at(self.source, start, self.position),
             ));
         } else {
             let span = self.span(start, self.position);
-            self.emit(Token::new(kind, span, &self.source[start..self.position]));
+            self.emit(Token::new(
+                kind,
+                span,
+                text_at(self.source, start, self.position),
+            ));
         }
     }
 
@@ -362,7 +405,7 @@ impl<'a> Lexer<'a> {
             self.position += 1;
         }
         if start != self.position {
-            let suffix = &self.source[start..self.position];
+            let suffix = text_at(self.source, start, self.position);
             if !matches!(
                 suffix,
                 "i8" | "i16"
@@ -419,7 +462,7 @@ impl<'a> Lexer<'a> {
             self.position += 1;
         }
         if suffix_start != self.position {
-            let suffix = &self.source[suffix_start..self.position];
+            let suffix = text_at(self.source, suffix_start, self.position);
             let valid = matches!(
                 suffix,
                 "i8" | "i16"
@@ -554,7 +597,7 @@ impl<'a> Lexer<'a> {
                 TokenKind::Error
             },
             span,
-            &self.source[start..self.position],
+            text_at(self.source, start, self.position),
         ));
     }
 
@@ -624,7 +667,7 @@ impl<'a> Lexer<'a> {
                 TokenKind::Error
             },
             span,
-            &self.source[start..self.position],
+            text_at(self.source, start, self.position),
         ));
     }
 
@@ -688,7 +731,8 @@ impl<'a> Lexer<'a> {
                     digits += 1;
                     self.position += 1;
                 }
-                let value = u32::from_str_radix(&self.source[digits_start..self.position], 16).ok();
+                let value =
+                    u32::from_str_radix(text_at(self.source, digits_start, self.position), 16).ok();
                 let closed = self.bytes.get(self.position) == Some(&b'}');
                 if closed {
                     self.position += 1;
@@ -709,7 +753,11 @@ impl<'a> Lexer<'a> {
                 }
             }
             _ => {
-                self.position += 1;
+                // F-12D-05: advance a whole character, not one byte — the
+                // escape character may be multi-byte (`"\\é"`).
+                if !self.advance_char() {
+                    self.position = self.source.len();
+                }
                 let message = if character_literal {
                     "unknown character escape"
                 } else if bytes_literal {
@@ -802,7 +850,11 @@ impl<'a> Lexer<'a> {
         };
         self.position += length;
         let span = self.span(start, self.position);
-        self.emit(Token::new(kind, span, &self.source[start..self.position]));
+        self.emit(Token::new(
+            kind,
+            span,
+            text_at(self.source, start, self.position),
+        ));
     }
 }
 
@@ -843,6 +895,49 @@ mod tests {
             .into_iter()
             .map(|token| token.kind)
             .collect()
+    }
+
+    /// Fail-before / pass-after regression test (Phase 12D, F-12D-05).
+    ///
+    /// Found by the 12D mutation harness (`compiler/nexa/tests/fuzz_mutation.rs`)
+    /// at iteration 87391 / seed index 2. Before the fix, the unknown-escape
+    /// arm advanced the cursor by one *byte*, so this input left
+    /// `self.position` inside `é` and the token text slice panicked with
+    /// "byte index 19 is not a char boundary; it is inside 'é'". The whole
+    /// process aborted, so `nexa check`/`nexa build` crashed on a 20-byte file.
+    #[test]
+    fn multibyte_character_after_a_backslash_does_not_panic() {
+        // (source, must report a diagnostic) — `"\\é"` is a *valid* escaped
+        // backslash followed by `é`, so it must lex cleanly.
+        for (source, expects_error) in [
+            ("\"unterminated str\\é g", true),
+            ("\"esc\\é\"", true),
+            ("'\\é'", true),
+            ("\"\\\\é\"", false),
+            ("\"\\λ\"", true),
+            ("\"\\🚀\"", true),
+        ] {
+            let result = lex(FileId(0), source);
+            assert!(
+                matches!(result.tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)),
+                "lexing {source:?} must still terminate with EOF"
+            );
+            assert_eq!(
+                !result.diagnostics.is_empty(),
+                expects_error,
+                "lexing {source:?} diagnostic expectation mismatch: {:?}",
+                result.diagnostics.as_slice()
+            );
+            // Every emitted span must be a valid UTF-8 slice of the source.
+            for token in &result.tokens {
+                let start = token.span.start.0 as usize;
+                let end = token.span.end.0 as usize;
+                assert!(
+                    source.is_char_boundary(start) && source.is_char_boundary(end),
+                    "token span {start}..{end} for {source:?} is not on a char boundary"
+                );
+            }
+        }
     }
 
     #[test]

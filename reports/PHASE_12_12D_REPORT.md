@@ -205,7 +205,150 @@ matching `// SAFETY:` argument and each wrapped type is single-owner
 
 ## 7. Fuzzing (plan §5.3 item 3 / R-9)
 
-*(filled in by the fuzz commit)*
+### 7.1 Harness, and why it is not `cargo-fuzz`
+
+Plan §5.3 item 3 prefers `cargo-fuzz` with a nightly CI job. Neither is
+available or permissible here: no nightly toolchain is provisioned, and
+`libfuzzer-sys`/`arbitrary` would be two new crates.io dependencies (forbidden;
+the workspace has **zero** registry-sourced crates and builds `--offline
+--locked`). 12D therefore implements the plan's stated fallback: a
+**deterministic in-tree mutation harness** on stable, with no new dependency.
+
+`compiler/nexa/tests/fuzz_mutation.rs`:
+
+- **Deterministic** splitmix64 PRNG, fixed seeds per `(target, seed_index)`, so
+  every run explores exactly the same inputs on 1.97.0 and 1.100.1.
+- **6 targets** — lexer, parser, TOML manifest, NIDL, JSON, HTTP — with an
+  embedded corpus and 7 mutators (byte set, insert, delete, chunk duplicate,
+  truncate, whitespace, newline) plus an interesting-character alphabet
+  (brackets, quotes, backslash, NUL, control chars, `é`, `🚀`).
+- **Invariants, not just "does not panic":** exactly one trailing `EOF` token
+  from the lexer, lexer/parser determinism across repeated parses, JSON
+  round-trip stability (`parse → to_json_string → parse`), and no panic from
+  HTTP query/header/body handling on arbitrary text.
+- **Recorded counts:** each target prints
+  `FUZZ target=… iterations=… seeds=… crashes=… skipped_deep_nesting=…`; the
+  default is 400 iterations × 6 seed indices × 6 targets = **14,400 cases**
+  (CI cost ≈ 0.2 s), raisable with `NEXA_FUZZ_ITERS`.
+- **Reproducible failures:** a crash reports `target`, `seed_index`,
+  `iteration` and the exact input string.
+
+Coverage boundary (honest): the public parse entry points are fuzzed. The HTTP
+*server wire path* (`nexa_http::server::read_request`, a `BufRead` state
+machine) is exercised by its integration suite, not by this loop, because it is
+private and socket-driven; wiring it into a fuzz loop needs an API change that
+is out of 12D scope. `unsafe`-heavy crates (`nexa-tls`, `nexa-db`) are **not**
+fuzzed at all — see §6 and F-12D-06.
+
+### 7.2 Runs recorded
+
+| Run | Cases | Crashes | Notes |
+|---|---|---|---|
+| Default (`NEXA_FUZZ_ITERS=400`) | 14,400 | 0 | the CI configuration |
+| `NEXA_FUZZ_ITERS=5000` | 180,000 | 0 | 2.9 s |
+| `NEXA_FUZZ_ITERS=100000` (first) | 3,600,000 attempted | **1 crash found at case 87391 of seed_index 2 (lexer)** | F-12D-05, see §7.3 |
+| `NEXA_FUZZ_ITERS=100000` (after the fix) | 3,600,000 | 0 | 58 s |
+
+Both long runs were local (not CI); the numbers are reproducible by re-running
+the same command, because the PRNG and corpus are fixed.
+
+### 7.3 F-12D-05 — lexer panic on a multi-byte character after a backslash (High, **fixed**)
+
+**Reproducer (7 bytes of payload):** the source `"unterminated str\é g`
+(i.e. an unterminated string containing a backslash followed by `é`).
+
+**Pre-fix behaviour:** process abort. The lexer's unknown-escape arm did
+`self.position += 1` — one *byte* — so after a backslash the cursor stopped
+inside `é` (bytes 18..20) and the panic message was:
+
+```
+thread '…' panicked at compiler/nexa-lexer/src/lib.rs:557:25:
+end byte index 19 is not a char boundary; it is inside 'é' (bytes 18..20 of string)
+```
+
+**Root cause:** byte-granular cursor advance over a multi-byte scalar in
+`Lexer::consume_escape`'s default arm, followed by a direct
+`&self.source[start..self.position]` slice.
+
+**Severity: High.** It violates the Phase-03 exit criterion recorded in
+`docs/specification/ROADMAP.md` ("error-recovery suite never panics on
+malformed/truncated inputs"), it is reachable from any source file (including
+`nexa check`, `nexa build`, `nexa-lsp`), and the input is *smaller than a
+one-line file*. It is not memory-unsafe and not silent, which is why it is not
+Critical.
+
+**Fix (`compiler/nexa-lexer`, not frozen):**
+1. the default escape arm now advances a whole UTF-8 scalar
+   (`Lexer::advance_char`);
+2. every lexer slice goes through a free function `text_at(source, start, end)`
+   that clamps both ends to character boundaries, so a future mid-character
+   cursor bug degrades to a wrong token text instead of a crash;
+3. `span()` gained a `debug_assert!` that spans land on character boundaries.
+
+**Regression test (fail-before / pass-after):**
+`nexa-lexer` unit test `multibyte_character_after_a_backslash_does_not_panic`
+covers six inputs (`"…\é`, `"esc\é"`, `'\é'`, `"\\é"`, `"\λ"`, `"\🚀"`) and
+asserts, for each, EOF termination, the expected diagnostic presence, and that
+**every emitted span is a UTF-8 character boundary**. Run against the pre-fix
+lexer it fails with exactly the panic above (verified by reverting the two
+source changes and re-running); against the fixed lexer 8/8 lexer tests pass.
+The three crashing inputs were also added to the fuzz corpus so the class stays
+covered, and `nexa check` on such a file now reports
+`E0001 unknown string escape` / `E0002 unterminated string literal` and exits
+with diagnostics.
+
+### 7.4 F-12D-04 — unbounded parser recursion aborts the compiler (Medium, deferred)
+
+Found by direct probing (not by the mutation loop, which caps nesting depth —
+see below): `nexa_parser` has **no nesting-depth limit**, so a deeply nested
+expression overflows the stack, which aborts the process (not a catchable
+panic).
+
+**Reproducer:** a 1.2 KB file
+`fn f() -> I32 { ((((…1…)))) }` with 600 nested parentheses; `nexa check`
+prints `thread 'main' has overflowed its stack / fatal runtime error: stack
+overflow, aborting`. Measured thresholds (debug build, parse **and** AST drop):
+
+| Stack | Parses | Aborts |
+|---|---|---|
+| 2 MiB (Rust test thread default) | 128 levels | 160 levels |
+| 8 MiB (process main thread) | 512 levels | 640 levels |
+
+For comparison, the JSON parser in the same tree bounds nesting at
+`MAX_DEPTH = 64` precisely to stop stack-exhaustion attacks, and the fuzz suite
+verifies that bound (§7.1).
+
+**Severity: Medium, and why not High.** Impact is availability only — an
+abort, no memory unsafety, no data corruption, no secret disclosure; the input
+must be crafted or machine-generated; and Nexa ships **no** service that
+compiles untrusted source (PD-1 source-only). It does not falsify the Phase-03
+"malformed/truncated input" criterion because 600-level nesting is *well
+formed*. If the release owner classifies it as High, the 12D gate
+("every High has a fix with regression test, or a PD-3-signed disposition")
+applies and 12D must be re-statused to BLOCKED pending that decision — this is
+called out explicitly in §11.
+
+**Why it is not fixed here:** the fix is a depth counter with a diagnostic
+inside `compiler/nexa-parser`, a **frozen** crate. PD-11 forbids frozen-stage
+edits in Phase 12 without a separate freeze-lift ADR, and the 12D brief
+repeats that. Disposition: **deferred**, owner **12E** (with a freeze-lift ADR,
+same vehicle as the 12E-2 Core-debt work), recorded in
+`docs/release/KNOWN_LIMITATIONS.md`. Interim mitigation for the *test suite*
+only: the fuzz harness refuses to feed inputs nested deeper than 48 levels to
+the Nexa targets, so a 0-crash run stays meaningful instead of aborting the
+test binary (the skip counter is printed every run; it is 0 in all recorded
+runs, because the mutators do not reach that depth).
+
+### 7.5 F-12D-06 — `unsafe`-heavy crates are not fuzzed (Info, deferred)
+
+`nexa-tls` (45 sites) and `nexa-db` (28 sites) are FFI wrappers whose bugs would
+be memory-safety bugs, and they are exactly the code a fuzzer should hit. They
+are not covered here: driving OpenSSL/SQLite through the public API needs a
+live server/certificate fixture and a database file, and the harness must stay
+hermetic and dependency-free. Disposition: **deferred**, owner 12H/12E —
+`cargo-fuzz` targets for `nexa-tls`/`nexa-db` with a nightly runner, plus the
+ASan/UBSan leg the plan already wants in 12E-1. Their current safety evidence
+is §5.3 (per-site review) and their own integration suites.
 
 ## 8. 12B leftovers
 

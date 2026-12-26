@@ -1002,3 +1002,22 @@ unsupported surfaces are enumerated in
   only, no remote publishing. Resolving `OQ-PKG-02` does **not** widen the
   package-manager support claim.
 - **`OQ-PKG-01`, `OQ-PLG-01`** status is unaffected by this addendum.
+
+## Phase 12D Addendum (2026-12-26): parser recursion depth (F-12D-04)
+
+- **Unbounded nesting depth in the frozen front end.** `compiler/nexa-parser`
+  has no nesting-depth limit, so a crafted or machine-generated expression with
+  a few hundred nested parentheses overflows the stack and **aborts** the
+  process (`fatal runtime error: stack overflow`) instead of reporting a
+  diagnostic. Measured on a debug build: aborts above ~128 levels of `(` on a
+  2 MiB stack and above ~512 levels on an 8 MiB stack (≈1 KB of source). The
+  JSON parser in the same tree bounds nesting at `MAX_DEPTH = 64`; the Nexa
+  front end does not.
+  Severity **Medium** (availability only: abort, no memory unsafety, no data
+  corruption, and no Nexa service compiles untrusted source — PD-1 source-only).
+  Fix requires a depth counter + diagnostic inside the **frozen** parser, i.e. a
+  freeze-lift ADR under `PD-11`. Owner: **12E**. Evidence and the exact
+  reproducer: `reports/PHASE_12_12D_REPORT.md` §7.4.
+- **Not a supported attack surface, not a mitigation.** This entry records a
+  known robustness gap; it is not a licence to feed `nexa` hostile input, and
+  no claim that the front end is fuzz-hardened is made anywhere.
