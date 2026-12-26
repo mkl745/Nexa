@@ -514,7 +514,7 @@ a report like this.
 | `cargo test --offline --locked --lib --tests` (rustc 1.97.0) | 1,248 passed / 0 failed / 128 ignored | **1,248 / 0 / 128** | re-measured at 12F start; unchanged because 12F touches no Rust source |
 | `cargo test --offline --locked --workspace` (rustc 1.100.1) | 1,318 passed / 0 failed / 164 ignored | **1,318 / 0 / 164** | CI-parity toolchain |
 | `cargo test --offline --locked -p nexa-ui --test phase10_5j_perf_contract` | 1 passed (plan "Existing") | **1 passed** | re-run in 12F, 8.8 s |
-| `python3 -m unittest discover -s benchmarks/tests` | 6 tests (12E-era harness tests) | **20 tests, OK** | +6 header/summary/corpus tests, +8 comparator tests |
+| `python3 -m unittest discover -s benchmarks/tests` | 4 tests (`test_phase10_5j.py`) | **20 tests, OK** | +8 header/summary/corpus tests, +8 comparator tests |
 | `python3 tools/security/test_unsafe_inventory.py` | 17 tests, OK | **17 tests, OK** | unchanged, re-run |
 | `python3 tools/verify/test_sanitizer_evidence.py` | OK | **OK** | re-run |
 | **new** `python3 tools/security/test_nesting_depth_probe.py` | — | **9 tests, OK** | new tool, also run from `ci.yml` |
@@ -557,8 +557,9 @@ Findings ledger after 12F (unchanged from 12D/12E except where noted):
 | F-12D-03 | Low | Deferred to 12H (owner: 12H) |
 | F-12D-04 | Medium | **Deferred; open**; PD-14 trigger tested in 12F and **did not fire** (§7); fix needs PD-11 freeze-lift |
 | F-12D-05 | High | Fixed with regression test (12D) |
-| F-12D-06 | Info | Deferred (TLS/DB fuzz; owner 12D→12H) |
-| F-12D-07, F-12D-08 | Info | Accepted (expiry 2027-12-25) |
+| F-12D-06 | Info | Deferred (TLS/DB fuzz; owner 12E/12H) |
+| F-12D-07 | Info | Accepted, no change (owner: 12E if that path is touched) |
+| F-12D-08 | Info | Accepted with expiry **2027-12-25** (`deny.toml` ignores) |
 | **new in 12F** | Info (observation) | Allocation failure under an **externally imposed** VA limit aborts rather than reporting (§8.1) — no untrusted surface, no crafted input; recorded, not raised |
 
 No finding was downgraded in 12F, and no finding was closed without a fix.
