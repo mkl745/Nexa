@@ -23,7 +23,9 @@ What that means precisely:
    evidence: the platform matrix matches `nexa targets` and
    `nexa adapter list` row-for-row and is now machine-checked; every row that
    claims `verified` carries a **CI run id**; the Android emulator matrix ran at
-   the 12G head with all six jobs green and its APK artifact located; the UI
+   the 12G head with six of six jobs green on two heads and **one input-dispatch
+   job failing on a third** (§7.4, A-12G-07 — disclosed, not smoothed over), its
+   APK artifact located; the UI
    limitation inventory exists and is checked against
    `KNOWN_LIMITATIONS.md`; the text/i18n desktop behaviour is verified for what
    the vendored shaper actually does.
@@ -37,7 +39,14 @@ What that means precisely:
    mis-promote are explicitly held down: `aarch64-linux-android` (the compiler
    target stays `planned` even though the Android *runtime/UI* path is green on
    emulators) and `python-embedded` (manifest valid, no execution evidence).
-4. The **12H precondition is not met**: PD-3 is still BLOCKED, so the Phase 12
+4. **One gate is unreliable, and says so.** The Android API 35
+   `Canvas pixels + 9D input` job failed once in four 12G observations — with the
+   app's own rendering and semantics assertions passing in the same job — on an
+   injected-keystroke focus race. It is recorded as **A-12G-07** (§7.4) with the
+   exact required change and it is **not** fixed here; §13.1 hands it to 12H.
+   This is why the status is "passed *with documented limitations*" and not
+   "passed".
+5. The **12H precondition is not met**: PD-3 is still BLOCKED, so the Phase 12
    acceptance criterion "security findings have owners and dispositions" is not
    satisfiable as an owner-signed record (§11). 12G assesses this and hands it
    off; it does not resolve it.
@@ -285,6 +294,93 @@ about the per-ABI `.so` budget in `PERFORMANCE_TARGETS.md` §4 (that stays
 | arm64-v8a execution | **not verified by CI** — emulator is x86_64; owner-reported manual install only |
 | Emulator execution *inside this sandbox* | **not possible** — no `/dev/kvm`; all emulator evidence above is CI-side |
 
+### 7.4 Gate instability observed at the final 12G commit (A-12G-07)
+
+**This section corrects an earlier draft of this report, which said "no flake
+observed". That statement was true of the two runs then complete and false once
+run `51967486188` finished.**
+
+The Android emulator matrix ran at `dcb8123` and **failed one job**:
+
+| Run | Head | Jobs | Result |
+|---|---|---|---|
+| `51967486188` | `dcb8123` | 6 | **5 success, 1 failure** — `API 35 Canvas pixels + 9D input (x86_64)` (job `160675199937`), failing step "Boot emulator, install APK, launch and verify" |
+
+The failure annotation is
+
+> `Enter did not dispatch a focused 9D on_click`
+
+raised by `.github/scripts/android-emulator-verify.sh:217-221`, which greps
+logcat for `NEXA_INPUT_OK action=keyboard_activate outcome=dispatched`.
+
+**What passed inside the failing job** — the app's own invariants:
+
+```
+NEXA_UI_OK nodes=6 dl_cmds=7 text_cmds=4 text_lines=4 focus_cmds=1
+           sema_diags=0 nav_depth=2
+NEXA_PIXEL_OK api=35 width=320 height=480 visible_pixels=3956
+           glyph_ink_pixels=337 focus_pixels=106 glyph_runs=5 glyphs=46
+           native_slots=1 theme=nexa-light palette_hash=fnv1a64:1c827bacfe9d2170
+           display_list_hash=fnv1a64:0b428dc1058595ea
+           pixel_sha256=a8cfc3b4c29f3e0783d8bd0991f647fa5d3f14c19dbf8b0cdaacf452b777268f
+```
+
+So layout, display-list construction, semantics (0 diagnostics), focus commands
+and software pixel assertions all succeeded. **In the same run**, the API 31
+"Canvas pixels + 9D input" job — which performs the same input assertions —
+**passed**. And the annotation's Nexa-filtered log context contains **no
+`NEXA_INPUT_OK action=keyboard_activate` line of *any* outcome**
+(`dispatched`, `no_focus`, `stale_focus`, `no_on_click`), meaning the injected
+key most likely never reached the app's window at all, rather than reaching it
+and finding nothing focused.
+
+**Hypothesis, labelled as one.** The harness starts the activity with
+`am start -W`, waits a fixed `sleep 5`, then injects `input keyevent 66`
+(`.github/scripts/android-emulator-verify.sh:145-153`) — a *time-based* wait with
+no check that the app window holds input focus. The same logcat window shows
+Chrome and GMS starting ~2 s after the app rendered, which is the shape of a
+cold-emulator foreground/focus race. I cannot go further: full job logs and
+artifacts are served from blob storage this sandbox cannot reach (`gh api
+…/logs` and `…/artifacts/<id>/zip` both fail with a `productionresultssa*.blob`
+URL error), and `gh run rerun` returns 403 (no `actions:write`), so no rerun, no
+logcat download and no artifact byte-compare were possible.
+
+**Observation record across 12G** (all read from the API, none inferred):
+
+| Run | Head | API 35 input job |
+|---|---|---|
+| `51946211331` | `0180b75` | success |
+| `51966253337` | `86d7426` | success |
+| `51966569994` | `427b6c9` | success |
+| `51967486188` | `dcb8123` | **failure** (input dispatch only) |
+
+Three green, one red — a flaky gate, not a demonstrated product regression, and
+**1-in-4 is far too small a sample to state a flake rate**. It is stated as
+"observed once in four 12G runs" and nothing more.
+
+**Required change (exact, for 12H or the owner — not done in 12G).**
+In `.github/scripts/android-emulator-verify.sh`: replace the fixed `sleep 5`
+before `input keyevent 66` with a bounded wait for the app's `NEXA_UI_OK` marker
+in logcat **plus** a `dumpsys window` current-focus check recorded into the
+evidence directory; inject Enter only once the app window is confirmed focused,
+and if it is not, re-issue `am start -W` and retry a bounded, logged number of
+times. **Do not relax the `outcome=dispatched` assertion** — the point is to
+remove a race, not to accept a missing dispatch.
+
+**Why it is not fixed here.** Plan §5.6 assigns 12G the emulator *re-run*, not
+harness work; and a harness change cannot be validated from this sandbox beyond
+watching CI runs, which would make "fixed" a claim resting on a single
+observation. It is therefore recorded as finding **A-12G-07 (gate reliability,
+Low–Medium)** with the required change spelled out, and handed to 12H.
+
+**Release impact.** No product claim is falsified: no Rust source changed in 12G
+(`git diff 0180b75..HEAD -- '*.rs'` is empty), the app-side assertions passed in
+the failing job, and the input path passed in the same run on API 31 and in three
+other 12G runs. But a release decision that leans on this gate must either fix it
+first or state the observed flakiness — an intermittently red gate is also a
+false-negative risk for real regressions.
+
+
 ## 8. Release-gate CI evidence ledger (plan §5.6 "run ids"; §5.7 finalization is 12H)
 
 Every CI claim in this report, with its provenance. Nothing here is inferred from
@@ -336,16 +432,24 @@ All read from the GitHub API after the 12G commits were pushed:
 | Nexa Release Gates | `51966562757` | `427b6c9` | push | **success** | 5/5 jobs |
 | Nexa CI | `51966569984` | `427b6c9` | pull_request | **success** | same set |
 | Android 9G Integration | `51966569994` | `427b6c9` | pull_request | **success** | 6/6, APK 6,106,591 B |
-| Nexa Release Gates | `51966569982` | `427b6c9` | pull_request | see note | 4/5 jobs success at the time of writing; the `Supply chain (cargo audit + cargo deny)` job was still running |
+| Nexa Release Gates | `51966569982` | `427b6c9` | pull_request | **success** | 5/5 jobs (the supply-chain job finished green after this row was first written; the note below records how it was reported at the time) |
+| Nexa CI | `51967480115` | `dcb8123` | push | **success** | MSRV ✓, OQ-1 ✓, Interop ✓, Docs ✓, OQ-3 skipped |
+| Nexa Release Gates | `51967480126` | `dcb8123` | push | **success** | 5/5 jobs |
+| Nexa CI | `51967486171` | `dcb8123` | pull_request | **success** | same set |
+| Nexa Release Gates | `51967486175` | `dcb8123` | pull_request | **success** | 5/5 jobs |
+| **Android 9G Integration** | **`51967486188`** | `dcb8123` | pull_request | **FAILURE** | 5/6 jobs; `API 35 Canvas pixels + 9D input` failed on input dispatch — **§7.4 (A-12G-07)** |
 
 **Note on the last row.** It is reported as observed at the time of writing, not
 as green: the supply-chain job had not finished. Nothing in this report depends
 on it (the equivalent push run `51966562757` is green at the same head), and the
 report says so rather than rounding a running job up to a pass.
 
-**Two runs, two heads, same result:** the matrix is green at both 12G heads, so
-the Android evidence is not a one-shot. It is still **emulator-only** — see
-§7.3 for what that does not prove.
+**Not "green at every head".** The matrix is green at `0180b75`, `86d7426` and
+`427b6c9`, and at `dcb8123` five of six jobs passed with the API 35 input job
+failing on an injected-keystroke race (§7.4). The report states that plainly
+instead of citing only the green runs; the flake is a finding with a required
+change, not a passing detail. The matrix remains **emulator-only** — see §7.3 for
+what that does not prove.
 
 ## 9. Text and i18n: what the vendored shaper actually does (plan §5.6 item 5)
 
@@ -424,7 +528,7 @@ owner decision. Status below, with the exact pointer each one needs.
 
 | # | 12F handoff item | Assigned to 12G by plan §5.6? | Status after 12G | Exact pointer |
 |---|---|---|---|---|
-| H-1 | Android emulator **input timing flake** (adb-input timing; 12D §10.4) | **Partially** — §5.6 item 2 assigns the emulator *re-run*, not a flake investigation | **Run, not diagnosed.** The matrix ran green at `0180b75` (6/6 jobs) and again at the 12G head (§8.3) with **no flake observed**. That is an observation, not a fix: reproducing an adb-input timing flake needs a KVM-backed emulator, and this sandbox has `/dev/kvm` absent by design. | 12D §10.4 (evidence), plan §6 (unverifiable here) → **12H** with the flake still open |
+| H-1 | Android emulator **input timing flake** (adb-input timing; 12D §10.4) | **Partially** — §5.6 item 2 assigns the emulator *re-run*, not a flake investigation | **Reproduced, diagnosed as far as this sandbox allows, not fixed.** Green at `0180b75`, `86d7426`, `427b6c9`; **red at `dcb8123`** (run `51967486188`, API 35 input job) with the app's own invariants passing in the same job — the `Enter` keyevent never produced a `NEXA_INPUT_OK` line of any outcome. Root cause beyond that is not establishable here: no KVM (cannot run the emulator), job logs/artifacts unreachable (blob storage), `gh run rerun` 403. Required change written out in §7.4. | 12D §10.4, **§7.4 / A-12G-07** → **12H or owner** |
 | H-2 | `PERFORMANCE_TARGETS.md` §2 still calls this sandbox `HW-DEV-LOW`, PD-12 forbids the label | **No** | **Not touched.** Editing the specification's hardware table is a performance-report/documentation action. | `docs/specification/PERFORMANCE_TARGETS.md` §2 row `HW-DEV-LOW` ("matches current sandbox … **Yes**"); PD-12; 12F §5.4 item 1 → **12H** (`PERFORMANCE_REPORT.md`) |
 | H-3 | Target row 6's 10k-LOC workload does not exist (corpus is 1,416 lines) | **No** | **Not touched.** Either a fixture is added or the row is restated — an owner decision, not a measurement. | `PERFORMANCE_TARGETS.md` §4 row "Incremental `nexa check` (1 fn body edit, 10k LOC)"; 12F §5.4 item 2 → **12H / owner** |
 | H-4 | Incremental `build` shows no speed-up (a body edit costs the same as a cold build) | **No** | **Not touched.** It is a design gap, not a measurement error. | 12F §5.4 item 3 + `benchmarks/results/phase12f_cli_extras.json` → **12H / owner** |
@@ -530,6 +634,7 @@ changed because 12G changes no Rust source — which is itself a checkable claim
 | **A-12G-03** | Info (process) | Plan §5.6 item 1 wants run ids "at the RC head"; **no RC head exists**. | **Recorded** — run ids are cited with their real head SHAs (`0180b75` and the 12G head), never silently presented as RC-head evidence. |
 | **A-12G-04** | Info (environment) | `gh workflow run android-9g.yml` → **HTTP 403** ("Resource not accessible by integration"): the sandbox token lacks `actions:write`, so manual dispatch (PD-6) cannot be executed here. | **Recorded** — the plan's "push or manual dispatch" is satisfied by the **pull_request** trigger, which produced a run at the 12G head (§8.3). No claim rests on a dispatch that never happened. |
 | **A-12G-05** | Info (environment) | The 21 GB sandbox cannot hold two full test builds: the first 1.100.1 run died with `ld.bfd: final link failed: No space left on device`. | **Recorded** — scratch space cleared, re-run with `-j 2` reproduced the baseline exactly; not a code failure (12A hit the same ceiling). |
+| **A-12G-07** | **Low–Medium (gate reliability)** | The Android API 35 `Canvas pixels + 9D input` job failed at `dcb8123` (run `51967486188`) on an injected-Enter focus race, while the app's layout/semantics/pixel assertions passed in the same job and the same assertions passed on API 31 in the same run. Observed once in four 12G runs. | **Not fixed — recorded with the exact required change** (§7.4: replace the fixed `sleep 5` before `keyevent 66` with a wait-for-`NEXA_UI_OK` + `dumpsys window` focus check, then bounded retry; **never relax the `outcome=dispatched` assertion**). Not assigned to 12G by plan §5.6, and a harness change here could only be "validated" by watching CI, which would make the fix a single-observation claim. Handed to 12H. |
 | **A-12G-06** | Info (cosmetic CLI) | `nexa adapter list` prints the version in an 18-character field, but values like `>=21 (API level), NDK r25+` overflow it and shift the row, so column-parsing by offset silently mis-reads two of seven adapters. | **Recorded, not fixed.** No test pins this format; changing CLI output is outside 12G's verification scope. The matrix tool anchors its parser from both ends and is covered by tests pinning the real output, and the evidence file records the parsed values, not the raw columns. Pointer: 12H/owner. |
 
 Severity vocabulary note: none of these is a product or security defect; A-12G-01/02 are *claim-accuracy* defects in release documents, which is why they were fixed rather than deferred (plan §7 B-2's spirit: a wrong claim in a user-facing document is not acceptable just because the behaviour is safe).
@@ -541,7 +646,8 @@ Severity vocabulary note: none of these is a product or security defect; A-12G-0
 | `f890e1b` | platform/adapter matrix tool + 18 tests, captured snapshots, evidence JSON with run ids, CI gate, report §1–§4, 12F "ignored"→"targets" correction |
 | `c0696fc` | UI capability inventory (13 sections / 88 bullets) + checker + 11 tests, report §5–§6 |
 | `86d7426` | text/i18n probe + 11 tests + six fixtures + evidence JSON, `KNOWN_LIMITATIONS` §9E and UI-09 corrections, report §7–§9 |
-| (this commit) | report §10–§13, 12G-head CI ledger |
+| `dcb8123` | report §10–§13, 12G-head CI ledger (§8.3) |
+| (this commit) | §7.4 / A-12G-07: the API 35 input-job failure at `dcb8123` recorded, with the required change; §1 status, §8.3 ledger and §10 H-1 corrected — the earlier "no flake observed" claim was true when written and is now superseded |
 
 12G-head CI evidence is recorded in §8.3;
 `workflow_dispatch` was refused (A-12G-04) and the Android matrix at the 12G head
@@ -564,7 +670,8 @@ not conclusions:
 | 6 | CI evidence ledger with run ids, heads and job names | §8, §8.3 | decide the final gate set; do **not** re-derive runs from badges |
 | 7 | Five 12F handoff items with pointers | §10 | resolve or carry each (H-2/H-3/H-4 need owner decisions) |
 | 8 | 12H precondition assessment | §11 | record the decision as `BLOCKED-PD-3` unless PD-3 is signed first |
-| 9 | Six audit findings, two already fixed | §12.3 | A-12G-06 (adapter-list column overflow) needs an owner |
+| 9 | Seven audit findings, two already fixed | §12.3 | A-12G-06 (adapter-list column overflow) needs an owner |
+| 10 | **A-12G-07**: Android API 35 input job flaked at `dcb8123` | §7.4 | fix the harness race as specified **or** state the flakiness before relying on this gate for an RC |
 
 ### 13.2 Preserved open questions and blocked decisions
 
@@ -608,7 +715,9 @@ rows carry both a CI run and a local re-run.
 
 Phase 12G delivered the platform, interop, Android, UI-inventory and text/i18n
 verification the plan assigns to it, with machine-checked evidence and with two
-documentation inaccuracies corrected rather than inherited. It produced **no**
+documentation inaccuracies corrected rather than inherited. It also caught a
+**flaky Android gate** in its own final run and reported it as a finding with a
+required change (§7.4) rather than citing only the three green heads. It produced **no**
 release decision, **no** RC, **no** SBOM/checksum/provenance artifact, **no**
 onboarding documentation and **no** PD-3 resolution, because those are 12H's and
 the owner's. **Phase 12 remains `INCOMPLETE`.** 12G stops here.
