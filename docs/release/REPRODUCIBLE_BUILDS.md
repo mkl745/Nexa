@@ -2,9 +2,11 @@
 
 > **Document status:** Created in Phase 12B (2026-12-25) as PD-6/PD-7
 > machinery setup; **12C (2026-12-26) added the measured evidence in
-> §1.1–§1.3, §2.1, §4.1, §7.1 and §8.** **Status: machinery defined and
-> evidenced on one host; nothing is published and nothing is signed**
-> (PD-1 source-only RC). Independent-rebuild verification (R3) remains
+> §1.1–§1.3, §2.1, §4.1, §7.1 and §8.** **12H (2026-12-26) finalized the
+> release-decision statement in §10 — nothing is published, nothing is
+> signed, no tag exists, and the source-only RC decision itself lives in
+> `reports/PHASE_12_REPORT.md`, not here.** Status: machinery defined and
+> evidenced on one host; independent-rebuild verification (R3) remains
 > unverified and unclaimed (`reports/PHASE_12_12C_REPORT.md`).
 > **Related:** `docs/release/PHASE_12_DECISIONS.md` (PD-6, PD-7),
 > `.github/workflows/release-gates.yml`, `deny.toml`,
@@ -278,3 +280,43 @@ is neither performed nor implied.
 - No advisory-freshness claim: RustSec DB access happens only in CI.
 - No claim that the pinned actions were *audited*: pinning fixes the code
   under review; reading every pinned action's source is not part of 12C.
+
+## 10. Phase 12H finalization statement (release decision input)
+
+This section is the release-decision input for plan §7.1 **criterion 6
+(artifacts traceable)** and **criterion 7 (reproducibility)**.
+
+**Criterion 7 — reproducibility.** A two-build hash match at minimum is
+*met at the stated scope*: same host, same toolchain, same binary, two
+clean-target builds with an empty-ish delta, verified in 12C and re-checked
+in the CI `reproducibility` job (green at the 12G head — Release Gates
+`51969485027`/`51969492061`; green on every 12H push). **Independent
+(second-host, R3) rebuild: NOT met, unverifiable in this environment
+(plan E15), and therefore never claimed.** Backend-0 emission identity is
+additionally guarded by `compiler/nexa/tests/determinism_tests.rs`.
+
+**Criterion 6 — artifacts traceable.** Phase 12 publishes **no artifact**:
+
+- No binary, no installer, no SBOM of a *release*, no provenance
+  attestation exists for any release, because **no release has been
+  published or tagged by Phase 12 (PD-1 source-only; PD-6 publication not
+  authorized)**.
+- The RC (if declared in `reports/PHASE_12_REPORT.md`) is a **source-only**
+  release candidate: the release is the source tree at the declared commit
+  SHA. Traceability for that source = `git rev-parse` of the tag/commit
+  the owner chooses to name + the existing CI artifact bundle evidence
+  (SHA256SUMS, build-info.txt with source revision, rustc/cargo versions,
+  epoch, and the deterministic CycloneDX SBOM, retention 30 days) — all of
+  which are *CI evidence*, produced on every push, reproducible from this
+  file §1–§8.
+- This statement satisfies criterion 6's "If no artifact is published,
+  state that explicitly" — explicitly: **nothing is published; the
+  checksum/SBOM/provenance trail for a release does not exist because no
+  release exists; creating the tag and the release is an owner action
+  outside Phase 12.**
+
+**Honest residuals.** W11-G1/G2 (no benchmark trend gate; no standing
+secret-scan job) are recorded in the 12H report §5.3; the same-host
+scope limit remains for every reproducibility claim; `deny.toml` advisory
+freshness is CI-only. The release workflow design in §6 stays **disabled**
+until the owner authorizes it.

@@ -7,7 +7,20 @@ pre-release (0.1.0); per-phase engineering records live in `reports/`.
 
 ### Added
 
-- Onboarding set for Phase 12H (W10): `docs/guides/INSTALLATION.md`,
+- Release docs finalized for Phase 12H (WS12): `docs/release/RELEASE_READINESS.md`
+  (13-area matrix + criteria 1–11, all met with cited evidence),
+  `SECURITY_REVIEW.md` (PD-3 register lifted from 12B/12D; zero Critical,
+  both Highs Fixed), `PERFORMANCE_REPORT.md` (12F measurements carried
+  forward; two of seventeen provisional targets met, no HW-* claim), and
+  finalized `SUPPORTED_FEATURES.md` / `KNOWN_LIMITATIONS.md` /
+  `COMPATIBILITY_MATRIX.md` / `REPRODUCIBLE_BUILDS.md`.
+- Phase 12 closed by `reports/PHASE_12_REPORT.md`
+  (`PASSED_WITH_DOCUMENTED_LIMITATIONS`): the evidence supports a
+  **source-only release candidate within PD-1's scope** — no release, tag,
+  publication, signing or registry entry exists or is implied. Phase 12G/H
+  observed CI ledgers live in `reports/PHASE_12_12G_REPORT.md` §8.3 and
+  `reports/PHASE_12_12H_REPORT.md`.
+- Phase 12H (W10): `docs/guides/INSTALLATION.md`,
   `QUICK_START.md`, `LANGUAGE_TUTORIAL.md`, `COMPACT_VS_PRO.md`,
   `BACKEND_TUTORIAL.md`, `ANDROID_TUTORIAL.md`, `INTEROP_GUIDE.md`,
   `PACKAGE_MANAGEMENT.md`, `TROUBLESHOOTING.md`, `FAQ.md`, `MIGRATION.md`.

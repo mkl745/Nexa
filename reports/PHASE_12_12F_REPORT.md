@@ -666,3 +666,15 @@ and the `ignored` count is **0** in both suites. 12G re-measured both suites
 disposition (§12 of that report). The parse rule is: sum the `passed`, `failed`
 and `ignored` fields of every `test result:` line, and count those lines for the
 target count.
+
+## Correction note (recorded in Phase 12H, 2026-12-26)
+
+The §5.3 summary sentence says "Three of the seventeen rows are marked
+MET-eligible, eleven are UNMEASURED". The table itself shows **two** MET
+rows (row 1 compiler CLI binary, row 11 native hello binary) and **nine**
+UNMEASURED rows (2, 4, 6, 9, 10, 12, 13, 14, 15). Phase 12H corrected
+`docs/release/PERFORMANCE_REPORT.md` §3 to state two/nine; this note records
+that the 12F sentence was a counting slip, not a third measurement, and
+that row 16's MVP keep-alive floor is exceeded (59.2k req/s total) without
+the ≥50k req/s/vCPU target being met (29.6k/vCPU) — it is not declarable
+either way. No number in this report changed.

@@ -1053,3 +1053,58 @@ unsupported surfaces are enumerated in
   into silent acceptance or a wrong result, if any soundness impact appears,
   or if it becomes a denial of service on a supported long-running surface.
   **Revisit when:** PD-11 is revisited, or any trigger above is observed.
+
+## Phase 12H Addendum (2026-12-26): release-readiness limitations
+
+- **Android emulator gate flakiness (`A-12G-07`).** The `android-9g.yml`
+  API 35 `Canvas pixels + 9D input` job failed once in six 12G observations
+  (`dcb8123`, run `51967486188`) on an injected-`Enter` focus race while the
+  app's own layout/semantics/pixel assertions passed in the same job. The
+  exact required change is recorded in `reports/PHASE_12_12G_REPORT.md`
+  §7.4 (wait for `NEXA_UI_OK` + `dumpsys window` focus check before
+  injecting `keyevent 66`, bounded retry; **never relax the
+  `outcome=dispatched` assertion**). Not fixed; the job is **not** to be
+  treated as device evidence regardless (PD-9). Input dispatch on real
+  devices remains unverified everywhere.
+- **`unsafe` inventory is enforced, but 16 crates are not lint-gated
+  (`F-12D-03`).** 36 crates scanned (70 `unsafe {` blocks, 1 `unsafe fn`,
+  4 `unsafe impl`, 11 `extern "C"` items); 16/36 have no crate-level
+  `forbid`/`deny(unsafe_code)`. All 16 currently contain **zero** `unsafe`
+  sites, and CI's inventory gate fails on any unbaselined `unsafe`, so this
+  is prospective risk only — recorded for the next cycle, not a current
+  defect.
+- **`unsafe`-heavy FFI crates are not fuzzed (`F-12D-06`).**
+  `runtime/nexa-tls` and `runtime/nexa-db` are reviewed but not fuzzed;
+  cargo-fuzz/nightly is unavailable in this environment. Evidence against
+  memory errors today is review + ASan/UBSan-generated-C harnesses only.
+- **`deny.toml` carries two bounded `unmaintained` ignores** (rustybuzz
+  `RUSTSEC-2026-0206`, ttf-parser `RUSTSEC-2026-0192`), expiry **2027-12-25**,
+  reviewed 2026-12-26 — no vulnerability attached, per-advisory-id scoping,
+  vendored pins, upgrade path recorded (`harfrust`/`skrifa`). `cargo deny`
+  itself fails after the expiry date; the re-review is forced, not optional.
+- **Performance targets marked `not declarable`/`UNMEASURED` stay that way.**
+  The Phase 12F measurements were taken on the labelled substitute profile
+  `SB-2C4G` (PD-12); no `HW-DEV-LOW`, `HW-DEV-STD`, `HW-SRV-SMALL` or
+  `HW-MOB-LOW` target is declared met. Row 6's 10k-LOC workload does not
+  exist (in-tree total 1,416 lines); incremental `nexa build` shows no
+  measurable speed-up (§5.3 row 7 of the 12F report); the repository has no
+  `wrk`-style external HTTP load generator (12F §5.2, handoff H-5). See
+  `docs/release/PERFORMANCE_REPORT.md` §3–§4.
+- **Hardware-label correction (H-2, 12H).**
+  `docs/specification/PERFORMANCE_TARGETS.md` §2 previously marked
+  `HW-DEV-LOW` as "matches current sandbox … Yes"; corrected 2026-12-26 —
+  the sandbox is `SB-2C4G`, never `HW-DEV-LOW`.
+- **No standing CI secret-scan job (W11-G2); no benchmark trend gate
+  (W11-G1); no dedicated named conformance job (W11-G3).** Recorded with
+  dispositions in `reports/PHASE_12_12H_REPORT.md` §5.3; none of the three
+  blocks a source-only RC verdict; all three are post-RC owner actions.
+- **Independent (second-host) reproducible rebuild (R3) is not met** and is
+  unverifiable in this environment; same-host two-build equality is the
+  evidence that exists (see `docs/release/REPRODUCIBLE_BUILDS.md` §10).
+- **Branch protection on `main` is unverifiable from this token (403/[])** —
+  recorded, owner action required (`reports/PHASE_12_12H_REPORT.md` §5.2/§5.3
+  W11-G4). No claim that required checks protect `main` is made.
+- **A source-only RC is not a signed, published, or binary release (PD-1,
+  PD-6).** No release artifact, checksum manifest of a *published* release,
+  provenance attestation, or public registry entry exists or is claimed.
+  The decision itself is recorded in `reports/PHASE_12_REPORT.md`.

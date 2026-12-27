@@ -249,3 +249,67 @@ checks, documentation checks, reproducibility checks and artifact checksums.
 no non-Linux leg exists.** Publication is not wired anywhere and no token
 we hold can wire it. Per Master W11, nothing was auto-published — correct
 as scoped.
+
+## 6. WS12 — Release readiness matrix, honest verdict, and Phase 12 closure
+
+### 6.1 Deliverables produced (this step)
+
+| File | Content |
+|---|---|
+| `docs/release/RELEASE_READINESS.md` | 13-area matrix + the 11 `PHASE_12_PLAN.md` §7.1 criteria (all **met with cited evidence** at the finalization head family) + §7.3-A RC-blocker ledger (all 8 cleared by owner decisions; zero un-cleared). Honesty headnote: reproducibility/supply-chain/Android jobs at `ce3dc72` were pending at writing and are **not claimed green**; the verdict does not rest on them (code-identical green evidence at 12G heads `ece6d21`/`9f875aa`). |
+| `docs/release/SECURITY_REVIEW.md` | PD-3 lifted findings register. Zero Critical. Two Highs, both **Fixed** (F-12D-05 lexer panic — regression test fails pre-fix; PD-10/`OQ-EDT-01` `nexa fmt` silent comment loss — fail-closed refusal, re-verified in 12H: exit 1, file untouched). No Critical/High held as accepted residual risk → **no `Owner-approved PD-3-R<N>` line required; none invented**. Plan §7.1 criterion 5 audited **met** (§6 of that doc). Anti-claims section lists what this review is not (no external audit, no certification, no fuzzing of tls/db, PD-9 boundary). |
+| `docs/release/PERFORMANCE_REPORT.md` | 12F measurements carried forward (`SB-2C4G`-labelled; ≥5 warm-ups + ≥30 iterations; medians/p95/p99/IQR; ASan out of scope for timing). §3 row-by-row for all 17 `PERFORMANCE_TARGETS.md` §4 rows: **2 MET** (row 1 compiler CLI ≈14 MiB stripped; row 11 native hello ≈50.3 KiB stripped — both profile-independent); **9 UNMEASURED** (rows 2, 4, 6, 9, 10, 12, 13, 14, 15); remainder measured-but-not-declarable per PD-12. §5 lists the exact claims the RC may and may not make. |
+| `docs/release/COMPATIBILITY_MATRIX.md` | Refreshed row-for-row against `nexa targets` and adapter manifests; observed CI evidence added for every claimed row; nothing promoted. Emulator-green ≠ verified Android target (12G §5.2 restated). |
+| `docs/release/SUPPORTED_FEATURES.md` | Status header now points at the Phase 12 closure decision and the readiness matrix; Android row cites the 12G-head runs and A-12G-07. |
+| `docs/release/KNOWN_LIMITATIONS.md` | 12H addendum appended (A-12G-07; F-12D-03/06; deny.toml expiry 2027-12-25; §performance targets stay unmet-or-unmeasured; H-2 label correction pointer; W11-G1/G2/G3; R3; source-only RC boundary statement). |
+| `docs/release/REPRODUCIBLE_BUILDS.md` | Status header now records the 12H finalization; new §10 states criterion 6 (nothing published; CI artifacts only) and criterion 7 (same-host two-build met at stated scope; R3 not met/unverifiable; both stated honestly). |
+| `README.md` | Status section rewritten: Phase 12 closed by `reports/PHASE_12_REPORT.md` (`PASSED_WITH_DOCUMENTED_LIMITATIONS`); source-only RC within PD-1 scope is the evidence-based ceiling; **no release exists**. |
+| `CHANGELOG.md` | `[Unreleased]` records the release-docs set and the Phase 12 closure (source-only, no publication). |
+| `reports/PHASE_12_REPORT.md` | The 21-section phase report with the release decision (§1), per-criterion evidence (§4), CI ledger with pending jobs flagged not-claimed (§10), the full unresolved register (§15), and the final honest assessment (§21). |
+| `reports/PHASE_12_12F_REPORT.md` | Appended a dated correction note: §5.3's "Three of the seventeen rows MET-eligible, eleven UNMEASURED" was a counting slip; the table shows 2 MET and 9 UNMEASURED; no figure changed. |
+| `docs/release/PERFORMANCE_REPORT.md` §3 | Corresponding summary line corrected to "Two of seventeen … Nine UNMEASURED". |
+
+### 6.2 Defects fixed in this step
+
+| ID | Defect | Fix |
+|---|---|---|
+| 12H-D-05 | Two files said "Three of seventeen" provisional targets are MET/MET-eligible while the row table shows **two** (rows 1 and 11) and nine UNMEASURED; PHASE_12_REPORT.md §11 carried self-contradictory text including an 8-context fragment | Corrected both documents to 2 MET / 9 UNMEASURED; appended a dated correction note to `reports/PHASE_12_12F_REPORT.md` (historical report preserved; counting slip disclosed in place) |
+
+### 6.3 Gates re-run in this step
+
+| Gate | Result |
+|---|---|
+| Docs link gate | **275 markdown files scanned, 0 broken relative links** (was 273 in WS10; +2 new release docs) |
+| Frozen crates (`nexa-parser`, `nexa-sema`, `nexa-hir`) diff vs base | **Empty** — PD-11 never lifted |
+| 12H-only `.rs` changes | None (docs/reports only) |
+| Baselines | Unchanged from 12H §2.3 (1,248/0/128; 1,318/0/164); no `.rs` change invalidates them |
+| `gh pr checks 49` at `ce3dc72` (observed 2026-12-26 ~16:0xZ) | MSRV pass (`161009605414`); Docs pass (`161009605738`); Interop pass (`161009605698`); SBOM pass (`161009606146`); Sanitizers pass (`161009605684`); Workflow-hygiene pass (`161009605970`); Android build legs pass (`161009605773`/`161009606014`); **pending, not claimed:** Reproducibility (`161009606042`), Supply-chain (`161009606076`), OQ-1 1.100.1 (`161009605777`), Android API 26/30/31/35 (`161010681652/67/78/80`); OQ-3 **skipping** by design |
+
+### 6.4 Release decision recorded in the report (verdict input complete)
+
+`reports/PHASE_12_REPORT.md` §1 records: **PASSED_WITH_DOCUMENTED_LIMITATIONS;
+the source-only RC criteria are met; no release action is taken, implied or
+authorized.** Publishing, tagging, signing, provenance, registry publication
+and enabling any release workflow are all explicitly owner actions outside
+Phase 12 and were not performed (PD-1, PD-6).
+
+### 6.5 Non-claims of this step
+
+- Not a release, tag, publication, signature or provenance record.
+- Not a certification, audit or warranty; the security register's evidentiary
+  basis is Phase 12 in-tree evidence (E18 — no external reviewer exists).
+- Not a device/Windows/macOS/iOS/WASI statement (PD-9 in force).
+- Pending CI jobs at `ce3dc72` are not claimed green anywhere; the verdict
+  rests on code-identical observed green at 12G heads plus this head's
+  observed passes — no rounding-up.
+
+### 6.6 Commits (12H)
+
+| Hash | Subject |
+|---|---|
+| `0cf98da` | Phase 12H-1: PD-3 signed (addendum + report §1–3) |
+| `3e8984b` | Phase 12H-2: WS10 onboarding (15 files) |
+| `ce3dc72` | Phase 12H-3: WS11 gates audit |
+| (this commit) | Phase 12H-4: WS12 — release decision record, final docs, Phase 12 closure report |
+
+Phase 12 Status after this step: see `reports/PHASE_12_REPORT.md` §2.
