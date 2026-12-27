@@ -81,6 +81,7 @@ details, `docs/guides/GETTING_STARTED.md` for the longer walkthrough, and
 - Decisions: `docs/decisions/` (ADR-0001 … ADR-0046)
 - More guides: `docs/guides/` — package management, troubleshooting, FAQ, migration
 - Known limitations: `docs/release/KNOWN_LIMITATIONS.md` · Support scope: `docs/release/SUPPORTED_FEATURES.md`
+- Release candidate: the Phase 12 closure head is formalized as the source-only RC `v0.1.0-rc.1` (see `docs/release/RC_0_1_0_RC1.md`); no published artifacts exist.
 - Contributing: `CONTRIBUTING.md` · Security: `SECURITY.md` · Changelog: `CHANGELOG.md`
 
 ## License
