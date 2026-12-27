@@ -1,7 +1,11 @@
 # ADR-0048: P1.1 — Projected Reinitialization of Moved Static Aggregate Paths (13A)
 
-- **Status:** Proposed (2026-12-26). Acceptance is authorized **only** inside the 13A-impl-2 session, for this debt only. Nothing in this file authorizes any implementation change before that session.
+- **Status:** Accepted for 13A-impl-2 / P1.1 only (2026-12-27), by owner
+  authorization recorded in the 13A-impl-2 session brief. The Proposed →
+  Accepted transition applies to this item only; ADR-0049 (P0.3) and
+  ADR-0050 (P0.2) remain Proposed until their own 13A-impl sessions.
 - **Date:** 2026-12-26
+- **Status transition:** Proposed → Accepted (2026-12-27), by explicit owner authorization in the 13A-impl-2 session brief.
 - **Decision owners:** Compiler Core maintainers
 - **Related:** ADR-0034, ADR-0037, ADR-0038, ADR-0040, ADR-0047, ADR-0049; `docs/compiler/CORE_DEBT_PLAN.md` §3.2, §3.3, §4 step 4, §5; `docs/specification/MEMORY_MODEL.md` §§1, 4; `reports/PHASE_10_5E_REPORT.md`, `reports/PHASE_10_5F_REPORT.md`; `reports/PHASE_12_12E_REPORT.md` §4; `docs/architecture/PHASE_13_13A_DESIGN.md`.
 
