@@ -147,6 +147,22 @@ Current boundaries:
   their existing release path. This one-shot cleanup result does not broaden
   the separately bounded non-Copy `update` support or other State API
   boundaries below.
+- **P1.1 static projected reinitialization is verified (Phase 13A-impl-2;
+  ADR-0048; see `reports/PHASE_13_13A_IMPL_2_REPORT.md`).** A static-field
+  write that *covers* a moved path — an identical path (e.g. `holder.name =
+  …` after `let moved = holder.name`) or a whole-local overwrite after a
+  partial move — reinitializes the path: the still-owned remainder is
+  dropped before the store, the per-leaf ownership bits are re-armed, and
+  the new value's leaves drop exactly once at scope exit or async-frame
+  cancellation. The O0/O2 ASan/UBSan/LSan regression checks exact traces
+  for the whole-local overwrite, the in-place leaf reinitialization,
+  sibling use, one-edge reinitialization at a branch join and async-frame
+  cancellation parity. Partial overlaps (a write strictly inside a consumed
+  path, or a projected strict prefix of one), dynamic-index/dereference/
+  `VariantField` shapes, user-`Drop` aggregate containers and read-after-move
+  remain rejected unchanged (`E0913`/`E0915`); branch joins keep the
+  conservative union rule. No dynamic or cross-variant reinitialization is
+  claimed; panic/abort cleanup is exempt per `MEMORY_MODEL.md` §4.
 - **P1.1 static aggregate field moves and remainder cleanup are supported in a
   bounded shape set (Phase 10.5e; ADR-0037; see
   `reports/PHASE_10_5E_REPORT.md`).** Owned struct/tuple roots without a
@@ -168,11 +184,12 @@ Current boundaries:
   sole indexed-loop compatibility exception recognizes the canonical
   `Len`-bounded, zero-initialized, increment-by-one `Vec` loop only for
   non-Copy elements that need no drop glue. It enables no dynamic-index
-  remainder cleanup or general index-overlap reasoning. Reads or writes that
-  overlap a moved static path remain invalid; reassignment does not
-  reinitialize a moved/uninitialized projected path. The bounded old-value
-  replacement contract is separate P1.2 work (see below). Panic/abort cleanup
-  is not claimed.
+  remainder cleanup or general index-overlap reasoning. Reads that overlap a
+  moved static path remain invalid. Writes covering a moved static path (an
+  identical field path, or a whole-local overwrite of a non-`Drop` root) now
+  reinitialize it, per ADR-0048; partial overlaps stay rejected. The bounded
+  old-value replacement contract is separate P1.2 work (see below).
+  Panic/abort cleanup is not claimed.
 - **P1.2 owned reassignment has a bounded normal-execution contract (Phase
   10.5f; ADR-0038; see `reports/PHASE_10_5F_REPORT.md`).** For drop-bearing
   targets, MIR evaluates the RHS once, then emits an old-value drop immediately

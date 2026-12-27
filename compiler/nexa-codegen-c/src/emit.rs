@@ -2571,6 +2571,43 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    /// Static `Field` projection indices of a place, or `None` when any
+    /// projection is dynamic, a dereference or a `VariantField`. A local
+    /// place yields the empty prefix.
+    fn static_field_prefix(place: &Place) -> Option<Vec<usize>> {
+        let mut prefix = Vec::with_capacity(place.projections.len());
+        for projection in &place.projections {
+            match projection {
+                Projection::Field(index, _) => prefix.push(*index),
+                _ => return None,
+            }
+        }
+        Some(prefix)
+    }
+
+    fn emit_partial_drop_leaves_prefix(
+        &mut self,
+        f: &MirFn,
+        local: LocalId,
+        leaves: &[PartialDropLeaf],
+        indent: &str,
+        prefix: &[usize],
+    ) {
+        for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if !leaf_path.starts_with(prefix) {
+                continue;
+            }
+            let flag = self.partial_drop_flag_expr(f, local, &leaf);
+            let place = Self::partial_drop_leaf_place(local, &leaf);
+            let value = self.emit_place(f, &place);
+            let _ = writeln!(self.out, "{indent}if ({flag}) {{");
+            let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({value}));", leaf.ty.0);
+            let _ = writeln!(self.out, "{indent}    {flag} = false;");
+            let _ = writeln!(self.out, "{indent}}}");
+        }
+    }
+
     fn emit_partial_drop_leaves(
         &mut self,
         f: &MirFn,
@@ -2578,15 +2615,7 @@ impl<'a> CEmitter<'a> {
         leaves: &[PartialDropLeaf],
         indent: &str,
     ) {
-        for leaf in leaves {
-            let flag = self.partial_drop_flag_expr(f, local, leaf);
-            let place = Self::partial_drop_leaf_place(local, leaf);
-            let value = self.emit_place(f, &place);
-            let _ = writeln!(self.out, "{indent}if ({flag}) {{");
-            let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({value}));", leaf.ty.0);
-            let _ = writeln!(self.out, "{indent}    {flag} = false;");
-            let _ = writeln!(self.out, "{indent}}}");
-        }
+        self.emit_partial_drop_leaves_prefix(f, local, leaves, indent, &[]);
     }
 
     fn emit_fn_def(&mut self, f: &MirFn) {
@@ -2628,14 +2657,18 @@ impl<'a> CEmitter<'a> {
         match &stmt.kind {
             StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
             StatementKind::Drop(place) => {
-                if place.is_local()
-                    && let Some(leaves) = self
-                        .partial_drop_roots
-                        .get(&f.id)
-                        .and_then(|roots| roots.get(&place.local))
-                        .cloned()
+                let roots = self
+                    .partial_drop_roots
+                    .get(&f.id)
+                    .and_then(|roots| roots.get(&place.local))
+                    .cloned();
+                if let Some(leaves) = roots
+                    && let Some(prefix) = Self::static_field_prefix(place)
                 {
-                    self.emit_partial_drop_leaves(f, place.local, &leaves, "    ");
+                    // Flag-aware: only the still-owned leaves under the path
+                    // are destroyed, in declaration order. A moved leaf (or a
+                    // path already cleared by the P1.2 drop) is a no-op.
+                    self.emit_partial_drop_leaves_prefix(f, place.local, &leaves, "    ", &prefix);
                 } else if let Ok(pty) = place_ty(self.types(), f, place)
                     && self.types().needs_drop(pty)
                 {
@@ -2647,6 +2680,20 @@ impl<'a> CEmitter<'a> {
             StatementKind::Assign(place, rv) => {
                 let lhs = self.emit_place(f, place);
                 let rhs = self.emit_rvalue(f, rv, stmt.span);
+                // ADR-0048 Decision 4(a): drop the still-owned leaves of the
+                // written path before the store, in declaration (§4) order.
+                // The P1.2 old-value `Drop` immediately before the write has
+                // already cleared those bits in the common case; bits are
+                // re-checked here so the compound case stays exact.
+                if let Some(leaves) = self
+                    .partial_drop_roots
+                    .get(&f.id)
+                    .and_then(|roots| roots.get(&place.local))
+                    .cloned()
+                    && let Some(prefix) = Self::static_field_prefix(place)
+                {
+                    self.emit_partial_drop_leaves_prefix(f, place.local, &leaves, "    ", &prefix);
+                }
                 let _ = writeln!(self.out, "    {lhs} = {rhs};");
                 self.emit_partial_drop_flags_initialized_for_write(f, place);
             }
