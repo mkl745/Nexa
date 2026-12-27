@@ -1,16 +1,27 @@
-# Phase 12 Owner Decisions (PD-1 … PD-13)
+# Phase 12 Owner Decisions (PD-1 … PD-14)
 
 > **Document status:** Phase 12B decision record (2026-12-25), extended in
-> Phase 12D (2026-12-26) with **PD-13** (`OQ-PKG-02`). Records the owner
+> Phase 12D (2026-12-26) with **PD-13** (`OQ-PKG-02`) and in Phase 12E
+> (2026-12-26) with **PD-14** (`F-12D-04` kept at Medium). Records the owner
 > decisions for every planning decision `PD-n` in
-> `docs/release/PHASE_12_PLAN.md` §8 plus the post-plan decision PD-13,
+> `docs/release/PHASE_12_PLAN.md` §8 plus the post-plan decisions PD-13/PD-14,
 > with rationale and revisit criteria.
+> **Phase 12H addendum (2026-12-26):** **PD-3 is SIGNED** (release owner,
+> Phase 12H session) — see "PD-3 Addendum (Phase 12H, 2026-12-26): PD-3
+> signed" at the end of this document. `BLOCKED-PD-3` is closed; the
+> interim principle in the original PD-3 section is superseded by the
+> signed standard, which is now the governing record. The original PD-3
+> text is retained unchanged below (amendment rule at the foot of this
+> document); only this pointer, the summary-table row and the original
+> section's title line were annotated, none of it silently.
 > **Normative basis:** `docs/release/PHASE_12_PLAN.md` (§5.1 12B scope, §7
 > gate classes, §8 PD register), `docs/NEXA_MASTER_PROMPTS.md` Phase 12,
 > Contract Part I.
-> **Report:** `reports/PHASE_12_12B_REPORT.md`.
-> **Release claim:** **none.** These decisions scope a future source-only
-> release candidate; no RC exists and Phase 12 remains `INCOMPLETE`.
+> **Report:** `reports/PHASE_12_12B_REPORT.md`; 12H sign-off recorded in
+> `reports/PHASE_12_12H_REPORT.md`.
+> **Release claim:** **none declared by this document.** PD-1 scopes a
+> source-only release candidate; the release decision itself is recorded
+> in `reports/PHASE_12_REPORT.md` (Phase 12 closure), not here.
 
 ## Numbering map
 
@@ -44,7 +55,7 @@ is carried open without blocking 12B.
 |---|---|---|
 | PD-1 | Source-only RC; scope, in/out lists in §PD-1 | owner-approved |
 | PD-2 | Claim “ownership/borrowing checked safe-subset”; fenced Core debts are explicit non-claims | owner-approved |
-| PD-3 | Security-disposition standard | **BLOCKED-PD-3** (interim principle recorded; owner sign-off required before 12H RC declaration) |
+| PD-3 | Security-disposition standard | **SIGNED (12H, 2026-12-26)** — owner-approved disposition standard; supersedes `BLOCKED-PD-3` and the 12B interim principle (see PD-3 Addendum below) |
 | PD-4 | Wasmtime/WASI stays out of the RC; `E0846` fail-closed retained; MSRV floor unchanged | owner-approved |
 | PD-5 | LLVM backend **not** in Phase 12; Backend-0 (C11) is the RC backend; ROADMAP corrected | owner-approved |
 | PD-6 | CI release machinery authorized (definitions + hardening); publication/signing not authorized | owner-approved |
@@ -111,7 +122,12 @@ evidence per debt.
 **Revisit when:** each named debt is closed with regression + sanitizer
 evidence under a PD-11 freeze-lift, or a narrower debt list is evidenced.
 
-## PD-3 — Security-disposition standard (BLOCKED-PD-3)
+## PD-3 — Security-disposition standard (BLOCKED-PD-3; superseded 2026-12-26)
+
+> **Status: SUPERSEDED 2026-12-26.** The release owner signed the
+> disposition standard in Phase 12H; see "PD-3 Addendum (Phase 12H,
+> 2026-12-26): PD-3 signed" at the end of this document. The text below is
+> the historical 12B record, preserved unedited apart from this annotation.
 
 **Decision.** **BLOCKED-PD-3.** The choice between Master wording
 (“findings have owners and dispositions”) and ROADMAP wording (“all
@@ -387,6 +403,76 @@ crafted, few-hundred-deep expression, and the abort is loud.
 
 **Revisit when:** PD-11 is revisited (a freeze-lift ADR would carry the depth
 counter + diagnostic), or any escalation trigger above is observed.
+
+## PD-3 Addendum (Phase 12H, 2026-12-26): PD-3 signed
+
+**Decision (owner-approved, 2026-12-26, Phase 12H session).** PD-3 —
+the security-disposition standard — is **SIGNED**. This closes
+`BLOCKED-PD-3`, which had held plan §7.1 criterion 5 ("security register
+complete") at *not met by construction* since 12B. The signing removes the
+construction blocker; it does **not** auto-close any individual finding —
+each finding is judged against the standard below by 12H's audit and is
+recorded in `docs/release/SECURITY_REVIEW.md`.
+
+**The signed standard (recorded verbatim as handed down).**
+
+Every security finding must carry:
+
+- ID (stable cross-report)
+- Severity: Critical | High | Medium | Low | Info
+- Owner component (crate / workflow / doc)
+- Disposition: Fixed | Documented limitation | Accepted residual risk
+  (owner sign-off) | BLOCKED | Deferred
+- Residual-risk statement (required for Accepted residual risk /
+  Documented limitation / Deferred)
+- Next action with acceptance criteria + owner + milestone
+- RC-blocking? (yes | no)
+- Expiry / revisit criterion (required for Accepted residual risk and
+  Documented limitation)
+
+Rules:
+
+- Critical/High: MUST be Fixed, OR Accepted residual risk with
+  explicit owner sign-off (name + date + compensating controls +
+  revisit criterion) — otherwise RC blocked.
+- Medium/Low: may be Documented limitation (with expiry / revisit) or
+  Deferred to a named next cycle — otherwise RC-blocking if it carries
+  soundness impact or secret exposure.
+- Info: recorded for traceability, no RC blocker.
+- Owner sign-off (this record): the standard above is accepted. Any
+  Critical/High item 12H's audit finds unmet by these rules → RC
+  blocked; 12H lists them. Any Critical/High item marked "Accepted
+  residual risk" must include an explicit owner approval line in the
+  report (`Owner-approved PD-3-R<N>: <ID>, <compensating controls>,
+  <revisit condition>`). No silent acceptance.
+
+**Consequences.**
+
+1. Plan §7.1 criterion 5 is now decidable on its evidence. The 12H audit
+   result (`docs/release/SECURITY_REVIEW.md`, lifted from the 12D register
+   plus the 12B/12C/12E items) is: **zero Critical findings; no High
+   finding remains as an accepted residual risk** — `F-12D-05` (High) was
+   fixed in 12D with a regression test, and the `nexa fmt` finding
+   (High / RC-BLOCKER, PD-10) was fixed fail-closed in 12B. No
+   `Owner-approved PD-3-R<N>` line is required by the current register,
+   and none is fabricated.
+2. `BLOCKED-PD-3` is closed. The interim 12B principle is superseded by
+   the signed standard; where they differ, the signed standard governs.
+3. **Not resolved by this addendum:** `BLOCKED-PD-9` (devices/macOS/
+   Windows), `BLOCKED-PD-11` (freeze-lift; 12E-2 stays blocked),
+   `F-12D-04` (Medium, kept by PD-14), `OQ-EDT-01` (OPEN, mitigated
+   fail-closed), `OQ-PKG-02`'s operator-facing consequences are unchanged.
+   12E-2 remains blocked; PD-11 stands.
+4. The signing is a **disposition standard**, not a certification, and it
+   creates no compliance claim (12D §11.4 stands).
+5. Revisit: at the post-RC security review, or sooner if a Critical/High
+   residual-risk acceptance is ever proposed (that proposal must carry the
+   `Owner-approved PD-3-R<N>` line before it can be recorded).
+
+**Authority:** release owner, Phase 12H session brief, 2026-12-26.
+**Corresponding report notes:** `reports/PHASE_12_12H_REPORT.md` (PD-3
+sign-off section) and `reports/PHASE_12_REPORT.md` (Phase 12 closure,
+§12 Security findings).
 
 ---
 
