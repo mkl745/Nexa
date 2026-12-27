@@ -96,3 +96,75 @@ made on evidence in the closing sections of this report and in
 *(Subsequent sections are appended in the order the steps are executed;
 Hard Gate rule 7 — each step carries code/tests/docs plus its report section
 in one commit.)*
+
+## 4. WS10 — Documentation and onboarding verification (plan §5.7 item 2, R-12)
+
+### 4.1 What was missing and what was created
+
+`docs/guides/` contained only `GETTING_STARTED.md`. The W10 list in the
+Master Prompt and plan §5.7 item 2 requires the set below; it now exists.
+Every document carries a dated status header; every command block is either
+**executed at the Phase 12H head** (marked inline) or explicitly
+**illustrative** (Android steps 2–5; one install line; PATH install;
+`cargo run -p nexa-server`).
+
+| W10 requirement | Delivered at | Evidence / label |
+|---|---|---|
+| Installation guide | `docs/guides/INSTALLATION.md` | build steps executed (nexa binary built and run); PATH install marked illustrative |
+| Quick start | `docs/guides/QUICK_START.md` | `nexa new → check → build → test` executed 2026-12-26 (observed output quoted); the three `nexa run` examples executed |
+| Language tutorial | `docs/guides/LANGUAGE_TUTORIAL.md` | snippets taken from `examples/language/` and `valid_core.nx`; `errors.nx` executed (exit 0) |
+| Compact/Pro comparison | `docs/guides/COMPACT_VS_PRO.md` | both hello files executed; normative ref `COMPACT_PRO_EQUIVALENCE.md` |
+| Compiler architecture | `docs/architecture/COMPILER_ARCHITECTURE.md` (exists, Phase 01 baseline — retained; describes frozen design) | spot-checked; statements remain accurate (design doc, not behaviour claim) |
+| Runtime documentation | `docs/runtime/RUNTIME_API.md`, `PROFILES.md`, `ASYNC_MODEL.md` (exist) | spot-checked; its limits section is current (pending futures unsupported) |
+| Backend tutorial | `docs/guides/BACKEND_TUTORIAL.md` | `nexa build --emit c` executed (4,439-line C11 out); `nexa-server` sample documented with its non-executed commands marked as such |
+| Android tutorial | `docs/guides/ANDROID_TUTORIAL.md` | generator step **executed** (`gen_android_app` → 21-file scaffold listed); cross-compile/APK/emulator marked CI-only; no device claim |
+| Interop guide | `docs/guides/INTEROP_GUIDE.md` | `mathkit/run.sh --check` re-run at the 12H head: `ALL INTEROP CHECKS PASSED`; `c_caller/run.sh` re-run: `add=42, scale=6,-8, checksum=2282810` — identical to 12G |
+| Package management | `docs/guides/PACKAGE_MANAGEMENT.md` | task-oriented; normative ref `docs/tooling/PACKAGE_MANAGER.md`; PD-13 (OQ-PKG-02 resolved) stated |
+| Troubleshooting | `docs/guides/TROUBLESHOOTING.md` | fmt refusal **executed** (exit 1, untouched file); plugin `E0846` **executed**; `E0920` on no-main fixture **executed**; rest cited from 12D/12E/12F records |
+| FAQ | `docs/guides/FAQ.md` | no executable claims; links verified by the docs link gate (273 md / 0 broken) |
+| Migration/versioning guide | `docs/guides/MIGRATION.md` | aligns with `COMPATIBILITY_STRATEGY.md` §2; migrate CLI surface checked against `nexa --help` |
+| Contribution guide | `CONTRIBUTING.md` (exists, retained) | — |
+| Security policy | `SECURITY.md` (exists, retained) | — |
+
+### 4.2 Examples: tested vs labelled illustrative (the W10 rule)
+
+Executed 2026-12-26 at the 12H start commit (Rust 1.97.0 debug build;
+commands quoted in the guides):
+
+- `nexa new hello` → `check` → `build` → `test` → `run` — green; binary
+  under `target/debug/x86_64-unknown-linux-gnu/hello`
+- `nexa run examples/language/hello_compact.nx` / `hello_pro.nx` — both print `Nexa`
+- `nexa run examples/native/01_hello.nx` — prints `Hello from native Nexa!`
+- `examples/interop/mathkit/run.sh --check` — ALL INTEROP CHECKS PASSED
+- `examples/interop/c_caller/run.sh` (`NEXA=…`) — `add=42`, `scale=6,-8`, `checksum=2282810`
+- `nexa build … --emit c` — Backend-0 emission verified
+- `nexa fmt` on a commented file — refusal, exit 1 (PD-10 behaviour)
+- `nexa plugin list` (default features) — `E0846` fail-closed
+- `nexa new` output tree + `nexa doctor` — all checks passed (gdb/perf absences reported as optional)
+- `gen_android_app` example — 21-file Android scaffold generated and listed
+- `nexa targets` / `nexa --help` — outputs quoted verbatim in the guides
+
+Labelled illustrative (never executed here, marked in-document): PATH
+install line in INSTALLATION.md; `cargo run -p nexa-server -- …` lines
+(sample documented from source; tests run in CI); Android tutorial steps
+2–5 (no SDK/NDK/KVM); `cargo run` commands that need a phone/emulator.
+
+### 4.3 Documentation defects found and fixed in this step
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| **12H-D-01** | Low (claim accuracy) | `docs/specification/PERFORMANCE_TARGETS.md` §2 marked `HW-DEV-LOW` as "matches current sandbox … **Yes**" — false under PD-12 (sandbox is `SB-2C4G`); the 12F/12G handoff H-2 | **Fixed** — row corrected; dated correction note added below the table; no other §2/§4 rows changed |
+| **12H-D-02** | Info | README "Documentation map" omitted the new guides and said "ADR-0029" while the tree holds ADR-0046 | **Fixed** — map rewritten (guides, support-scope pointer, ADR range) |
+| **12H-D-03** | Info | README quick-start pointed only at `GETTING_STARTED.md`; no installation guide existed | **Fixed** — quick start now points at QUICK_START/INSTALLATION; README Status paragraph intentionally deferred to the closing step (it must state the final verdict) |
+| **12H-D-04** | Info | CHANGELOG had no record of the onboarding set | **Fixed** — `[Unreleased] Added` entry added (verdict-independent) |
+
+### 4.4 Explicit non-claims
+
+No guide claims physical-device Android, macOS, Windows, iOS, WASI
+execution, a public registry, signed binaries, or cross-hardware
+reproducibility. `docs/guides/ANDROID_TUTORIAL.md` and
+`INSTALLATION.md` say "no publication" in terms. The Android compiler
+target stays `planned`.
+
+Docs gate re-run locally before this commit: **273 markdown files,
+0 broken relative links** (the `ci.yml` link check logic, unmodified).

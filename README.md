@@ -49,8 +49,10 @@ cd hello
 
 Run the language examples with `nexa run examples/language/hello_compact.nx`
 (and `hello_pro.nx`), and the interop matrix with
-`examples/interop/mathkit/run.sh --check`. See `docs/guides/GETTING_STARTED.md`
-for a longer walkthrough and `docs/tooling/CLI.md` for the full CLI.
+`examples/interop/mathkit/run.sh --check`. See `docs/guides/QUICK_START.md`
+for a verified five-minute path, `docs/guides/INSTALLATION.md` for setup
+details, `docs/guides/GETTING_STARTED.md` for the longer walkthrough, and
+`docs/tooling/CLI.md` for the full CLI.
 
 ## Repository layout
 
@@ -67,10 +69,13 @@ for a longer walkthrough and `docs/tooling/CLI.md` for the full CLI.
 
 ## Documentation map
 
-- Specifications: `docs/specification/` (language, type system, memory model, …)
-- Architecture: `docs/architecture/`
-- Decisions: `docs/decisions/` (ADR-0001 … ADR-0029)
-- Known limitations: `docs/release/KNOWN_LIMITATIONS.md`
+- Installation: `docs/guides/INSTALLATION.md` · Quick start: `docs/guides/QUICK_START.md`
+- Language tutorial: `docs/guides/LANGUAGE_TUTORIAL.md` · Surfaces: `docs/guides/COMPACT_VS_PRO.md`
+- Specification: `docs/specification/` (language, type system, memory model, equivalence, …)
+- Architecture: `docs/architecture/` · Backend/Android/interop tutorials: `docs/guides/`
+- Decisions: `docs/decisions/` (ADR-0001 … ADR-0046)
+- More guides: `docs/guides/` — package management, troubleshooting, FAQ, migration
+- Known limitations: `docs/release/KNOWN_LIMITATIONS.md` · Support scope: `docs/release/SUPPORTED_FEATURES.md`
 - Contributing: `CONTRIBUTING.md` · Security: `SECURITY.md` · Changelog: `CHANGELOG.md`
 
 ## License

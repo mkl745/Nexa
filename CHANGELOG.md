@@ -7,6 +7,12 @@ pre-release (0.1.0); per-phase engineering records live in `reports/`.
 
 ### Added
 
+- Onboarding set for Phase 12H (W10): `docs/guides/INSTALLATION.md`,
+  `QUICK_START.md`, `LANGUAGE_TUTORIAL.md`, `COMPACT_VS_PRO.md`,
+  `BACKEND_TUTORIAL.md`, `ANDROID_TUTORIAL.md`, `INTEROP_GUIDE.md`,
+  `PACKAGE_MANAGEMENT.md`, `TROUBLESHOOTING.md`, `FAQ.md`, `MIGRATION.md`.
+  Every command shown was executed at the Phase 12H head where possible;
+  the remainder is labelled illustrative in the documents themselves.
 - Root project documentation required by the Master Prompt contract §14:
   `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE`,
   `docs/testing/`, `docs/guides/` (hygiene F-08).
