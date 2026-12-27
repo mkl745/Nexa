@@ -4,6 +4,10 @@
 //! directly, so they remain independent of the temporary user-enum codegen
 //! gate. Generated C runs with ASan, UBSan, and LSan enabled; `Probe::drop`
 //! writes one marker per destructor call for an exact-drop assertion.
+//!
+//! Phase 13A (13A-impl-1, ADR-0047) extended this matrix with nested and
+//! remainder shapes. The added cases are evidence-only: they lock in the
+//! bounded ADR-0034 contract and exercise no new compiler behavior.
 
 use std::fs;
 use std::path::PathBuf;
@@ -249,6 +253,266 @@ fn main() -> () {
     consume_result_probe(probe_result_err)
 }
 "#;
+
+/// Shared harness for the Phase 13A (ADR-0047) evidence fixtures: compile at
+/// O0 and O2, link and run under ASan/UBSan with the leak detector enabled,
+/// and require an exact `Probe::drop` marker sequence on stdout.
+fn run_extended_matrix_case(source: &str, expected_stdout: &str, label: &str) {
+    let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "nexa_enum_match_ext_{}_{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("create sanitizer fixture directory");
+    for (opt_label, opt_level) in [("o0", OptLevel::O0), ("o2", OptLevel::O2)] {
+        let output = directory.join(format!("enum_match_ext_{opt_label}"));
+        let compiled = compile_source(source, output.clone(), opt_level);
+        C11Backend
+            .emit_and_link(&compiled.verified, &compiled.sources, &compiled.options)
+            .unwrap_or_else(|error| {
+                panic!("sanitized {opt_label} {label} fixture must compile and link: {error:?}")
+            });
+        let run = Command::new(&output)
+            .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+            .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+            .output()
+            .unwrap_or_else(|error| panic!("run sanitized {opt_label} {label} fixture: {error}"));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success(),
+            "sanitized {opt_label} {label} fixture failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            stdout, expected_stdout,
+            "{label} must account for every Probe exactly once at {opt_label}"
+        );
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
+const NESTED_ENUM_MATRIX: &str = r#"
+use std::console::write;
+
+struct Probe { id: I32 }
+
+impl Drop for Probe {
+    fn drop(mut self) -> () {
+        let ignored = write("D")
+    }
+}
+
+fn nested_ok_binding(take value: Option<Result<Probe, I32>>) -> () {
+    match value {
+        Some(Ok(p)) => { let owned: Probe = p; },
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn nested_inner_wildcard(take value: Option<Result<Probe, I32>>) -> () {
+    match value {
+        Some(Ok(_)) => (),
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn nested_outer_wildcard(take value: Option<Result<Probe, I32>>) -> () {
+    match value {
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn main() -> () {
+    let binding: Option<Result<Probe, I32>> = Some(Ok(Probe { id: 11 }))
+    nested_ok_binding(binding)
+    let wildcard_inner: Option<Result<Probe, I32>> = Some(Ok(Probe { id: 12 }))
+    nested_inner_wildcard(wildcard_inner)
+    let wildcard_inner_err: Option<Result<Probe, I32>> = Some(Err(7))
+    nested_inner_wildcard(wildcard_inner_err)
+    let wildcard_outer: Option<Result<Probe, I32>> = Some(Ok(Probe { id: 13 }))
+    nested_outer_wildcard(wildcard_outer)
+    let wildcard_outer_err: Option<Result<Probe, I32>> = Some(Err(9))
+    nested_outer_wildcard(wildcard_outer_err)
+}
+"#;
+
+#[test]
+fn nested_enum_remainders_drop_exactly_once_at_o0_and_o2() {
+    run_extended_matrix_case(
+        NESTED_ENUM_MATRIX,
+        "DDD",
+        "nested enum-in-enum remainder matrix",
+    );
+}
+
+const TWO_LEVEL_RESULT_OPTION_MATRIX: &str = r#"
+use std::console::write;
+
+struct Probe { id: I32 }
+
+impl Drop for Probe {
+    fn drop(mut self) -> () {
+        let ignored = write("D")
+    }
+}
+
+fn two_level_ok_binding(take value: Result<Option<Probe>, I32>) -> () {
+    match value {
+        Ok(Some(p)) => { let owned: Probe = p; },
+        Ok(_) => (),
+        Err(_) => (),
+    }
+}
+
+fn two_level_wildcard(take value: Result<Option<Probe>, I32>) -> () {
+    match value {
+        Ok(Some(_)) => (),
+        Ok(_) => (),
+        Err(_) => (),
+    }
+}
+
+fn main() -> () {
+    let bound: Result<Option<Probe>, I32> = Ok(Some(Probe { id: 21 }))
+    two_level_ok_binding(bound)
+    let wildcarded: Result<Option<Probe>, I32> = Ok(Some(Probe { id: 22 }))
+    two_level_wildcard(wildcarded)
+    let wildcard_err: Result<Option<Probe>, I32> = Err(31)
+    two_level_wildcard(wildcard_err)
+    let empty: Result<Option<Probe>, I32> = Ok(None)
+    two_level_ok_binding(empty)
+}
+"#;
+
+#[test]
+fn two_level_result_option_match_drops_exactly_once_at_o0_and_o2() {
+    run_extended_matrix_case(
+        TWO_LEVEL_RESULT_OPTION_MATRIX,
+        "DD",
+        "combined Result<Option<Probe>> two-level matrix",
+    );
+}
+
+const WILDCARD_CUSTOM_DROP_MATRIX: &str = r#"
+use std::console::write;
+
+struct Probe { id: I32 }
+struct HolderD { probe: Probe, tag: I32 }
+
+impl Drop for Probe {
+    fn drop(mut self) -> () {
+        let ignored = write("D")
+    }
+}
+
+fn nested_struct_wildcard(take value: Option<Result<HolderD, I32>>) -> () {
+    match value {
+        Some(Ok(_)) => (),
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn outer_struct_wildcard(take value: Option<HolderD>) -> () {
+    match value {
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn main() -> () {
+    let nested: Option<Result<HolderD, I32>> = Some(Ok(HolderD { probe: Probe { id: 31 }, tag: 1 }))
+    nested_struct_wildcard(nested)
+    let outer: Option<HolderD> = Some(HolderD { probe: Probe { id: 32 }, tag: 2 })
+    outer_struct_wildcard(outer)
+    let nested_err: Option<Result<HolderD, I32>> = Some(Err(41))
+    nested_struct_wildcard(nested_err)
+}
+"#;
+
+#[test]
+fn wildcard_remainder_custom_drop_field_drops_exactly_once_at_o0_and_o2() {
+    run_extended_matrix_case(
+        WILDCARD_CUSTOM_DROP_MATRIX,
+        "DD",
+        "wildcard remainder with a custom-Drop field",
+    );
+}
+
+const NESTED_GUARD_MATRIX: &str = r#"
+use std::console::write;
+
+struct Probe { id: I32 }
+
+impl Drop for Probe {
+    fn drop(mut self) -> () {
+        let ignored = write("D")
+    }
+}
+
+fn nested_guard_failure(take value: Option<Option<Probe>>, take accept: Bool) -> () {
+    match value {
+        Some(Some(p)) if accept => { let owned: Probe = p; },
+        Some(Some(p)) => { let owned: Probe = p; },
+        Some(_) => (),
+        None => (),
+    }
+}
+
+fn main() -> () {
+    let rejected: Option<Option<Probe>> = Some(Some(Probe { id: 41 }))
+    nested_guard_failure(rejected, false)
+    let accepted: Option<Option<Probe>> = Some(Some(Probe { id: 42 }))
+    nested_guard_failure(accepted, true)
+}
+"#;
+
+#[test]
+fn nested_guard_failure_preserves_scrutinee_at_o0_and_o2() {
+    run_extended_matrix_case(
+        NESTED_GUARD_MATRIX,
+        "DD",
+        "nested guard failure/scrutinee preservation matrix",
+    );
+}
+
+const BORROWED_DERIVED_VIEW_MATRIX: &str = r#"
+fn used_in_arm(borrow value: Option<String>) -> () {
+    match value {
+        Some(payload) => { let view: borrow String = payload; let again: borrow String = view; },
+        None => (),
+    }
+}
+
+fn borrowed_scrutinee_two_matches(borrow value: Option<String>) -> I32 {
+    match value {
+        Some(payload) => { let view: borrow String = payload; },
+        None => (),
+    }
+    match value {
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+fn main() -> () {
+    let borrowed: Option<String> = Some(String::from("borrow-me"))
+    used_in_arm(borrowed)
+    let twice: I32 = borrowed_scrutinee_two_matches(borrowed)
+}
+"#;
+
+#[test]
+fn borrowed_derived_view_uses_and_scrutinee_reusable_at_o0_and_o2() {
+    run_extended_matrix_case(
+        BORROWED_DERIVED_VIEW_MATRIX,
+        "",
+        "borrowed derived view and scrutinee reuse matrix",
+    );
+}
 
 #[test]
 fn option_result_match_matrix_is_sanitizer_clean_with_exact_drops() {

@@ -27,7 +27,12 @@ made. This is not a general partial-move/reinitialization proof: non-enum
 partial moves, general dynamic-index/dereference overlap, reassignment through
 projections, and user-`Drop` partial moves remain outside the verified P0.1
 contract. State-operation enum/partial-move E0920 gates remain in place; see
-`docs/release/KNOWN_LIMITATIONS.md` and ADR-0034.
+`docs/release/KNOWN_LIMITATIONS.md` and ADR-0034. Phase 13A (ADR-0047,
+2026-12-27) widened the differential-test coverage of this contract to nested
+enum-in-enum remainder shapes (binding arm, inner/outer wildcard, guarded
+nesting) without changing this contract, the path proof, any gate, or this
+section's normative content; see
+`reports/PHASE_13_13A_IMPL_1_REPORT.md`.
 
 ## 2. Borrowing and exclusivity
 

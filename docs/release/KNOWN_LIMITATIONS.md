@@ -409,6 +409,22 @@ Verified behavior:
   wildcard/partial cleanup. Generated C is run at O0 and O2 under ASan/UBSan
   with LSan enabled; the custom `Probe::drop` counter asserts exactly six drops
   in both matrices.
+- **Phase 13A (13A-impl-1, ADR-0047, 2026-12-27) extended this evidence**
+  with nested and remainder shapes, without changing any gate or the
+  bounded contract: nested enum-in-enum owned matches whose remainders carry
+  a custom-`Drop` `Probe` (binding arm, inner wildcard arm and outer wildcard
+  arm; `Option<Result<Probe, I32>>`), a combined `Result<Option<Probe>>`
+  two-level owned match dropping each level's remainder exactly once, a
+  custom-`Drop` field inside a wildcard remainder of a nested enum
+  (`Option<Result<HolderD, I32>>` with `HolderD { probe: Probe, .. }`, plus the
+  `Option<HolderD>` top-level wildcard), a nested guard whose failure edge
+  preserves the owned scrutinee (success and failure arms both bind `p` and
+  drop it exactly once, `Option<Option<Probe>>`), and a borrowed match whose
+  payload-derived views are used inside the arm with the scrutinee reusable
+  by a later match. All added fixtures run at O0 and O2 under ASan/UBSan with
+  LSan enabled and assert exact `Probe::drop` counts; the pre-existing matrix
+  and its `DDDDDD` assertion are unchanged. See
+  `reports/PHASE_13_13A_IMPL_1_REPORT.md`.
 
 The verified boundary is deliberately narrower than a general move/drop-flag
 system. The new path proof covers statically selected enum-pattern projections;
