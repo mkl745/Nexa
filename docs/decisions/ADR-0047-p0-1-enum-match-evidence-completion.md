@@ -1,7 +1,11 @@
 # ADR-0047: P0.1 — Evidence Completion and Fence Ratification for Bounded Enum-Match Ownership (13A)
 
-- **Status:** Proposed (2026-12-26). Acceptance is authorized **only** inside the 13A-impl-1 session, for this debt only. Nothing in this file authorizes any implementation change before that session.
+- **Status:** Accepted for 13A-impl-1 / P0.1 only (2026-12-27), by owner
+  authorization recorded in the 13A-impl-1 session brief. The Proposed →
+  Accepted transition applies to this item only; ADR-0048, ADR-0049 and
+  ADR-0050 remain Proposed until their own 13A-impl sessions.
 - **Date:** 2026-12-26
+- **Status transition:** Proposed → Accepted (2026-12-27), by explicit owner authorization in the 13A-impl-1 session brief.
 - **Decision owners:** Compiler Core maintainers
 - **Related:** ADR-0034 (Accepted, P0.1 only), ADR-0037, ADR-0038, ADR-0050; `docs/compiler/CORE_DEBT_PLAN.md`; `docs/specification/MEMORY_MODEL.md` §§1, 1.1; `docs/release/KNOWN_LIMITATIONS.md` (P0.1 section); `reports/PHASE_10_5B_REPORT.md`; `reports/PHASE_12_12E_REPORT.md` §4; `docs/architecture/PHASE_13_13A_DESIGN.md`.
 
