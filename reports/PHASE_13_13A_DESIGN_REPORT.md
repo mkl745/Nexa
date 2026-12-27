@@ -264,6 +264,13 @@ published artifacts.
   carrying all deliverables in §14, per the per-step docs+report-in-one-commit
   gate); pushed to `origin/arena/7debe82d-nexa`; no force-push; no history
   rewrite; RC tag untouched.
-- CI at this head: observed via `gh pr checks 49` after push (result recorded
-  in the session handoff; if unobserved, reported as committed-only rather
-  than rounded up).
+- CI at this head (`69bb20d`, `arena/7debe82d-nexa`): **green, observed after
+  push** — `gh pr checks 49` exit 0; `Nexa CI` run `52140879883`
+  (`completed/success`), `Nexa Release Gates` run `52140880069`
+  (`completed/success`); Android 9G Integration run `52140884777`
+  `completed/success`; `OQ-1 Rust Toolchain Provisioning Gate` pass;
+  `Sanitizers (generated-C ASan/UBSan/LSan harnesses)` pass; `Supply chain`
+  and `Reproducibility` pass; `OQ-3 Android NDK r30 Experiment 9A` skipping
+  (by design, not a failure).
+- This CI-record update is a docs-only follow-up commit; no deliverable
+  content changed (§§1–17 unchanged in substance).
