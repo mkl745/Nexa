@@ -1,7 +1,11 @@
 # ADR-0049: P0.3 — Partial (Static-Field) Moves Out of Closure-Environment Captures (13A)
 
-- **Status:** Proposed (2026-12-26). Acceptance is authorized **only** inside the 13A-impl-3 session, for this debt only. Nothing in this file authorizes any implementation change before that session.
+- **Status:** Accepted for 13A-impl-3 / P0.3 only (2026-12-27), by owner
+  authorization recorded in the 13A-impl-3 session brief. The Proposed →
+  Accepted transition applies to this item only; ADR-0050 (P0.2) remains
+  Proposed until its own 13A-impl session.
 - **Date:** 2026-12-26
+- **Status transition:** Proposed → Accepted (2026-12-27), by explicit owner authorization in the 13A-impl-3 session brief.
 - **Decision owners:** Compiler Core and UI runtime maintainers
 - **Related:** ADR-0036 (Accepted, P0.3 only), ADR-0037 (P1.1), ADR-0048 (P1.1 reinitialization), ADR-0047 (P0.1), ADR-0050 (P0.2); `docs/ui/STATE_MODEL.md`; `docs/specification/MEMORY_MODEL.md` §§1, 4; `reports/PHASE_10_5D_REPORT.md`; `reports/PHASE_12_12E_REPORT.md` §4; `docs/architecture/PHASE_13_13A_DESIGN.md`.
 
