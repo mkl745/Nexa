@@ -165,6 +165,13 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
 - **Non-goals.** No language feature work; no PD-2 wholesale claim; no
   partial-credit milestone marked "done".
 - **Status risk.** `BLOCKED-PD-11` until the freeze-lift ADRs are approved.
+- **13A design (design + ADR drafts only, 2026-12-26).**
+  `docs/architecture/PHASE_13_13A_DESIGN.md` records the per-debt design, the
+  four Proposed ADR drafts (ADR-0047…ADR-0050), the execution order
+  (13A-impl-1..4) and the binding handoff rules. No 13A-impl work and no ADR
+  acceptance is authorized by that document or by the drafts; acceptance
+  happens per debt inside its own 13A-impl session. (Additive clarity
+  pointer; no technical change to this section.)
 
 ### 13B — Backend scale (Priority 1)
 
