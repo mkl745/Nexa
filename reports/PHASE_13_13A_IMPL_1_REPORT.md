@@ -236,14 +236,19 @@ None resolved, narrowed, reworded or scheduled by this session — including
 | Commit | Content |
 |---|---|
 | `1f7edbb` | 13A-impl-1: accept ADR-0047 (P0.1) — docs-only, 1 file |
-| this commit | 13A-impl-1: extended P0.1 evidence matrix + docs + this report (code/tests/docs + report in one commit, per the per-step gate) |
+| `8bee158` | 13A-impl-1: extended P0.1 evidence matrix + docs + this report (code/tests/docs + report in one commit, per the per-step gate) |
 
 Push: `origin/arena/7debe82d-nexa` (no force-push; no history rewrite; no
-tag; RC untouched). CI at this head recorded after push in the handoff (and,
-if green, in a follow-up docs-only CI-record commit, as with the design
-session); `gh pr checks 49` remains the observational gate — PR #49 stays
-OPEN (merge is an owner action); W11-G4 (branch protection) remains an
-owner action, unverifiable here.
+tag; RC untouched). CI at `8bee158`: **green, observed after push** —
+`gh pr checks 49` exit 0; `Nexa CI` run `52157791915` (`completed/success`),
+`Nexa Release Gates` run `52157791909` (`completed/success`), `Android 9G
+Integration` run `52157791936` (`completed/success`); `Sanitizers`,
+`Reproducibility`, `Supply chain`, `MSRV floor (1.97.0)`, `Docs, Links`
+all pass; `OQ-3 Android NDK r30 Experiment 9A` skipping (by design).
+PR #49 stays OPEN (merge is an owner action); W11-G4 (branch protection)
+remains an owner action, unverifiable here. This CI-record update is a
+docs-only follow-up commit; no deliverable content changed (§§1–13 unchanged
+in substance).
 
 ## 12. Handoff to 13A-impl-2 (P1.1 — ADR-0048), and stop
 
