@@ -134,6 +134,14 @@ Frozen allowlist: **None** — and none was consumed; `nexa-parser`,
 `nexa-sema`, `nexa-hir`, and `nexa-mir/src/ir.rs` are byte-identical to
 their pre-session state (`git diff --stat` empty for those paths).
 
+Two follow-up edits landed **after** `9ce5763`'s CI exposed failures (see
+§11; recorded here because they are outside the ADR's recorded allowlist):
+`compiler/nexa-codegen-c/src/emit.rs` — two `clippy::needless_borrow` call
+sites in `emit_partial_drop_leaves_prefix` (mechanical, no semantic change),
+and `docs/release/UI_CAPABILITY_INVENTORY.md` — mandatory Phase 12G gate
+sync (UI-03 row, `KNOWN_LIMITATIONS.md` stays the source of truth). No
+frozen-stage path, dependency, gate or fence was touched by either.
+
 **Report-path variance (recorded, not silent):** the accepted ADR's
 allowlist names `reports/PHASE_13_13A2_P1_1_REPORT.md`; the 13A-impl-2
 session brief (the owner's authorization channel) mandates
@@ -311,6 +319,14 @@ unchanged), `OQ-EDT-01/02`, `OQ-PLG-*`, `OQ-A11Y-*`, `OQ-REC-*`,
 
 - `KNOWN_LIMITATIONS.md`: P1.1 entry only (new dated bullet + in-entry
   correction of the stale "writes overlap remains invalid" sentence).
+- `UI_CAPABILITY_INVENTORY.md`: **mandatory gate sync, recorded — not an
+  authorized scope item.** The `test_ui_inventory_check.py` /
+  `ui_inventory_check.py --check` (Phase 12G) requires every Phase 09/10/10.5
+  section's inventory row to declare the exact live bullet count. The new
+  P1.1 entry bullet was placed inside the Phase 09 9B.1e-impl-b section, so
+  UI-03's count went 10 → 11 and the enumeration was renumbered
+  (the new reinit bullet is item 4). The gate now passes locally
+  (`UI inventory OK: 13 section(s), 89 bullet(s)`). No other row changed.
 - `MEMORY_MODEL.md`: §1.1 additive note only.
 - `SECURITY_REVIEW.md`, `UNSAFE_INVENTORY.md`, `COMPATIBILITY_MATRIX.md`,
   `CORE_DEBT_PLAN.md`: unchanged (no new finding; no `unsafe`; no gate
@@ -339,12 +355,17 @@ unchanged), `OQ-EDT-01/02`, `OQ-PLG-*`, `OQ-A11Y-*`, `OQ-REC-*`,
 
 - `cargo fmt --check -p nexa-mir -p nexa-codegen-c` (1.97.0): **clean**
   (two formatting nits introduced in-session were reformatted before this
-  report was written).
+  report was written; fmt re-verified after the clippy fix).
+- `cargo clippy --workspace --all-targets -- -D warnings` (1.97.0):
+  **clean after fix** — this session's first committed code carried two
+  `clippy::needless_borrow` errors in `emit_partial_drop_leaves_prefix`
+  (passing `&leaf` where `leaf` suffices, both call sites). Both call
+  sites were changed to `leaf`; the full workspace clippy then finished
+  with `-D warnings` clean (25.4s). The 1.100.1 CI gate reported the
+  identical two lints (see §11) and was not re-run locally — the
+  PyPI-provisioned 1.100.1 prefix carries no `clippy-driver`; the fix is
+  lint-mechanical and identical on both channels.
 - Frozen crates: not in scope; untouched.
-- MSRV floor clippy (`-D warnings`) is enforced by CI; it was not re-run
-  locally this session (scratch disk was occupied by the two toolchain
-  prefixes and the two target dirs); the observed CI result is recorded in
-  §11/§ CI-record.
 
 ## 11. Commits and CI record
 
@@ -354,17 +375,41 @@ unchanged), `OQ-EDT-01/02`, `OQ-PLG-*`, `OQ-A11Y-*`, `OQ-REC-*`,
 | `8bee158` | 13A-impl-1: impl + docs + report |
 | `b351338` | 13A-impl-1: CI-record docs-only follow-up |
 | `f42ded7` | 13A-impl-2: accept ADR-0048 (P1.1) — docs-only |
-| (this commit) | 13A-impl-2: impl + tests + docs + this report |
+| `9ce5763` | 13A-impl-2: impl + tests + docs + this report |
+| (this commit) | 13A-impl-2: CI-failure fix — needless_borrow (`emit.rs`) + UI-03 inventory sync (`UI_CAPABILITY_INVENTORY.md`) + this §11 record |
+
+**Observed CI (check-runs API, per head):**
+
+- `b351338` (pre-13A-impl-2 head): all `pass` (`OQ-3` skipping by design);
+  PR #49 `gh pr checks` exit 0.
+- `f42ded7` (ADR acceptance, docs-only): **all 27 check-runs succeed**
+  (MSRV floor, OQ-1/`1.100.1`, Docs+Spikes, Interop, Reproducibility,
+  Sanitizers, SBOM, Supply chain, Workflow hygiene, Android 9G build/APK,
+  Canvas/input jobs, `Docs, Links`; `OQ-3` skipped by design in both
+  events). Observed after push via the check-runs API.
+- `9ce5763` (impl-2): **3 failures, all attributable to the impl-2 commit,
+  all fixed in the follow-up commit above:**
+  - `MSRV floor (1.97.0)` — `clippy::needless_borrow` × 2 at
+    `emit.rs:2601/2602` (`-D warnings`); unit tests were skipped (step
+    dependency) but the workspace compiles.
+  - `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` — identical two
+    `clippy::needless_borrow` errors at the same lines.
+  - `Docs, Links & Phase 1-2 Spikes` — the UI-03 bullet-count drift
+    recorded in §9 (10 → 11 required after the P1.1 bullet landed).
+  - Everything else on `9ce5763` passed: Android 9G build/APK, all Canvas
+    pixel/input jobs, Interop, Reproducibility, Sanitizers, SBOM, Supply
+    chain, Workflow hygiene.
+  Both clippy annotations were read via the checks API
+  (`annotations_level=failure`); the Docs failure was reproduced locally
+  with `tools/release/ui_inventory_check.py --check`.
+- This follow-up commit: push-triggered CI observed in a docs-only
+  follow-up commit appended after it lands (impl-1 pattern). The report
+  file this section lives in is edited in this commit; the observed result
+  for the follow-up commit is recorded in the next docs-only commit.
 
 Push: `origin/arena/7debe82d-nexa` (no force-push; no history rewrite; no
 tag; RC untouched). `gh pr checks 49` must report `pass` for merge
 consideration, but PR #49 stays OPEN; merge is an owner action.
-CI was observed green at `b351338` (PR #49 checks all `pass`, `OQ-3`
-skipping by design) at the time of this report's commit; the `f42ded7`
-push runs (triggered at push time) were in progress and had not yet
-concluded. The observed result for `f42ded7`, and the observed result for
-this commit, are appended to this report in a docs-only follow-up commit,
-as in impl-1.
 
 ## 12. Handoff to 13A-impl-3 (P0.3 — ADR-0049), and stop
 

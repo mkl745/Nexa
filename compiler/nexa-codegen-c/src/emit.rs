@@ -2598,8 +2598,8 @@ impl<'a> CEmitter<'a> {
             if !leaf_path.starts_with(prefix) {
                 continue;
             }
-            let flag = self.partial_drop_flag_expr(f, local, &leaf);
-            let place = Self::partial_drop_leaf_place(local, &leaf);
+            let flag = self.partial_drop_flag_expr(f, local, leaf);
+            let place = Self::partial_drop_leaf_place(local, leaf);
             let value = self.emit_place(f, &place);
             let _ = writeln!(self.out, "{indent}if ({flag}) {{");
             let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({value}));", leaf.ty.0);
