@@ -168,3 +168,84 @@ target stays `planned`.
 
 Docs gate re-run locally before this commit: **273 markdown files,
 0 broken relative links** (the `ci.yml` link check logic, unmodified).
+
+## 5. WS11 — GitHub Actions release gates verification (plan §5.7; Master W11)
+
+**Constraint respected:** no workflow is enabled, renamed, or widened in this
+step; nothing publishes, tags or signs (PD-6); `release-gates.yml` outputs
+evidence "CI artifact, not a release" and says so in its own header. The
+audit below is read-only.
+
+### 5.1 Suggested release gates (Master W11) vs what actually exists
+
+| WS11 gate (suggested) | Where it lives | Verdict |
+|---|---|---|
+| Formatting & lint | `ci.yml` `msrv-floor-1-97` (fmt scoped gate + `clippy -D warnings`, 1.97.0) and `ci.yml` `rust-toolchain-gate` (fmt scoped gate + clippy `-D warnings`, 1.100.1 + rustfmt/clippy components pinned) | **present** (two toolchains); fmt gate is scoped by policy (frozen crates + vendor excluded — policy record in `KNOWN_LIMITATIONS.md`) |
+| Build & test matrix | `ci.yml` OQ-1 (1.100.1: build, test incl. doctests, package CLI smoke) + MSRV floor (1.97.0: tests); Interop job | **present, single OS** (ubuntu-latest); **no Windows/macOS/iOS legs** — PD-9 (runners absent); matrix is toolchain × gates, not OS |
+| Compiler conformance | Conformance suites ride the workspace test gate (`compiler/nexa-pkg/tests/registry_conformance.rs`, 1.100.1 doctest gate, `docs/specification/CONFORMANCE_TESTS.md`); **no dedicated conformance job** | **partial** — covered by the test gate, not by a named gate; recorded as a gap (§5.3) |
+| Integration tests | OQ-1 package CLI smoke flow (`new` → `check` → `build --locked` → `test` in a temp dir); `nexa-server` API tests run in the workspace gate | **present** |
+| Security & dependency checks | `release-gates.yml` `supply-chain` (cargo audit 0.23.0 pinned + cargo deny 0.22.3 pinned; advisories/licenses/sources/bans) + `workflow-hygiene` (SHA-pin gate, 39 refs) + 12C secret-scan evidence (one-time, `REPRODUCIBLE_BUILDS.md` §8) + `unsafe_inventory.py --check` + `sanitizer_evidence.py --check` + nesting-depth probe corpus | **present**; the secret scan is **not** a standing job (§5.3) |
+| Documentation checks | `ci.yml` `verify-specs-and-spikes`: relative-link check (**273 files → 0 broken, re-verified in 12H**), the 12G/12E gate suite (platform matrix, UI inventory, text probe, unsafe inventory, sanitizer evidence) | **present** |
+| Reproducibility checks | `release-gates.yml` `reproducibility` — two clean builds on one runner, SHA-256 compare; observed green at the 12G head (ledger §8.3 of the 12G report; re-observed on this branch's pushes) | **present, same-host only** — explicitly not an independent rebuild (R3 unverifiable, E15) |
+| Artifact checksums | `release-gates.yml` `sbom-and-checksums` — SHA256SUMS + build-info.txt (source revision, rustc/cargo, epoch) + deterministic CycloneDX SBOM (53 components, byte-identical rerun); uploaded as a CI artifact with 30-day retention | **present (CI artifact only)** — no release artifact exists; PD-1 source-only |
+| Benchmark trend reporting | **absent** — benchmarks are manual harnesses (`benchmarks/run_*.py`); no CI job runs them, no trend is recorded anywhere | **missing** — recorded as a gap (§5.3) |
+| Mobile / emulator verification | `android-9g.yml` — build (API 35+), APK assembly + artifact, API 26/30/31/35 emulator Canvas+input checks; observed 6/6 green at the 12G head | **present, emulator-only** — one observed flake (A-12G-07); no device claim (PD-9) |
+| Sanitizers | `release-gates.yml` `sanitizers` — generated-C ASan/UBSan/LSan harnesses (`nexa-codegen-c`); 12E local ASan/UBSan leg recorded | **present** |
+| Supply-chain hygiene gate | `workflow-hygiene` — SHA pins + `permissions:` on every workflow (self-verifying, runs its own tests first) | **present** |
+
+### 5.2 Publishing surface audit (must not publish)
+
+- No workflow step runs `gh release`, `softprops/action-gh-release`,
+  `actions/create-release`, `twine`, `npm publish`, `cargo publish`.
+- `upload-artifact` appears 5× (APK ×3, CI bundle ×1 in
+  `release-gates.yml`, Gradle log ×1) — artifacts, not releases; 30-day
+  retention.
+- `permissions:` top-level `contents: read` in **all three** workflows
+  (`android-9g.yml`, `ci.yml`, `release-gates.yml`).
+- **`pull_request_target` never appears**; the only match is a comment in
+  `release-gates.yml` explaining the gate. `grep -rn secrets\. .github/` →
+  **no matches**.
+- Actions references: **39 total, all full-length commit SHAs** (gate
+  output above).
+- `workflow_dispatch` exists on `release-gates.yml` and `android-9g.yml`
+  (evidence jobs; 12G found the sandbox token cannot dispatch — HTTP 403,
+  recorded A-12G-04 — and used the pull_request trigger instead; `release-gates.yml`
+  dispatch additionally cannot be exercised here and remains unobserved).
+- Root `ci.yml` branch triggers: `push` to `main`/`arena/**` + `pull_request`
+  — release promotion to `main` is a merge decision by the owner; CI is a
+  gate, not a promoter. **No branch protection evidence is obtainable from
+  this token**: `gh api repos/mkl745/Nexa/branches/main/protection` →
+  HTTP 403; the rulesets endpoint returns `[]` (observed 2026-12-26). Branch
+  protection (required checks on `main`) is therefore **unverified-here**,
+  recorded, and handed to the owner — it is a repository setting, not a
+  workflow file.
+
+### 5.3 Gaps found (recorded; none fixed here — see dispositions)
+
+| # | Gap | Why it matters | Class | Disposition |
+|---|---|---|---|---|
+| W11-G1 | **Benchmark trend reporting absent** (no CI job, no stored history, no comparison gate) | Master W11 lists it; PERFORMANCE_TARGETS §3.6 wants >10% regression flagged | Gate-design gap | **Not fixed — deliberately.** A noisy shared-runner timing gate becomes a flaky gate (the A-12G-07 failure mode); trend reporting needs a quiet runner + storage decision. **Next action:** owner decision post-RC — define the runner + retention + band (or accept manual 12F-style runs as the standing practice). RC-blocking? **No** (12F manual evidence exists; no perf claim in the RC depends on a trend gate). |
+| W11-G2 | **No standing secret-scan job** (12C ran a one-time content scan; CI never re-scans) | Master W11 "security and dependency checks" implies a standing gate; regressions would be silent | Gate gap | **Not fixed — deliberately** (adding a job in the closure phase without prior observation is unverifiable here in full; the pin gate + audit/deny + deny.toml cover the live dependency surface). **Next action:** add `python3 .github/scripts/secret_scan.py`-style step to `release-gates.yml` post-RC with owner sign-off. RC-blocking? **No** (one-time scan clean; no secrets anywhere; no publication would consume unvetted material). |
+| W11-G3 | **No dedicated conformance job** (conformance rides the workspace test gate) | Master W11 lists "compiler conformance"; the suite exists and runs but is not a named gate | Labelling gap | **Not fixed.** Adding a red/green gate that reruns what already runs adds no signal; the workspace gate is the signal. **Next action:** if the owner wants the *name*, split the conformance suites into a named job (trivial post-RC). RC-blocking? **No.** |
+| W11-G4 | **Branch protection on `main` unverifiable** (403/`[]`) | "Protects release branches" is unmet by construction if unset | Governance gap | **Not fixable from this token.** Owner must verify/enable required checks (CI + Release Gates) on `main` out-of-band. RC-blocking? **No for a source-only RC verdict** (the verdict rests on CI evidence at the head, not on the protection setting) — but **RC publication, if ever authorized, must not proceed until the owner confirms it**. |
+| W11-G5 | **No Windows/macOS/iOS CI legs** | Cross-platform build evidence absent | Environmental | PD-9 — plan-endorsed; targets stay `planned` (12G matrix). RC-blocking? **No** (no claims made). |
+| W11-G6 | `release-gates.yml` has `workflow_dispatch` and its run has never been observed | Dead trigger | Info | Recorded; harmless evidence job, no secrets. |
+| W11-G7 | Android gate flakiness (A-12G-07) | A red gate on a green head is precisely what a *required* check should never be | Gate reliability | Carried from 12G; required change recorded (12G §7.4). **Next action:** the next cycle must fix the harness race (wait-for-`NEXA_UI_OK` + `dumpsys` focus check, bounded retry, never relax `outcome=dispatched`) or drop the job from required checks. RC-blocking? **No** — the Android claim is emulator-only and documented; the baseline/test evidence for the RC does not depend on the flaky job passing. |
+
+**None of these is a release blocker; none is documented away either** — each
+carries a next action, an owner and an RC-blocking?: no verdict with a
+reason. The gate set for this RC is: Docs/Links gate, OQ-1 (1.100.1), MSRV
+floor (1.97.0), Interop, Release Gates (hygiene, supply-chain, SBOM, repro,
+sanitizers), Android 9G (emulator + APK). All observed green at heads
+`9f875aa`/`ece6d21` (12G ledger) and re-observed on every 12H push (see §CI
+ledger at the end of this report).
+
+### 5.4 WS11 verdict
+
+The pipeline **includes** formatting/lint, build+test matrix (2 toolchains),
+conformance (via the test gate), integration tests, security/dependency
+checks, documentation checks, reproducibility checks and artifact checksums.
+**Benchmark trend reporting is absent; branch protection is unverifiable;
+no non-Linux leg exists.** Publication is not wired anywhere and no token
+we hold can wire it. Per Master W11, nothing was auto-published — correct
+as scoped.
