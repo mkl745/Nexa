@@ -376,7 +376,8 @@ unchanged), `OQ-EDT-01/02`, `OQ-PLG-*`, `OQ-A11Y-*`, `OQ-REC-*`,
 | `b351338` | 13A-impl-1: CI-record docs-only follow-up |
 | `f42ded7` | 13A-impl-2: accept ADR-0048 (P1.1) — docs-only |
 | `9ce5763` | 13A-impl-2: impl + tests + docs + this report |
-| (this commit) | 13A-impl-2: CI-failure fix — needless_borrow (`emit.rs`) + UI-03 inventory sync (`UI_CAPABILITY_INVENTORY.md`) + this §11 record |
+| `c64fec7` | 13A-impl-2: CI-failure fix — needless_borrow (`emit.rs`) + UI-03 inventory sync (`UI_CAPABILITY_INVENTORY.md`) |
+| (this commit) | 13A-impl-2: CI-record docs-only follow-up (observed green at `c64fec7`) |
 
 **Observed CI (check-runs API, per head):**
 
@@ -387,25 +388,27 @@ unchanged), `OQ-EDT-01/02`, `OQ-PLG-*`, `OQ-A11Y-*`, `OQ-REC-*`,
   Sanitizers, SBOM, Supply chain, Workflow hygiene, Android 9G build/APK,
   Canvas/input jobs, `Docs, Links`; `OQ-3` skipped by design in both
   events). Observed after push via the check-runs API.
-- `9ce5763` (impl-2): **3 failures, all attributable to the impl-2 commit,
-  all fixed in the follow-up commit above:**
-  - `MSRV floor (1.97.0)` — `clippy::needless_borrow` × 2 at
-    `emit.rs:2601/2602` (`-D warnings`); unit tests were skipped (step
-    dependency) but the workspace compiles.
-  - `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` — identical two
-    `clippy::needless_borrow` errors at the same lines.
-  - `Docs, Links & Phase 1-2 Spikes` — the UI-03 bullet-count drift
-    recorded in §9 (10 → 11 required after the P1.1 bullet landed).
-  - Everything else on `9ce5763` passed: Android 9G build/APK, all Canvas
-    pixel/input jobs, Interop, Reproducibility, Sanitizers, SBOM, Supply
-    chain, Workflow hygiene.
-  Both clippy annotations were read via the checks API
-  (`annotations_level=failure`); the Docs failure was reproduced locally
+- `9ce5763` (impl-2): **3 failures, all attributable to the impl-2 commit**
+  (see the fix-commit row above): MSRV floor (1.97.0) and OQ-1 (1.100.1)
+  clippy gates both reported exactly `clippy::needless_borrow` × 2 at
+  `emit.rs:2601/2602`; `Docs, Links & Phase 1-2 Spikes` reported the
+  UI-03 bullet-count drift (10 → 11) from the Phase 12G inventory gate.
+  Everything else passed (Android 9G build/APK, Canvas pixel/input jobs,
+  Interop, Reproducibility, Sanitizers, SBOM, Supply chain, Workflow
+  hygiene). Both clippy annotations were read via the checks API
+  (`annotation_level=failure`); the Docs failure was reproduced locally
   with `tools/release/ui_inventory_check.py --check`.
-- This follow-up commit: push-triggered CI observed in a docs-only
-  follow-up commit appended after it lands (impl-1 pattern). The report
-  file this section lives in is edited in this commit; the observed result
-  for the follow-up commit is recorded in the next docs-only commit.
+- `c64fec7` (CI-failure fix): **all 32 check-runs succeed** across both
+  events (MSRV floor, OQ-1/`1.100.1` clippy gates green — the failing
+  lints are gone; `Docs, Links & Phase 1-2 Spikes` green — the UI-03
+  row is back in sync; Android 9G jobs green; Sanitizers, Reproducibility,
+  Supply chain, SBOM, Workflow hygiene green). `OQ-3` skipped by design in
+  both events. `gh pr checks 49` exit 0 (2026-12-27), every listed gate
+  `pass` except `OQ-3` `skipping`; PR head at time of observation:
+  `c64fec7`. Run IDs: `52171049211` (Nexa CI, pull_request),
+  `52171049225` (Android 9G Integration, pull_request),
+  `52171049232` (Nexa Release Gates, pull_request); the push-event twin
+  runs completed with the same conclusions.
 
 Push: `origin/arena/7debe82d-nexa` (no force-push; no history rewrite; no
 tag; RC untouched). `gh pr checks 49` must report `pass` for merge
