@@ -168,11 +168,14 @@ limitations**. This matrix deliberately does **not** declare the verdict;
 no release action of any kind (no tag, no publication, no signing, no
 release-gate enablement).
 
-**Headnote (honesty):** at the time of writing, three CI jobs at the final
-pre-report head `ce3dc72` were still pending (reproducibility, supply-chain,
-Android API 26/30/31/35); MSRV/Docs/Interop/SBOM/Sanitizers/hygiene were
-observed **pass** (run `52072276680`, `52072276677`, `52072276753`). The
-pending jobs are not claimed green. The verdict explicitly does not rest on
-them: reproducibility evidence exists at code-identical 12G heads
-(Release Gates `51969485027`, `51969492061` — 5/5 jobs), and the Android row
-remains emulator-only and limited by A-12G-07 regardless of job color.
+**Headnote (honesty, updated 2026-12-26 after observation):** the closure
+head `64ab198` (which carries this document) was observed to a fully green
+matrix on PR #49 (runs `52073109800`, `52073109807`, `52073109796`;
+`gh pr checks 49` exit 0): MSRV pass, OQ-1 1.100.1 pass, Docs/Links pass,
+Interop pass, Reproducibility pass (`161012237481`), Sanitizers pass, SBOM
+pass, workflow-hygiene pass, Supply chain pass (`161012237552`), Android API
+26/30/31/35 legs pass (emulator; the API 35 input job was green this run),
+Android build legs pass; OQ-3 skipping by design. Before that observation,
+the same commit's predecessor `ce3dc72` had three pending jobs which were
+not claimed; this headnote now reflects observation, not prediction. Any
+future commit must re-verify before citing these results.

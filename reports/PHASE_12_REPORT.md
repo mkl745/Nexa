@@ -477,3 +477,17 @@ RC (an owner action, performed nowhere in this repository) or holds the
 merge pending named blockers. Whichever the owner decides, Phase 12
 concludes here: the evidence is recorded, the non-claims are explicit, and
 Phase 13 must not be started from this session.
+
+## Addendum — CI observation at the closure head `64ab198` (2026-12-26)
+
+At the time §10 and the `RELEASE_READINESS.md` headnote were written, three
+jobs at `ce3dc72` were pending and were deliberately not claimed. The
+closure commit `64ab198` itself was observed to a fully green matrix on
+PR #49 (`gh pr checks 49`, exit 0, observed 2026-12-26T16:40Z, runs
+`52073109800`, `52073109807`, `52073109796`): MSRV floor 1.97.0 pass, OQ-1
+1.100.1 pass, Docs/Links pass, Interop pass, **Reproducibility pass**
+(`161012237481`), **Supply chain pass** (`161012237552`), Sanitizers pass,
+SBOM pass, workflow-hygiene pass, Android API 26/30/31/35 legs pass
+(emulator; API 35 input job green this run), Android build legs pass.
+OQ-3 remains **skipping** by design. This addendum updates the CI ledger
+only; no measurement, test result or verdict changes.

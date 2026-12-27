@@ -313,3 +313,35 @@ Phase 12 and were not performed (PD-1, PD-6).
 | (this commit) | Phase 12H-4: WS12 — release decision record, final docs, Phase 12 closure report |
 
 Phase 12 Status after this step: see `reports/PHASE_12_REPORT.md` §2.
+
+## 7. CI observation at the Phase 12 closure head `64ab198` (appended 2026-12-26)
+
+After the closure commit `64ab198` was pushed, the full check matrix on
+PR #49 was observed to completion (runs `52073109800`, `52073109807`,
+`52073109796`; `gh pr checks 49`, exit 0, observed 2026-12-26T16:40Z):
+
+| Job | Run id / job | Result |
+|---|---|---|
+| Docs, Links & Phase 1-2 Spikes | `52073109800` / `161012237197` | **pass** (18 s) |
+| Interop example (C, Python, Node) | `52073109800` / `161012237421` | **pass** (47 s) |
+| MSRV floor (1.97.0) | `52073109800` / `161012237388` | **pass** (2m16 s) |
+| OQ-1 Rust Toolchain Provisioning Gate (1.100.1) | `52073109800` / `161012237504` | **pass** (2m59 s) |
+| Reproducibility (two clean builds, hash compare) | `52073109807` / `161012237481` | **pass** (2m26 s) |
+| SBOM + checksum manifest | `52073109807` / `161012237543` | **pass** (1m15 s) |
+| Sanitizers (generated-C ASan/UBSan/LSan) | `52073109807` / `161012237492` | **pass** (1m33 s) |
+| Supply chain (cargo audit + cargo deny) | `52073109807` / `161012237552` | **pass** (5m8 s) |
+| Workflow supply-chain hygiene | `52073109807` / `161012237261` | **pass** (6 s) |
+| Build Nexa UI for Android (API 35+, NDK r28+) | `52073109796` / `161012237139` | **pass** (1m19 s) |
+| Build debug APK (API 35) | `52073109796` / `161012236935` | **pass** (1m35 s) |
+| API 26 reports shaped text unsupported | `52073109796` / `161012798568` | **pass** (1m34 s) |
+| API 30 reports shaped text unsupported | `52073109796` / `161012798560` | **pass** (1m51 s) |
+| API 31 Canvas pixels + 9D input | `52073109796` / `161012798557` | **pass** (1m45 s) |
+| API 35 Canvas pixels + 9D input | `52073109796` / `161012798588` | **pass** (1m54 s) |
+| OQ-3 Android NDK r30 Experiment 9A | `52073109800` / `161012239005` | **skipping** (manual/opt-in, by design) |
+
+This supersedes the "pending — not claimed" notes written into §6.3 and the
+`reports/PHASE_12_REPORT.md` §10/headnote at the time `ce3dc72` was the head:
+the report-bearing head `64ab198` is **fully green** (OQ-3 skipping by
+design). The addendum commit itself is docs-only; its own CI is observed
+only as far as the log above extends — see the final report commit for the
+closing observation.
