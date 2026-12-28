@@ -24,7 +24,9 @@ pub(crate) struct EpollEvent {
 fn unsupported<T>(what: &'static str) -> io::Result<T> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        format!("nexa-reactor: {what} unavailable — kqueue backend is design-only and unverified (ADR-0053/PD-17)"),
+        format!(
+            "nexa-reactor: {what} unavailable — kqueue backend is design-only and unverified (ADR-0053/PD-17)"
+        ),
     ))
 }
 

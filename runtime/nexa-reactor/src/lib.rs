@@ -34,7 +34,9 @@
 //! added later without a breaking change (PD-17 revisit criterion).
 
 #[cfg(not(unix))]
-compile_error!("nexa-reactor supports Unix only (Linux: implemented; macOS: design-only; Windows: unsupported). See ADR-0053/PD-17.");
+compile_error!(
+    "nexa-reactor supports Unix only (Linux: implemented; macOS: design-only; Windows: unsupported). See ADR-0053/PD-17."
+);
 
 #[cfg(target_os = "linux")]
 #[path = "sys_linux.rs"]

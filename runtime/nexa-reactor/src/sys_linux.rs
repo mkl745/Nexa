@@ -17,7 +17,9 @@
 //! needed here.
 
 #[cfg(target_endian = "big")]
-compile_error!("big-endian Linux reverses epoll_event's field order; unverified and unsupported in 13B (see ADR-0053)");
+compile_error!(
+    "big-endian Linux reverses epoll_event's field order; unverified and unsupported in 13B (see ADR-0053)"
+);
 
 use std::io;
 use std::os::unix::io::{FromRawFd, OwnedFd, RawFd};
@@ -92,20 +94,32 @@ pub(crate) fn ctl_add(epfd: RawFd, fd: RawFd, event: &mut EpollEvent) -> io::Res
     // caller, valid for the duration of the call; `epfd` and `fd` are live,
     // owned fds at the call site.
     let r = unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, fd, event) };
-    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 pub(crate) fn ctl_mod(epfd: RawFd, fd: RawFd, event: &mut EpollEvent) -> io::Result<()> {
     // SAFETY: same argument-validity contract as `ctl_add`.
     let r = unsafe { epoll_ctl(epfd, EPOLL_CTL_MOD, fd, event) };
-    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 pub(crate) fn ctl_del(epfd: RawFd, fd: RawFd) -> io::Result<()> {
     // SAFETY: Linux ≥ 2.6.9 ignores the `event` argument for EPOLL_CTL_DEL;
     // NULL is passed and never dereferenced. `epfd`/`fd` are live fds.
     let r = unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
-    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Waits for events; returns the number of events written into `buf`.
