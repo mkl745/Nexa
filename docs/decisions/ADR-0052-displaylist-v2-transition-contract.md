@@ -1,7 +1,7 @@
 # ADR-0052: Additive DisplayList v2 transform/opacity contract (resolves OQ-ANI-03) — 13C-animations
 
-- **Status:** Proposed (2026-12-26) — to be accepted solely inside the 13C-animations session, for this item only; no carryover authorization to any other session, ADR, debt, or phase. Nothing in this file authorizes work outside the 13C-animations allowlist below.
-- **Date:** 2026-12-26 (proposed by the 13C-animations commission, owner on 2026-12-26).
+- **Status:** Accepted (2026-12-26) — accepted solely inside the 13C-animations session, for this item only; no carryover authorization to any other session, ADR, debt, or phase. Nothing in this file authorizes work outside the 13C-animations allowlist below. The §5 "Out of scope" list remains in force and unauthorized to lift here (no Android JNI/Choreographer wiring beyond the existing lifecycle map, no iOS, no DisplayList command beyond the four named, no ADR-0029 acceptance, no frozen-stage edit).
+- **Date:** 2026-12-26 (proposed and accepted 2026-12-26, same day, by owner authorization of the 13C-animations session; docs-only Proposed commit `4276f5e`).
 - **Decision owners:** UI runtime (`runtime/nexa-ui`) and 9D/9F maintainers
 - **Supersedes (in part, this item only):** the acceptance clause of
   [ADR-0035](ADR-0035-native-pixel-renderer-workstream.md) —
