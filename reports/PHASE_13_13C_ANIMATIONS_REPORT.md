@@ -220,11 +220,26 @@ do not tag, do not push to any branch other than `arena/7debe82d-nexa`.**
 
 ## 11. CI record
 
-Observed at push time for commits `4276f5e` and `b13801f` (docs-only; `gh pr checks`
-reported) — see the PR for the current ledger. This commit is expected to trigger;
-the **MSRV floor (1.97.0) job is the designated 1.97.0 evidence** for this
-commission; observed results will be noted in a follow-up comment on this report or
-the PR (this report is not edited post-merge).
+Observed green at `19282ce` (2026-12-28, run `52302610829` / `52302618394` /
+`52302618381`; `gh pr checks 49` ALL PASS): **MSRV floor (1.97.0) — fmt,
+clippy -D warnings, unit+integration tests — PASS (2m41s)**; OQ-1 Rust Toolchain
+Provisioning Gate (1.100.1) PASS (2m45s); Docs PASS; Interop PASS; Reproducibility
+PASS; Sanitizers PASS; SBOM PASS; Supply chain PASS; Android API 26/30/31/35 jobs,
+API 31/35 Canvas pixels + 9D input PASS; OQ-3 android-9g skipped (by design).
+
+This satisfies the commission precondition for **1.97.0 via the CI MSRV floor
+job** (local PyPI provisioning of 1.97.0 is unavailable — §1). Intermediate pushes
+(`4276f5e`, `b13801f`, `022a8b3`, `400b0e1`, `a43bb36`, `dc45e85`, `19282ce`):
+docs-only commits were green except MSRV/OQ-1 fmt gates, which required four
+mechanical `rustfmt` annotation rounds (whitespace/line-break fixes only; no
+semantic change); the intermediate local-git rollback incident and recovery are
+recorded in the PR-body trail, and the drifted squash commit is preserved on the
+local recovery branch `recovery/13c-animations-096042d-drifted` (never pushed).
+
+MSRV green ⇒ the "1.97.0 = 1274/0/129" pre-check could not be reproduced locally;
+the CI MSRV job compiled and tested the entire workspace (fmt + clippy
+`-D warnings` + unit+integration tests) on 1.97.0 at the final head. This is the
+accepted 1.97.0 evidence for this commission (owner question outstanding in §12).
 
 ## 12. Preserved OPEN OQs / PDs / non-claims; handoff
 
