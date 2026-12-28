@@ -1,7 +1,7 @@
 # ADR-0050: P0.2 — Dispatch-Site-Driven Owned Transfer for Erased By-Value Closure Dispatch (13A)
 
-- **Status:** Proposed (2026-12-26). Acceptance is authorized **only** inside the 13A-impl-4 session, for this debt only. Nothing in this file authorizes any implementation change before that session.
-- **Date:** 2026-12-26
+- **Status:** Accepted (2026-12-26) — accepted solely inside the 13A-impl-4 session, for this debt only; no carryover authorization to any other session, ADR, debt, or phase. The §Decision 3 deferral remains in force and unauthorized to lift here: source-level expected-type closure-parameter mode inference in frozen sema/HIR stays deferred until its recorded revisit trigger fires. Nothing in this file authorizes work outside the 13A-impl-4 allowlist.
+- **Date:** 2026-12-26 (proposed and accepted 2026-12-26, same day, by owner authorization of the 13A-impl-4 session).
 - **Decision owners:** Compiler Core and UI runtime maintainers
 - **Related:** ADR-0020, ADR-0035 (Accepted, P0.2 only), ADR-0036, ADR-0047, ADR-0048, ADR-0049; `docs/ui/STATE_MODEL.md` §14.1; `docs/runtime/RUNTIME_API.md` §14.1; `reports/PHASE_09_9B2_IMPL_B_REPORT.md`; `reports/PHASE_10_5C_REPORT.md`; `reports/PHASE_12_12E_REPORT.md` §4; `docs/architecture/PHASE_13_13A_DESIGN.md`.
 
