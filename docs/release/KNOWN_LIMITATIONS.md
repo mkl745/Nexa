@@ -134,19 +134,28 @@ Current boundaries:
   the current slot value has no final teardown drop. Sanitizer tests disable
   leak checking for arena-retained allocations; this must not be described as
   leak-free.
-- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d;
-  ADR-0036).** Generated C tracks each drop-bearing environment field, clears
-  its ownership bit when a complete capture moves to a result or local, and
-  drops consumed `UiStateSlot` initializer environments after the freshness
-  branch and `State::with`/`State::update` environments after successful
-  synchronous adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
-  destruction for fresh and skipped initialization, nested `Probe` captures,
-  and early/normal exits. Panic/abort cleanup is exempt per
-  `MEMORY_MODEL.md` §4. Partial moves inside a captured aggregate remain
-  E0920-gated; persistent Handler/hook environments remain runtime-owned until
-  their existing release path. This one-shot cleanup result does not broaden
-  the separately bounded non-Copy `update` support or other State API
-  boundaries below.
+- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d +
+  Phase 13A-impl-3; ADR-0036, ADR-0049).** Generated C tracks each
+  drop-bearing aggregate environment field at per-leaf static `Field` paths,
+  clears the moved subtree's bits for a static-field capture sub-move (or the
+  capture's complete bits for a whole-capture move), and drops consumed
+  `UiStateSlot` initializer environments after the freshness branch and
+  `State::with`/`State::update` environments after successful synchronous
+  adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
+  destruction for fresh and skipped initialization, nested static-field
+  capture moves, and early/normal exits. The MIR verifier admits supported
+  capture-rooted static paths into the ordinary consumed-path state machine
+  (sibling disjointness, overlap/read-after-move rejection, branch joins,
+  remainder drop). Reinitialization of a moved capture-rooted path stays
+  fail-closed (`E0913`): the lowering synthesizes no reinit drop for capture
+  roots, and ADR-0049 Decision 4 forbids a divergent capture reinit rule;
+  enabling it requires its own authorization. Panic/abort cleanup is exempt per
+  `MEMORY_MODEL.md` §4. `E0920` remains for capture sub-moves through
+  `Index`, non-environment `Deref`, `VariantField`, user-`Drop` aggregate
+  containers, and borrowed capture roots; persistent Handler/hook
+  environments remain runtime-owned until their existing release path. This
+  one-shot cleanup result does not broaden the separately bounded non-Copy
+  `update` support or other State API boundaries below.
 - **P1.1 static projected reinitialization is verified (Phase 13A-impl-2;
   ADR-0048; see `reports/PHASE_13_13A_IMPL_2_REPORT.md`).** A static-field
   write that *covers* a moved path — an identical path (e.g. `holder.name =

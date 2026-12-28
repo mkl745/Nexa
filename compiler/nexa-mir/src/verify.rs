@@ -513,6 +513,21 @@ fn place_has_dynamic_or_deref(place: &Place) -> bool {
         .any(|proj| matches!(proj, Projection::Deref | Projection::Index(_)))
 }
 
+/// The environment `Deref` is structural for capture-rooted places: it names
+/// the hidden environment object, not a memory indirection. Every other
+/// dereference, and every dynamic index, remains conservative.
+fn place_has_non_structural_dynamic_or_deref(place: &Place) -> bool {
+    place
+        .projections
+        .iter()
+        .enumerate()
+        .any(|(index, projection)| match projection {
+            Projection::Index(_) => true,
+            Projection::Deref => !(index == 0 && is_capture_root_shape(place)),
+            _ => false,
+        })
+}
+
 fn place_is_prefix(prefix: &Place, place: &Place) -> bool {
     prefix.local == place.local
         && prefix.projections.len() <= place.projections.len()
@@ -526,9 +541,96 @@ fn place_is_prefix(prefix: &Place, place: &Place) -> bool {
 /// Whether two places may overlap under the path precision supported by P0.1.
 /// Dynamic indices and dereferences are deliberately conservative: if either
 /// path contains one, every path rooted at the same local may overlap.
+/// Syntactic shape of a place rooted at the hidden closure environment
+/// parameter: `Deref` of the `Ref`/`MutRef` env parameter followed by `Field`
+/// for the captured slot. Projections are compared structurally from the
+/// capture index onward — the env `Deref` is structural, not a memory
+/// operation — which is what makes the overlap rules below well-defined
+/// before capture support is decided.
+fn is_capture_root_shape(place: &Place) -> bool {
+    matches!(place.projections.first(), Some(Projection::Deref))
+        && matches!(place.projections.get(1), Some(Projection::Field(..)))
+}
+
+/// The complete-capture path `Deref Field i` for the environment local.
+fn is_complete_capture_place(place: &Place) -> bool {
+    is_capture_root_shape(place) && place.projections.len() == 2
+}
+
+/// Type of the captured slot `place.projections[1]` when `place` is rooted
+/// at the closure environment parameter of `f`.
+fn closure_capture_field_ty(types: &MirTypeArena, f: &MirFn, place: &Place) -> Option<MirTyId> {
+    if !is_closure_capture_place(types, f, place) {
+        return None;
+    }
+    let Projection::Field(index, _) = place.projections.get(1)? else {
+        return None;
+    };
+    let env_local = f.locals.get(place.local.0 as usize)?;
+    let closure_ty = match types.try_get(env_local.ty) {
+        Some(MirTy::Ref(inner) | MirTy::MutRef(inner)) => *inner,
+        _ => return None,
+    };
+    let MirTy::Closure(closure_id) = types.try_get(closure_ty)? else {
+        return None;
+    };
+    types
+        .try_closure(*closure_id)
+        .and_then(|closure| closure.env_fields.get(*index))
+        .map(|field| field.ty)
+}
+
+/// ADR-0049 Decision 3: a capture-rooted place whose projections after
+/// `Deref Field capture` are all static struct/tuple `Field`s, and whose
+/// strict containers (the captured type through the parent of the final
+/// field) lack user-defined `Drop`, is the capture analogue of a supported
+/// P1.1 static-field move. Complete capture moves are not moves in this
+/// sense — they keep the 10.5d complete-move handling.
+fn capture_static_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
+    if !is_capture_root_shape(place) || place.projections.len() < 3 {
+        return false;
+    }
+    let Some(capture_ty) = closure_capture_field_ty(types, f, place) else {
+        return false;
+    };
+    static_field_path_ok(types, capture_ty, &place.projections[2..])
+}
+
+/// Either a P1.1 local static-field path or a capture-rooted static path.
+fn moved_path_is_supported(types: &MirTypeArena, f: &MirFn, moved: &Place) -> bool {
+    static_field_move_is_supported(types, f, moved)
+        || capture_static_move_is_supported(types, f, moved)
+}
+
+/// A write to the complete capture path redefines every moved subtree under
+/// that capture — the capture analogue of a whole-local overwrite.
+fn capture_root_overwrite_covers(place: &Place, moved: &Place) -> bool {
+    is_complete_capture_place(place)
+        && is_capture_root_shape(moved)
+        && place.projections[1] == moved.projections[1]
+}
+
 fn places_may_overlap(left: &Place, right: &Place) -> bool {
     if left.local != right.local {
         return false;
+    }
+    if is_capture_root_shape(left) && is_capture_root_shape(right) {
+        // The `Deref` at projection 0 is structural for closure
+        // environments, not a memory operation: overlap is decided from the
+        // capture index onward. Any non-`Field` projection in either path
+        // is not proven disjoint — conservative overlap.
+        for (left_proj, right_proj) in left.projections[1..].iter().zip(&right.projections[1..]) {
+            if left_proj == right_proj {
+                continue;
+            }
+            return match (left_proj, right_proj) {
+                (Projection::Field(left_index, _), Projection::Field(right_index, _)) => {
+                    left_index == right_index
+                }
+                _ => true,
+            };
+        }
+        return true; // one path is a prefix of the other
     }
     if place_has_dynamic_or_deref(left) || place_has_dynamic_or_deref(right) {
         return true;
@@ -709,7 +811,7 @@ fn covered_for_access(
     if !place_is_prefix(place, moved) {
         return false;
     }
-    if !static_field_move_is_supported(types, f, moved) {
+    if !moved_path_is_supported(types, f, moved) {
         return false;
     }
     match kind {
@@ -719,9 +821,14 @@ fn covered_for_access(
         // by the per-leaf ownership bits.
         AccessKind::RemainderDrop => true,
         // Full overwrite / redefinition: identical place, or a whole-local
-        // root overwrite. A projected strict prefix (e.g. `h.a = …` when only
-        // `h.a.x` was moved) does not cover; it is rejected as partial overlap.
-        AccessKind::Write => place.is_local() || place.projections.len() == moved.projections.len(),
+        // root overwrite, or a complete-capture overwrite. A projected
+        // strict prefix (e.g. `h.a = …` when only `h.a.x` was moved) does not
+        // cover; it is rejected as partial overlap.
+        AccessKind::Write => {
+            place.is_local()
+                || place.projections.len() == moved.projections.len()
+                || capture_root_overwrite_covers(place, moved)
+        }
     }
 }
 
@@ -760,7 +867,9 @@ fn check_place_path_access_impl(
         places_may_overlap(moved, place) && !covered_for_access(types, f, moved, place, kind)
     }) {
         if let Some(d) = diags.as_mut() {
-            if place_has_dynamic_or_deref(moved) || place_has_dynamic_or_deref(place) {
+            if place_has_non_structural_dynamic_or_deref(moved)
+                || place_has_non_structural_dynamic_or_deref(place)
+            {
                 d.push(Diagnostic::error(
                     E_MIR_UNSUPPORTED,
                     Stage::Mir,
@@ -819,18 +928,17 @@ fn is_static_field_path(place: &Place) -> bool {
             .all(|projection| matches!(projection, Projection::Field(..)))
 }
 
-/// P1.1 permits moves through static struct/tuple fields only. Every strict
-/// container is checked here so a user-defined Drop type is never partially
-/// moved; the final field value itself may have any drop-bearing type.
-fn static_field_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
-    if !is_static_field_path(place) {
-        return false;
-    }
-    let Some(root) = f.locals.get(place.local.0 as usize) else {
-        return false;
-    };
-    let mut current = root.ty;
-    for projection in &place.projections {
+/// The shared static struct/tuple walk: every projection must be a static
+/// `Field` whose declared type matches, and every strict container must be an
+/// `Adt` struct without user-defined `Drop` or a tuple. The final field
+/// value itself may have any drop-bearing type.
+fn static_field_path_ok(
+    types: &MirTypeArena,
+    start_ty: MirTyId,
+    projections: &[Projection],
+) -> bool {
+    let mut current = start_ty;
+    for projection in projections {
         let Projection::Field(index, declared_ty) = projection else {
             return false;
         };
@@ -851,12 +959,41 @@ fn static_field_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place
     true
 }
 
+/// P1.1 permits moves through static struct/tuple fields only. Every strict
+/// container is checked here so a user-defined Drop type is never partially
+/// moved; the final field value itself may have any drop-bearing type.
+fn static_field_move_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
+    if !is_static_field_path(place) {
+        return false;
+    }
+    let Some(root) = f.locals.get(place.local.0 as usize) else {
+        return false;
+    };
+    static_field_path_ok(types, root.ty, &place.projections)
+}
+
 /// P1.2 accepts whole safe MutRef pointees and static field paths through
 /// plain struct/tuple containers. A final field value may itself need drop;
 /// strict aggregate containers may not have user-defined Drop.
 fn p1_2_reassignment_place_is_supported(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
     if place.projections.is_empty() {
         return false;
+    }
+    if is_closure_capture_place(types, f, place) {
+        // ADR-0049 Decision 4: a write `(*env).capture.… = v` is the capture
+        // analogue of the P1.2 static-field reassignment. The env `Deref` is
+        // structural; the capture `Field` is the walk root, and the remainder
+        // of the path is the ordinary static struct/tuple walk from the
+        // captured type. A whole-capture reassignment is the analogue of a
+        // `MutRef` pointee reassignment.
+        let Some(capture_ty) = closure_capture_field_ty(types, f, place) else {
+            return false;
+        };
+        if place.projections.len() == 2 {
+            return place_ty(types, f, place).ok() == Some(capture_ty);
+        }
+        return static_field_path_ok(types, capture_ty, &place.projections[2..])
+            && place_ty(types, f, place).is_ok();
     }
     let Some(root) = f.locals.get(place.local.0 as usize) else {
         return false;
@@ -895,8 +1032,10 @@ fn p1_2_reassignment_place_is_supported(types: &MirTypeArena, f: &MirFn, place: 
 }
 
 /// Closure environments have their own P0.3 complete-capture ownership bits
-/// and retain the existing codegen E0920 for nested partial capture moves.
-/// Keep those moves out of the general P1.1 local-path state machine.
+/// and retained codegen E0920 for unsupported shapes (Index/Deref/
+/// VariantField/user-Drop or borrowed roots). Supported static-field
+/// sub-moves are not excluded anymore — they flow through the ordinary P1.1
+/// moved-path state machine (ADR-0049, Decision 3).
 fn is_closure_capture_place(types: &MirTypeArena, f: &MirFn, place: &Place) -> bool {
     if f.locals.get(1).map(|local| local.id) != Some(place.local)
         || !matches!(place.projections.first(), Some(Projection::Deref))
@@ -2659,7 +2798,14 @@ fn step_operand(
                 clear_local_path_facts(state, place.local);
             } else if is_closure_capture_place(types, f, place) {
                 // P0.3 capture moves keep their existing emitter bookkeeping
-                // and E0920 for a nested partial capture move.
+                // for complete capture moves and for unsupported shapes (the
+                // emitter reports the unsupported set as E0920). Supported
+                // static sub-moves enter the ordinary moved-path state
+                // machine, exactly like local static-field moves (ADR-0049,
+                // Decision 3).
+                if capture_static_move_is_supported(types, f, place) {
+                    state.consumed_paths.insert(place.clone());
+                }
             } else if place_moves_out_of_reference(types, f, place) {
                 if let Some(d) = diags.as_mut() {
                     d.push(Diagnostic::error(
@@ -4222,5 +4368,256 @@ mod ownership_path_tests {
             ],
         );
         verify_mir(program).expect("both edges reinitializing the path initialize it at the join");
+    }
+
+    fn closure_capture_holder_types(
+        drop_fn: Option<MirFnId>,
+    ) -> (MirTypeArena, MirTyId, MirTyId, MirTyId, MirTyId, AdtId) {
+        let (mut types, unit_ty, string_ty, holder_ty, holder_id) = holder_string_types(drop_fn);
+        let closure_id = ClosureId(0);
+        types.closures.push(ClosureDef {
+            id: closure_id,
+            env_fields: vec![ClosureField {
+                name: "c0".into(),
+                ty: holder_ty,
+            }],
+            param_tys: Vec::new(),
+            ret_ty: unit_ty,
+            call_fn: MirFnId(0),
+            span: Span::default(),
+        });
+        let closure_ty = types.intern(MirTy::Closure(closure_id));
+        let env_ty = types.intern(MirTy::MutRef(closure_ty));
+        (types, unit_ty, string_ty, holder_ty, env_ty, holder_id)
+    }
+
+    fn capture_root(env: &Place, holder_ty: MirTyId) -> Place {
+        env.clone()
+            .project(Projection::Deref)
+            .project(Projection::Field(0, holder_ty))
+    }
+
+    #[test]
+    fn accepts_capture_sibling_moves_and_complete_capture_remainder_drop() {
+        let (types, unit_ty, string_ty, holder_ty, env_ty, _) = closure_capture_holder_types(None);
+        let env = Place::local(LocalId(1));
+        let capture = capture_root(&env, holder_ty);
+        let name = capture.clone().project(Projection::Field(0, string_ty));
+        let remainder = capture.clone().project(Projection::Field(1, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, env_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(2)),
+                        Rvalue::Use(Operand::Move(name)),
+                    )),
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(remainder)),
+                    )),
+                    stmt(StatementKind::Drop(capture)),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        verify_mir(program).expect("disjoint capture-field moves leave a valid remainder drop");
+    }
+
+    #[test]
+    fn rejects_capture_read_after_moved_field() {
+        let (types, unit_ty, string_ty, holder_ty, env_ty, _) = closure_capture_holder_types(None);
+        let env = Place::local(LocalId(1));
+        let capture = capture_root(&env, holder_ty);
+        let name = capture.project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            1,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, env_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(2)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    )),
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Copy(name)),
+                    )),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn accepts_capture_leaf_reinitialization_after_drop() {
+        let (types, unit_ty, string_ty, holder_ty, env_ty, _) = closure_capture_holder_types(None);
+        let env = Place::local(LocalId(1));
+        let capture = capture_root(&env, holder_ty);
+        let name = capture.project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            2,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, env_ty, false, true),
+                local(2, string_ty, false, true),
+                local(3, string_ty, false, true),
+                local(4, string_ty, false, true),
+            ],
+            vec![block(
+                vec![
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    )),
+                    stmt(StatementKind::Drop(name.clone())),
+                    stmt(StatementKind::Assign(
+                        name.clone(),
+                        Rvalue::Use(Operand::Move(Place::local(LocalId(2)))),
+                    )),
+                    stmt(StatementKind::Assign(
+                        Place::local(LocalId(4)),
+                        Rvalue::Use(Operand::Move(name)),
+                    )),
+                ],
+                TerminatorKind::Return,
+            )],
+        );
+        verify_mir(program).expect("ADR-0048 reinitialization covers a capture leaf");
+    }
+
+    #[test]
+    fn rejects_capture_branch_join_when_only_one_edge_reinitializes() {
+        let (mut types, unit_ty, string_ty, holder_ty, env_ty, _) =
+            closure_capture_holder_types(None);
+        let bool_ty = types.intern(MirTy::Bool);
+        let env = Place::local(LocalId(1));
+        let capture = capture_root(&env, holder_ty);
+        let name = capture.project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            5,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, env_ty, false, true),
+                local(2, bool_ty, true, false),
+                local(3, string_ty, false, true),
+                local(4, string_ty, false, true),
+                local(5, string_ty, false, true),
+                local(6, string_ty, false, true),
+            ],
+            vec![
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    ))],
+                    TerminatorKind::SwitchInt {
+                        discr: Operand::Copy(Place::local(LocalId(2))),
+                        targets: vec![(1, BlockId(1))],
+                        otherwise: BlockId(2),
+                    },
+                ),
+                block(
+                    vec![
+                        stmt(StatementKind::Drop(name.clone())),
+                        stmt(StatementKind::Assign(
+                            name.clone(),
+                            Rvalue::Use(Operand::Move(Place::local(LocalId(4)))),
+                        )),
+                    ],
+                    TerminatorKind::Goto { target: BlockId(3) },
+                ),
+                block(Vec::new(), TerminatorKind::Goto { target: BlockId(3) }),
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(6)),
+                        Rvalue::Use(Operand::Move(name)),
+                    ))],
+                    TerminatorKind::Return,
+                ),
+            ],
+        );
+        assert_code(program, E_MIR_OWNERSHIP);
+    }
+
+    #[test]
+    fn accepts_capture_branch_join_when_both_edges_reinitialize() {
+        let (mut types, unit_ty, string_ty, holder_ty, env_ty, _) =
+            closure_capture_holder_types(None);
+        let bool_ty = types.intern(MirTy::Bool);
+        let env = Place::local(LocalId(1));
+        let capture = capture_root(&env, holder_ty);
+        let name = capture.project(Projection::Field(0, string_ty));
+        let program = function_program(
+            types,
+            5,
+            vec![
+                local(0, unit_ty, true, false),
+                local(1, env_ty, false, true),
+                local(2, bool_ty, true, false),
+                local(3, string_ty, false, true),
+                local(4, string_ty, false, true),
+                local(5, string_ty, false, true),
+                local(6, string_ty, false, true),
+            ],
+            vec![
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(3)),
+                        Rvalue::Use(Operand::Move(name.clone())),
+                    ))],
+                    TerminatorKind::SwitchInt {
+                        discr: Operand::Copy(Place::local(LocalId(2))),
+                        targets: vec![(1, BlockId(1))],
+                        otherwise: BlockId(2),
+                    },
+                ),
+                block(
+                    vec![
+                        stmt(StatementKind::Drop(name.clone())),
+                        stmt(StatementKind::Assign(
+                            name.clone(),
+                            Rvalue::Use(Operand::Move(Place::local(LocalId(4)))),
+                        )),
+                    ],
+                    TerminatorKind::Goto { target: BlockId(3) },
+                ),
+                block(
+                    vec![
+                        stmt(StatementKind::Drop(name.clone())),
+                        stmt(StatementKind::Assign(
+                            name.clone(),
+                            Rvalue::Use(Operand::Move(Place::local(LocalId(5)))),
+                        )),
+                    ],
+                    TerminatorKind::Goto { target: BlockId(3) },
+                ),
+                block(
+                    vec![stmt(StatementKind::Assign(
+                        Place::local(LocalId(6)),
+                        Rvalue::Use(Operand::Move(name)),
+                    ))],
+                    TerminatorKind::Return,
+                ),
+            ],
+        );
+        verify_mir(program)
+            .expect("both edges reinitializing a capture leaf initialize it at the join");
     }
 }
