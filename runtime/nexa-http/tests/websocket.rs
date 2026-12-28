@@ -73,7 +73,12 @@ fn start(router: Router) -> nexa_http::RunningServer {
         .expect("serve")
 }
 
-fn ws_connect(addr: std::net::SocketAddr, path: &str, key: &str, extra: &[(&str, &str)]) -> TcpStream {
+fn ws_connect(
+    addr: std::net::SocketAddr,
+    path: &str,
+    key: &str,
+    extra: &[(&str, &str)],
+) -> TcpStream {
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -258,7 +263,9 @@ fn malformed_handshake_is_400() {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("timeout");
-    let bad_version = format!("GET /echo HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {RFC_KEY}\r\nSec-WebSocket-Version: 12\r\n\r\n");
+    let bad_version = format!(
+        "GET /echo HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {RFC_KEY}\r\nSec-WebSocket-Version: 12\r\n\r\n"
+    );
     stream.write_all(bad_version.as_bytes()).expect("write");
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 400, "{head}");
@@ -299,7 +306,12 @@ fn subprotocol_negotiation_is_static_intersect_only() {
 
     // Client offers one listed protocol → echoed.
     {
-        let mut stream = ws_connect(addr, "/chat", RFC_KEY, &[("sec-websocket-protocol", "other, chat")]);
+        let mut stream = ws_connect(
+            addr,
+            "/chat",
+            RFC_KEY,
+            &[("sec-websocket-protocol", "other, chat")],
+        );
         let head = read_head(&mut stream);
         assert_eq!(status_of(&head), 101, "{head}");
         assert!(head.contains("Sec-WebSocket-Protocol: chat"), "{head}");
@@ -307,7 +319,12 @@ fn subprotocol_negotiation_is_static_intersect_only() {
 
     // Client offers only unknown protocols → 101, header omitted.
     {
-        let mut stream = ws_connect(addr, "/chat", RFC_KEY, &[("sec-websocket-protocol", "unknown")]);
+        let mut stream = ws_connect(
+            addr,
+            "/chat",
+            RFC_KEY,
+            &[("sec-websocket-protocol", "unknown")],
+        );
         let head = read_head(&mut stream);
         assert_eq!(status_of(&head), 101, "{head}");
         assert!(!head.to_ascii_lowercase().contains("sec-websocket-protocol"), "{head}");
@@ -315,14 +332,24 @@ fn subprotocol_negotiation_is_static_intersect_only() {
 
     // /proto requires a match → 400.
     {
-        let mut stream = ws_connect(addr, "/proto", RFC_KEY, &[("sec-websocket-protocol", "unknown")]);
+        let mut stream = ws_connect(
+            addr,
+            "/proto",
+            RFC_KEY,
+            &[("sec-websocket-protocol", "unknown")],
+        );
         let head = read_head(&mut stream);
         assert_eq!(status_of(&head), 400, "{head}");
     }
 
     // /proto with a match → 101.
     {
-        let mut stream = ws_connect(addr, "/proto", RFC_KEY, &[("sec-websocket-protocol", "chat")]);
+        let mut stream = ws_connect(
+            addr,
+            "/proto",
+            RFC_KEY,
+            &[("sec-websocket-protocol", "chat")],
+        );
         let head = read_head(&mut stream);
         assert_eq!(status_of(&head), 101, "{head}");
         assert!(head.contains("Sec-WebSocket-Protocol: chat"), "{head}");

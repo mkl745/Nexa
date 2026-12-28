@@ -861,7 +861,10 @@ impl<'a> WsSession<'a> {
                 let _ = self.send_close_frame(1000, &[]);
                 FrameStep::Closed
             }
-            1 => FrameStep::Protocol(1002, "close payload must be empty or start with a 2-byte code"),
+            1 => FrameStep::Protocol(
+                1002,
+                "close payload must be empty or start with a 2-byte code",
+            ),
             _ => {
                 let code = u16::from_be_bytes([payload[0], payload[1]]);
                 if !is_valid_peer_close_code(code) {
@@ -971,8 +974,13 @@ pub(crate) fn takeover(
                 .fetch_add(head.len() as u64, Ordering::Relaxed);
 
             let write_timeout = shared.config.write_timeout;
-            let mut session =
-                WsSession::new(reader, found.config, &shared.stopping, write_timeout, &shared.counters);
+            let mut session = WsSession::new(
+                reader,
+                found.config,
+                &shared.stopping,
+                write_timeout,
+                &shared.counters,
+            );
             loop {
                 match session.recv() {
                     Ok(Some(message)) => {
@@ -1452,8 +1460,14 @@ mod session_tests {
         let fixture = run_recv(frame(true, OP_TEXT, b"hello", true), WsConfig::default());
         assert!(matches!(fixture.result, Ok(Some(WsMessage::Text(ref t))) if t == "hello"));
 
-        let fixture = run_recv(frame(true, OP_BINARY, &[0x00, 0x9f, 0xff], true), WsConfig::default());
-        assert!(matches!(fixture.result, Ok(Some(WsMessage::Binary(ref b))) if b == &[0x00, 0x9f, 0xff]));
+        let fixture = run_recv(
+            frame(true, OP_BINARY, &[0x00, 0x9f, 0xff], true),
+            WsConfig::default(),
+        );
+        assert!(matches!(
+            fixture.result,
+            Ok(Some(WsMessage::Binary(ref b))) if b == &[0x00, 0x9f, 0xff]
+        ));
     }
 
     #[test]
