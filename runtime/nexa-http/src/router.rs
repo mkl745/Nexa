@@ -110,10 +110,37 @@ impl std::fmt::Debug for Route {
     }
 }
 
+/// A WebSocket (RFC 6455) route registered with [`Router::get_ws`].
+#[cfg(feature = "ws")]
+struct WsRoute {
+    pattern: String,
+    segments: Vec<Segment>,
+    config: crate::ws::WsConfig,
+    handler: Arc<dyn crate::ws::WsHandler>,
+}
+
+#[cfg(feature = "ws")]
+impl std::fmt::Debug for WsRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsRoute")
+            .field("pattern", &self.pattern)
+            .finish()
+    }
+}
+
+/// Match result for the worker loop: the route's config and handler.
+#[cfg(feature = "ws")]
+pub(crate) struct WsRouteMatch<'a> {
+    pub(crate) config: &'a crate::ws::WsConfig,
+    pub(crate) handler: &'a Arc<dyn crate::ws::WsHandler>,
+}
+
 /// A path router with method dispatch, parameters and a wildcard tail.
 #[derive(Debug, Default)]
 pub struct Router {
     routes: Vec<Route>,
+    #[cfg(feature = "ws")]
+    ws_routes: Vec<WsRoute>,
 }
 
 impl Router {
@@ -231,6 +258,46 @@ impl Router {
         self.route_async(Method::Get, pattern, handler)
     }
 
+    /// Registers a WebSocket (RFC 6455) endpoint on `pattern`.
+    ///
+    /// `pattern` uses the same syntax as HTTP routes (`/ws/{room}`, `*rest`).
+    /// The handler is driven after the `101` upgrade; the route answers `403`
+    /// on plain HTTP requests, `400` on malformed handshakes, `403` on Origins
+    /// outside the configured allow-list, and never echoes a subprotocol that
+    /// is not in the static `protocols` list. Requires the `ws` feature.
+    ///
+    /// WebSocket routes do not appear in [`Router::len`] (HTTP routes only)
+    /// but are listed in [`Router::patterns`] with a `WS ` prefix.
+    #[cfg(feature = "ws")]
+    pub fn get_ws<H: crate::ws::WsHandler + 'static>(
+        &mut self,
+        pattern: &str,
+        config: crate::ws::WsConfig,
+        handler: H,
+    ) -> &mut Router {
+        self.ws_routes.push(WsRoute {
+            pattern: pattern.to_string(),
+            segments: parse_pattern(pattern),
+            config,
+            handler: Arc::new(handler),
+        });
+        self
+    }
+
+    /// Finds the WebSocket route matching `path`, if any. Method-agnostic:
+    /// the caller distinguishes `403` (non-upgrade) from `400` (malformed
+    /// upgrade) based on the request itself.
+    #[cfg(feature = "ws")]
+    pub(crate) fn ws_match(&self, path: &str) -> Option<WsRouteMatch<'_>> {
+        let segments = normalize(path);
+        self.ws_routes.iter().find_map(|route| {
+            match_segments(&route.segments, &segments).map(|_params| WsRouteMatch {
+                config: &route.config,
+                handler: &route.handler,
+            })
+        })
+    }
+
     /// Number of registered routes.
     pub fn len(&self) -> usize {
         self.routes.len()
@@ -243,10 +310,15 @@ impl Router {
 
     /// Registered patterns, for diagnostics (`GET /notes/{id}`).
     pub fn patterns(&self) -> Vec<String> {
-        self.routes
+        #[allow(unused_mut)]
+        let mut patterns: Vec<String> = self
+            .routes
             .iter()
             .map(|route| format!("{} {}", route.method, route.pattern))
-            .collect()
+            .collect();
+        #[cfg(feature = "ws")]
+        patterns.extend(self.ws_routes.iter().map(|route| format!("WS {}", route.pattern)));
+        patterns
     }
 
     /// Dispatches a request.

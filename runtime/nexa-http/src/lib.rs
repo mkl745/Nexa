@@ -31,9 +31,12 @@
 //! values, response header injection guard, socket deadlines, connection caps,
 //! non-leaking internal errors (`problem+json` without detail), secret redaction.
 //!
-//! Not implemented (explicit): TLS termination *inside* this crate (use the
-//! `tls` feature with `nexa-tls`, or terminate at a proxy), authentication,
-//! authorization, rate limiting, CSRF protection, CORS, HTTP/2, WebSocket, RPC.
+//! Not implemented (explicit): authentication, authorization, rate limiting,
+//! CSRF protection, CORS, HTTP/2, RPC. WebSocket (RFC 6455 minimal server) is
+//! available behind the opt-in `ws` feature; it is plain-transport only (no
+//! WebSocket-over-TLS claim is made) and interoperability beyond the design
+//! §5.6 vectors is not tested. TLS termination is available behind the opt-in
+//! `tls` feature (`nexa-tls`).
 //! Do not expose this server to untrusted networks without a reviewed proxy and
 //! an authentication layer. See `docs/backend/SECURITY.md`.
 
@@ -49,6 +52,8 @@ pub mod log;
 pub mod router;
 pub mod server;
 pub mod types;
+#[cfg(feature = "ws")]
+pub mod ws;
 
 pub use client::HttpClient;
 pub use config::{ConfigError, Secret, ServerConfig, env_opt, env_or, env_parse, env_required};
@@ -63,6 +68,8 @@ pub use router::{CallContext, Handler, Middleware, MiddlewareStack, Next, Router
 pub use server::TlsServerConfig;
 pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats};
 pub use types::{Body, FieldError, Headers, HttpError, Method, Request, Response, Status};
+#[cfg(feature = "ws")]
+pub use ws::{WsConfig, WsError, WsHandler, WsMessage, WsSession};
 
 /// Crate version, reported in startup logs.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

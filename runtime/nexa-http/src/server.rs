@@ -30,15 +30,15 @@ use crate::types::{Body, Headers, HttpError, Method, Request, Response, Status};
 
 /// Server-wide counters.
 #[derive(Debug, Default)]
-struct Counters {
-    accepted: AtomicU64,
-    completed: AtomicU64,
-    rejected: AtomicU64,
-    requests: AtomicU64,
-    in_flight: AtomicUsize,
-    bytes_in: AtomicU64,
-    bytes_out: AtomicU64,
-    parse_errors: AtomicU64,
+pub(crate) struct Counters {
+    pub(crate) accepted: AtomicU64,
+    pub(crate) completed: AtomicU64,
+    pub(crate) rejected: AtomicU64,
+    pub(crate) requests: AtomicU64,
+    pub(crate) in_flight: AtomicUsize,
+    pub(crate) bytes_in: AtomicU64,
+    pub(crate) bytes_out: AtomicU64,
+    pub(crate) parse_errors: AtomicU64,
     #[cfg(feature = "tls")]
     tls_handshake_errors: AtomicU64,
 }
@@ -500,15 +500,15 @@ fn read_chunked_body(reader: &mut impl BufRead, config: &ServerConfig) -> Result
 // Server
 // ---------------------------------------------------------------------------
 
-struct Shared {
-    config: ServerConfig,
-    router: Arc<Router>,
+pub(crate) struct Shared {
+    pub(crate) config: ServerConfig,
+    pub(crate) router: Arc<Router>,
     middleware: Arc<MiddlewareStack>,
     cx: CallContext,
-    logger: Arc<dyn Logger>,
-    counters: Counters,
+    pub(crate) logger: Arc<dyn Logger>,
+    pub(crate) counters: Counters,
     jobs: Arc<JobQueue>,
-    stopping: AtomicBool,
+    pub(crate) stopping: AtomicBool,
     started_at: Instant,
     /// Pre-built TLS acceptor (cert chain + key were loaded at `build`).
     /// `None` when the `tls` feature is off or `with_tls` was not used.
@@ -1038,6 +1038,14 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
                 };
                 request.insert_extension("peer", peer.to_string());
 
+                #[cfg(feature = "ws")]
+                {
+                    if crate::ws::takeover(&shared, &mut reader, &request, peer) {
+                        reader.get_mut().shutdown_write();
+                        return;
+                    }
+                }
+
                 let head_only = request.method == Method::Head;
                 let response = shared.middleware.run(request, &shared.router, &shared.cx);
                 served += 1;
@@ -1078,7 +1086,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_response(
+pub(crate) fn write_response(
     transport: &mut dyn Transport,
     response: &Response,
     http_minor: u8,
@@ -1133,7 +1141,7 @@ fn write_response(
 }
 
 /// RFC 7231 IMF-fixdate, computed without a date library.
-fn http_date() -> String {
+pub(crate) fn http_date() -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",

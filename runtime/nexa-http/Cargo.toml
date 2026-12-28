@@ -13,6 +13,10 @@ workspace = true
 default = []
 # TLS transport for the server and client (requires nexa-tls/OpenSSL 3).
 tls = ["dep:nexa-tls"]
+# WebSocket server (RFC 6455), opt-in; orthogonal to `tls` (`--features tls,ws`).
+# The `Sec-WebSocket-Accept` hash uses an in-tree safe-Rust SHA-1 (PD-25);
+# no OpenSSL is required for `ws` alone.
+ws = []
 
 [dependencies]
 nexa-runtime-core = { workspace = true }
