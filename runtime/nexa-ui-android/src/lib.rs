@@ -244,7 +244,6 @@ fn hit_name(hit: &HitOutcome) -> &'static str {
         HitOutcome::None => "none",
     }
 }
-
 fn outcome_name(outcome: &DispatchOutcome) -> &'static str {
     match outcome {
         DispatchOutcome::Dispatched(_) => "dispatched",

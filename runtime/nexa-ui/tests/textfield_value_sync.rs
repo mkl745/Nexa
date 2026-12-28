@@ -69,11 +69,7 @@ fn field_session(
         Size::new(Lu::from_dp(160.0).unwrap(), Lu::from_dp(40.0).unwrap()),
     )
     .expect("intrinsic size");
-    (
-        tree,
-        m,
-        FieldSession { root, field_ctx },
-    )
+    (tree, m, FieldSession { root, field_ctx })
 }
 
 #[test]

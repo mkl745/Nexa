@@ -251,7 +251,13 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   **TextField state synchronization per `OQ-RND-05`** (the 9E `value`
   semantics gap — the contract-forbidden disabled/value path from
   ADR-0024): controlled `value` reaching semantics, focus/IME behavior,
-  two-way sync with `State<String>`.
+  two-way sync with `State<String>`. (3) **Animated transitions per
+  `OQ-ANI-03`** — additive `list_version` bump of the DisplayList
+  (`PushTransform`/`PopTransform`/`PushOpacity`/`PopOpacity`) with
+  host-frame-tick plumbing (Android:Choreographer path noted; iOS
+  explicitly not claimed). (4) **Async UI handlers** — `Handler::new_async`
+  wired behind the `nxr-async` profile with Core `Send` classification per
+  STATE_MODEL §18 (**X-29**, E0603). Fences hold until their item closes.
 
 - **TextField sync status (2026-12-26, 13C-textfield session).** Item (2)
   is **delivered**: OQ-RND-05 resolved by ADR-0051 — write-then-dispatch
@@ -264,13 +270,7 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   wiring and IME composition policy remain deferred (9G / Phase 10);
   OQ-A11Y-02 (`disabled`) remains DECIDED not-MVP-4. Items (1), (3), (4)
   remain pending 13B / `OQ-ANI-03` / X-29 respectively. 13C itself is
-  **not** closed — remaining items keep their commission requirements. (3) **Animated transitions per
-  `OQ-ANI-03`** — additive `list_version` bump of the DisplayList
-  (`PushTransform`/`PopTransform`/`PushOpacity`/`PopOpacity`) with
-  host-frame-tick plumbing (Android:Choreographer path noted; iOS
-  explicitly not claimed). (4) **Async UI handlers** — `Handler::new_async`
-  wired behind the `nxr-async` profile with Core `Send` classification per
-  STATE_MODEL §18 (**X-29**, E0603). Fences hold until their item closes.
+  **not** closed — remaining items keep their commission requirements.
 - **Dependencies.** 13A (claim and fence state), 13B (runtime async I/O),
   owner confirmation of the DisplayList v2 bump.
 - **Exit gates.** Pending-future e2e (spawn timer → `await` → state);
