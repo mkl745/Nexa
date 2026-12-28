@@ -73,6 +73,29 @@ Stage 7 imposes method; it does not prohibit measurement). Priority-4
 items are independent and slot into any order; 13K and 13L are the cheapest
 high-value wins and may land first if the owner wants early hygiene.
 
+**Assumed next-sub-milestone order (owner decision, 2026-12-26, 13A closure
+session; additive; revisable by the owner at any time — this records an
+assumption, not a commitment):**
+
+```text
+13C-textfield (OQ-RND-05; see §5.13C)
+  → 13C-animations (OQ-ANI-03; §5.13C)
+  → 13B (async reactor + TLS + WebSocket; §5.13B)
+  → 13C-pending-future (needs 13B; §5.13C)
+  → 13D (Web renderer; §5.13D)
+  → 13E/13F (iOS / Desktop renderers; §5.13E, §5.13F)
+  → 13G/13H (LLVM/Cranelift; benchmarks; §5.13G, §5.13H)
+  → 13I/13J (registry foundations; docs; §5.13I, §5.13J)
+  → 13K–13N (housekeeping; §5.13K–§5.13N)
+```
+
+Rationale (recorded verbatim from the owner decision): 13C-textfield and
+13C-animations are self-contained, fast, and directly improve UI/UX (forms,
+transitions); 13B is the largest backend gap and needs its own ADR
+superseding ADR-0018/ADR-0019; 13C-pending-future depends on 13B. This
+order does not lift or weaken any fence, gate, or dependency recorded
+below; each commissioned sub-milestone remains individually owner-gated.
+
 ## 4. Sub-milestone graph
 
 ```text
@@ -171,6 +194,21 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   (13A-impl-1..4) and the binding handoff rules. No 13A-impl work and no ADR
   acceptance is authorized by that document or by the drafts; acceptance
   happens per debt inside its own 13A-impl session. (Additive clarity
+  pointer; no technical change to this section.)
+- **13A closure (2026-12-26; 13A-closure session).**
+  **Complete (13A-impl-1..4 closed at a16dc36; see `reports/PHASE_13_13A_REPORT.md`).**
+  All four debts closed-with-evidence under bounded contracts per the design
+  (P0.1 ADR-0047; P1.1 ADR-0048; P0.3 ADR-0049; P0.2 ADR-0050); frozen
+  crates untouched (zero parser/sema/HIR diff vs the 13A-design head
+  `992d539`); both baselines re-verified at the closure head (1.97.0:
+  1,268/0 across 128 targets; 1.100.1: 1,338/0 across 164 targets); zero
+  gates removed or reworded (P1.1's verifier write-overlap `E0913` narrowed
+  for the static full-overwrite/prefix/root case per ADR-0048; P0.3's
+  capture `E0920` narrowed to the unsupported remainder per ADR-0049 —
+  both per their accepted ADRs); B-1 remains open; no PD-2 wording was
+  amended (per-item owner sign-off only, not authorized); `SECURITY_REVIEW.md`
+  was not updated by the closure session (not authorized); no OQ was
+  resolved. See `reports/PHASE_13_13A_REPORT.md`. (Additive status
   pointer; no technical change to this section.)
 
 ### 13B — Backend scale (Priority 1)

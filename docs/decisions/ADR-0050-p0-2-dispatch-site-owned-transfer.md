@@ -111,7 +111,7 @@ changes, and no other frozen path may be touched.
 | `docs/runtime/RUNTIME_API.md` | §14.1 additive clarification: the ownership contract is defined per dispatch site in the compiler's registry (today: `Handler::call`); distinguish owned transfer vs stale/rejected drop |
 | `docs/ui/STATE_MODEL.md` | §14.1 additive clarification, same wording discipline |
 | `docs/release/KNOWN_LIMITATIONS.md` | P0.2 entry only: record dispatch-site-driven mechanism, extended matrix, and the explicitly deferred expected-type inference with its revisit trigger; retained boundaries restated |
-| `reports/PHASE_13_13A4_P0_2_REPORT.md` | Create the 13A-impl-4 report |
+| `reports/PHASE_13_13A_IMPL_4_REPORT.md` | Create the 13A-impl-4 report — normalized to the delivered path by the 13A closure session (owner decision, 2026-12-26); sub-allowlist description unchanged |
 
 ## Gate removals
 

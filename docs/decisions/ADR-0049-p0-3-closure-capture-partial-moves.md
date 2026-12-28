@@ -98,7 +98,7 @@ with exact files or mark P0.3 capture-partial-moves BLOCKED — never widen.
 | `compiler/nexa-mir/src/verify.rs` | §Decision 3 only: capture-rooted static paths enter the ordinary moved-path state machine; `is_closure_capture_place` narrowed accordingly; tests extended, not weakened |
 | `compiler/nexa-codegen-c/tests/state_one_shot_cleanup.rs` | Add static-field capture-partial-move regressions; keep all existing tests (incl. `partial_moves_inside_nested_captures_remain_fenced` for the *unsupported* subset — retargeted, not deleted) |
 | `docs/release/KNOWN_LIMITATIONS.md` | P0.3 entry only: lift the capture-partial-move boundary for the static shape set; retained boundaries restated |
-| `reports/PHASE_13_13A3_P0_3_REPORT.md` | Create the 13A-impl-3 report |
+| `reports/PHASE_13_13A_IMPL_3_REPORT.md` | Create the 13A-impl-3 report — normalized to the delivered path by the 13A closure session (owner decision, 2026-12-26); sub-allowlist description unchanged |
 
 No other path is authorized. `MEMORY_MODEL.md` needs no normative change
 (the move-place rules are already uniform); if the session finds wording

@@ -123,7 +123,7 @@ BLOCKED — never widen silently.
 | `compiler/nexa-mir/src/verify.rs` (test module) | Add accept/reject unit tests for the three overlap cases |
 | `docs/release/KNOWN_LIMITATIONS.md` | P1.1 entry only: lift the "reassignment does not reinitialize a moved/uninitialized projected path" boundary for the static shape set; state retained boundaries (dynamic/index/deref/`VariantField`/user-`Drop`/partial overlap) |
 | `docs/specification/MEMORY_MODEL.md` | §1/§1.1 additive note only: static projected reinitialization is verified; normative text and §4 unchanged |
-| `reports/PHASE_13_13A2_P1_1_REPORT.md` | Create the 13A-impl-2 report |
+| `reports/PHASE_13_13A_IMPL_2_REPORT.md` | Create the 13A-impl-2 report — normalized to the delivered path by the 13A closure session (owner decision, 2026-12-26); sub-allowlist description unchanged |
 
 ## Gate removals / narrowing
 

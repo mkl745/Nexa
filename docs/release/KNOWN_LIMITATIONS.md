@@ -1174,3 +1174,34 @@ unsupported surfaces are enumerated in
   PD-6).** No release artifact, checksum manifest of a *published* release,
   provenance attestation, or public registry entry exists or is claimed.
   The decision itself is recorded in `reports/PHASE_12_REPORT.md`.
+
+## Phase 13A Closure Addendum (2026-12-26): `E0910` on user `impl Drop` in UI source files
+
+- **New open finding (owner-recorded; do NOT fix in 13A closure).** A user
+  `impl Drop for <Type>` declared inside a UI source file (one that contains
+  a `pub component`) fails MIR verification with **`E0910` ("MIR function
+  `drop` has no basic blocks")** — the generated `drop` shim reaches the MIR
+  verifier without a body. The identical `impl Drop` in a plain (component-free)
+  module compiles and is exercised by the Phase 10.5c ownership fixtures.
+  No `.nx` file in-tree combines `pub component` with a user `impl Drop`
+  (grep-verified 2026-12-26), so the combination was unexercised until the
+  13A-impl-4 matrix work ran into it as a fixture-design blocker
+  (`reports/PHASE_13_13A_IMPL_4_REPORT.md` §3.2). This is not an
+  ownership-semantics defect of any 13A change; the 13A mechanism changes
+  (registry, matrix) are orthogonal.
+- **Severity / impact.** Robustness/ergonomics gap with no known soundness
+  impact: valid programs that declare `impl Drop` in UI source files are
+  rejected outright with an internal-flavored `E0910` instead of compiling or
+  receiving a proper diagnostic. No memory-safety claim is affected; nothing
+  ships in 13A relying on this combination.
+- **Owner action (future fix session).** A future session must determine the
+  correct behavior (most plausible: a proper sema/HIR diagnostic rejecting or
+  supporting user `impl Drop` in UI source files, or a fix in HIR lowering of
+  the drop shim for UI modules), verify with a fixture that combines
+  `pub component` + `impl Drop` (the 13A-impl-4 fixture is a ready-made
+  reproducer), and land it behind its own commission. Until then:
+  **do not declare a user `impl Drop` in a UI source file**; the mixed
+  Copy/non-Copy dispatch-site matrix in `native_tests.rs` uses a
+  String-payload event instead.
+- **Recorded per owner decision at the 13A closure (2026-12-26). Out of 13A
+  scope; not fixed here; not claimed fixed.**

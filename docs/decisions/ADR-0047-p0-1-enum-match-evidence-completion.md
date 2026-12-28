@@ -87,7 +87,7 @@ one) naming the exact files and changes — do not widen this list implicitly.
 | `compiler/nexa-codegen-c/tests/enum_match_ownership.rs` | Add the §Decision-1 cases as new test functions; keep every existing test and assertion unchanged |
 | `docs/release/KNOWN_LIMITATIONS.md` | P0.1 entry only: state the extended evidence and restate retained fences; do not touch P0.2/P0.3/P1.1/P1.2 or any State gate |
 | `docs/specification/MEMORY_MODEL.md` | §1.1 only: additive note that the P0.1 matrix now covers nested/remainder shapes; normative wording and all other sections unchanged |
-| `reports/PHASE_13_13A1_P0_1_REPORT.md` | Create the 13A-impl-1 report (baseline reconciliation, fail-before/pass-after or bounded pass-after evidence, gate ledger, handoff) |
+| `reports/PHASE_13_13A_IMPL_1_REPORT.md` | Create the 13A-impl-1 report (baseline reconciliation, fail-before/pass-after or bounded pass-after evidence, gate ledger, handoff) — normalized to the delivered path by the 13A closure session (owner decision, 2026-12-26); sub-allowlist description unchanged |
 
 No other path is authorized. In particular: do not edit `compiler/` sources,
 `runtime/`, ADRs other than this one, or `docs/architecture/PHASE_13_PLAN.md`.
