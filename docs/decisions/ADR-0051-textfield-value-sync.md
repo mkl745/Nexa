@@ -1,7 +1,7 @@
 # ADR-0051: TextField value ownership and on_input ordering (resolves OQ-RND-05) — 13C-textfield
 
-- **Status:** Proposed (2026-12-26) — pending owner-commissioned 13C-textfield session; accepting authority is the 13C-textfield session only, for this item only; no carryover.
-- **Date:** 2026-12-26.
+- **Status:** Accepted (2026-12-26) — accepted solely inside the 13C-textfield session, for this item only; no carryover authorization to any other session, ADR, debt, or phase. The §7 "Not in scope" list remains in force and unauthorized to lift here (no Android JNI/EditText wiring, no IME composition policy, no `enabled` property, no OQ-A11Y-02 change). Nothing in this file authorizes work outside the 13C-textfield allowlist.
+- **Date:** 2026-12-26 (proposed and accepted 2026-12-26, same day, by owner authorization of the 13C-textfield session; docs-only Proposed commit `6d0beba`).
 - **Decision owners:** UI runtime (`runtime/nexa-ui`) and UI language/semantics maintainers
 - **Related:** `docs/ui/UI_LANGUAGE.md` §4.7, §6.4, §7.2, §7.5; `docs/ui/STATE_MODEL.md` §6.2, §7.1; `docs/ui/RENDERING_ARCHITECTURE.md` §5.2, §6, §8.2–§8.5, §9; `docs/ui/ACCESSIBILITY.md` (OQ-A11Y-02, value field); `docs/ui/GRAPHICS_TYPOGRAPHY.md` (cross-reference); `docs/architecture/PHASE_13_PLAN.md` §5.13C; `docs/decisions/ADR-0024-render-tree-and-hybrid-presentation.md` and `ADR-0027-semantics-ir-and-a11y-requirement-wording.md` (Semantics IR, T-A11Y-PURITY); `docs/decisions/ADR-0050-p0-2-dispatch-site-owned-transfer.md` (dispatch-site pattern); `reports/PR_ANDROID_API35_REPORT.md` (10.5i input scope note — see Context).
 
