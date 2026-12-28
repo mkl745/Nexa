@@ -56,13 +56,13 @@ pub use json::{FromJson, JsonError, ToJson, Value};
 pub use log::{
     AccessLog, CapturingLogger, JsonLogger, Level, Logger, RequestIdLayer, TimeoutLayer,
 };
-pub use router::{CallContext, Handler, Middleware, MiddlewareStack, Next, Router, Validator};
-pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats};
-pub use types::{Body, FieldError, Headers, HttpError, Method, Request, Response, Status};
 #[cfg(feature = "tls")]
 pub use nexa_tls::TlsVersion;
+pub use router::{CallContext, Handler, Middleware, MiddlewareStack, Next, Router, Validator};
 #[cfg(feature = "tls")]
 pub use server::TlsServerConfig;
+pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats};
+pub use types::{Body, FieldError, Headers, HttpError, Method, Request, Response, Status};
 
 /// Crate version, reported in startup logs.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

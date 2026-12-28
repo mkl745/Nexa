@@ -125,10 +125,7 @@ impl std::fmt::Debug for ConnectionJob {
                 f.debug_tuple("Plain").field(&transport.kind()).finish()
             }
             #[cfg(feature = "tls")]
-            ConnectionJob::Tls(stream) => f
-                .debug_tuple("Tls")
-                .field(&stream.peer_addr())
-                .finish(),
+            ConnectionJob::Tls(stream) => f.debug_tuple("Tls").field(&stream.peer_addr()).finish(),
         }
     }
 }
@@ -725,9 +722,8 @@ impl ServerBuilder {
         #[cfg(feature = "tls")]
         let tls = match self.tls.take() {
             Some(config) => Some(
-                TlsAcceptor::new(config.into_server_config()).map_err(|err| {
-                    RuntimeError::config(format!("TLS termination: {err}"))
-                })?,
+                TlsAcceptor::new(config.into_server_config())
+                    .map_err(|err| RuntimeError::config(format!("TLS termination: {err}")))?,
             ),
             None => None,
         };
@@ -950,7 +946,10 @@ fn tls_handshake(
         shared.logger.log(
             Level::Error,
             "tls_acceptor_missing",
-            &[("reason", Value::from("a TLS job reached a worker without an acceptor"))],
+            &[(
+                "reason",
+                Value::from("a TLS job reached a worker without an acceptor"),
+            )],
         );
         shared
             .counters
