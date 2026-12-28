@@ -19,8 +19,8 @@
   work is identical; only the numbering differs. The reactor-feature
   slice (`TransportKind` / `with_transport`) is **not** implemented and
   remains unauthorized.
-- **Status:** implementation + report committed; **13B-impl-3 (and all
-  later steps) NOT started.**
+- **Status:** implementation committed; **CI green at `67462fb`**;
+  **13B-impl-3 (and all later steps) NOT started.**
 
 ---
 
@@ -81,8 +81,10 @@ Frozen parser/sema/HIR: **zero touches** (`git diff --stat` over
 1. `ae86010` — `13B-impl-2: ADR-0054 (TLS termination, impl-2 scope only)
    + PD-20 (impl-2 cap: 0 new unsafe sites; 97/37 unchanged); ADR-0053
    scope note; docs-only`. Pushed (`a7179f5..ae86010`).
-2. `<impl-commit>` — implementation (§3) + tests + inventory line refresh
+2. `9e046fc` — implementation (§3) + tests + inventory line refresh
    + this report.
+3. `523f806`, `2baa13c` — fmt close-out rounds (CI-driven).
+4. `67462fb` — clippy close-out (CI-driven).
 
 ## 2. Unsafe cap for impl-2 — proposal, enumeration, PD-20
 
@@ -233,12 +235,13 @@ shared libraries on this host`. The plain-Rust fail-closed chain
 | nexa-tls in isolation | **3/3 unit + 7/7 integration** (unchanged) |
 | `cargo test -p nexa-http --features tls` | **89/89** (53 + 7 + 16 + 13) |
 
-**CI**: not observed yet at the implementation head at report-writing
-time. MSRV 1.97.0 evidence for this head must come from `msrv-floor-1-97`
-(no local 1.97.0 wheel). Note CI does **not** enable `nexa-http/tls`
-(workspace feature flags unchanged); the 13 TLS e2e tests were run
-locally with OpenSSL 3.0.20 and are recorded here — enabling them in CI
-is an explicit owner call (workflow change), deliberately not taken.
+**CI**: observed **green** at the final head `67462fb` (both the 1.100.1
+OQ-1 gate and the 1.97.0 MSRV floor pass, including fmt and
+`clippy -D warnings`; MSRV 1.97.0 evidence comes from that job — no local
+1.97.0 wheel). Note CI does **not** enable `nexa-http/tls` (workspace
+feature flags unchanged); the 13 TLS e2e tests were run locally with
+OpenSSL 3.0.20 and are recorded here — enabling them in CI is an explicit
+owner call (workflow change), deliberately not taken.
 
 ## 6. Gates narrowed / removed / retained
 
@@ -289,8 +292,16 @@ gates run only in commissioned sessions (e.g. this one).
 1. `a7179f5` — impl-1 HEAD (baseline).
 2. `ae86010` — docs-only: ADR-0054 + PD-20 + ADR-0053 scope note +
    decisions index. Pushed.
-3. `<impl-commit>` — implementation + tests + inventory line refresh +
-   this report. Pushed.
+3. `9e046fc` — implementation + tests + inventory line refresh + this
+   report. Pushed.
+4. `523f806` — fmt close-out (vertical chain for the
+   `tls_handshake_errors` fetch_add; unwrap the 124-char format! literal
+   via `concat!`; deterministic export order). Pushed.
+5. `2baa13c` — fmt round 2 (2024-style import order per rustfmt:
+   cfg items inline with singles before groups; single-line debug arm;
+   map_err chain; wrapped reason array). Pushed.
+6. `67462fb` — clippy close-out (`infallible_destructuring_match` in the
+   non-TLS worker arm). Pushed. **CI green at this head.**
 
 ## 10. Verification performed this session
 
@@ -310,5 +321,15 @@ gates run only in commissioned sessions (e.g. this one).
   runtime-verified (alert `certificate_required` server-side; client
   observes failure at connect or first read; no HTTP response).
 - Lockfile: unchanged. PD-7: intact. Frozen stages: empty diff.
-- CI: pending at report-writing time; results to be recorded by the
-  owner/CI after push (never claimed in advance).
+- CI at the implementation head `67462fb`: **green** — both
+  `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` and
+  `MSRV floor (1.97.0)` pass (fmt scoped gate, `clippy -D warnings`,
+  unit+integration tests; 1.97.0 evidence comes from the MSRV job —
+  no local 1.97.0 wheel), and every other job passes (supply chain,
+  sanitizers, reproducibility, SBOM, interop, Android/UI).
+  Two fmt/clippy rounds were needed and are recorded as commits 4–6
+  above (`523f806`, `2baa13c`, `67462fb`); the 13 TLS e2e tests are
+  **not** exercised by CI (workflows do not enable
+  `nexa-http --features tls`) — they were run locally with OpenSSL
+  3.0.20 and are recorded here; enabling the feature in CI remains an
+  owner call, deliberately not taken.
