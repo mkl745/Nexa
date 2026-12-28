@@ -1136,12 +1136,15 @@ unsupported surfaces are enumerated in
   treated as device evidence regardless (PD-9). Input dispatch on real
   devices remains unverified everywhere.
 - **`unsafe` inventory is enforced, but 16 crates are not lint-gated
-  (`F-12D-03`).** 36 crates scanned (70 `unsafe {` blocks, 1 `unsafe fn`,
-  4 `unsafe impl`, 11 `extern "C"` items); 16/36 have no crate-level
+  (`F-12D-03`).** (Updated in-place 2026-12-28, 13B-impl-1:) 37 crates
+  scanned (79 `unsafe {` blocks, 1 `unsafe fn`, 4 `unsafe impl`,
+  12 `extern "C"` items; 97 sites). 16 crates have no crate-level
   `forbid`/`deny(unsafe_code)`. All 16 currently contain **zero** `unsafe`
   sites, and CI's inventory gate fails on any unbaselined `unsafe`, so this
   is prospective risk only — recorded for the next cycle, not a current
-  defect.
+  defect. `runtime/nexa-reactor` (Phase 13B) is the fourth audited carve-out
+  and is explicitly lint-tracked as `allow` with its sites dispositioned
+  (`UNSAFE_INVENTORY.md`), so it does not join the unlint-gated 16.
 - **`unsafe`-heavy FFI crates are not fuzzed (`F-12D-06`).**
   `runtime/nexa-tls` and `runtime/nexa-db` are reviewed but not fuzzed;
   cargo-fuzz/nightly is unavailable in this environment. Evidence against

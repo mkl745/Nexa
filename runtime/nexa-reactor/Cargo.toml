@@ -1,0 +1,17 @@
+[package]
+name = "nexa-reactor"
+description = "Readiness reactor (Linux epoll) for the Nexa backend; opt-in transport support for nexa-http. Readiness only — never I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Audited FFI boundary #4 (after nexa-tls, nexa-db, nexa-platform/src/signals.rs):
+# hand-written raw extern "C" for Linux epoll/eventfd/fcntl. No libc, no
+# crates.io dependencies. Every unsafe site is recorded in
+# tools/security/unsafe_baseline.json (ADR-0053, PD-18).
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[dependencies]

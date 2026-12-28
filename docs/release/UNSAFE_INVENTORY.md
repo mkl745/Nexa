@@ -22,13 +22,13 @@
 
 ## 1. Totals
 
-- Crates scanned: **36** (`compiler`, `runtime`, `backend`, `tools` roots)
-- `unsafe { }` blocks: **70**
+- Crates scanned: **37** (`compiler`, `runtime`, `backend`, `tools` roots)
+- `unsafe { }` blocks: **79**
 - `unsafe fn`: **1**
 - `unsafe extern "C" fn` pointer *types*: **1**
 - `unsafe impl`: **4**
-- `extern "C"` items: **11**
-- Crates with `#![forbid(unsafe_code)]`: **16 / 36** (`compiler/nexa-adapter`, `compiler/nexa-agent`, `compiler/nexa-build`, `compiler/nexa-cbind`, `compiler/nexa-codegen`, `compiler/nexa-codegen-c`, `compiler/nexa-edit`, `compiler/nexa-ffi`, `compiler/nexa-lsp`, `compiler/nexa-pkg`, `compiler/nexa-plugin`, `compiler/nexa-recovery`, `runtime/nexa-async`, `runtime/nexa-http`, `runtime/nexa-net`, `runtime/nexa-runtime-core`)
+- `extern "C"` items: **12**
+- Crates with `#![forbid(unsafe_code)]`: **16 / 37** (`compiler/nexa-adapter`, `compiler/nexa-agent`, `compiler/nexa-build`, `compiler/nexa-cbind`, `compiler/nexa-codegen`, `compiler/nexa-codegen-c`, `compiler/nexa-edit`, `compiler/nexa-ffi`, `compiler/nexa-lsp`, `compiler/nexa-pkg`, `compiler/nexa-plugin`, `compiler/nexa-recovery`, `runtime/nexa-async`, `runtime/nexa-http`, `runtime/nexa-net`, `runtime/nexa-runtime-core`)
 
 ## 2. Per-crate status
 
@@ -64,6 +64,7 @@
 | `runtime/nexa-http` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-net` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-platform` | 3 | 0 | 0 | 2 | allow |
+| `runtime/nexa-reactor` | 9 | 0 | 0 | 1 | allow |
 | `runtime/nexa-runtime-core` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-tls` | 42 | 1 | 3 | 2 | allow |
 | `runtime/nexa-ui` | 0 | 0 | 0 | 0 | none |
@@ -109,6 +110,16 @@
 | `runtime/nexa-platform/src/signals.rs:51` (unsafe_block) | bounded | accepted | `signal(2)` registration: relies on POSIX `signal` semantics and on `handle` remaining async-signal-safe; Linux-only, not claimed portable. `sigaction` with explicit flags would be the hardening step if signals are ever used for anything but a cooperative flag. |
 | `runtime/nexa-platform/src/signals.rs:82` (unsafe_block) | justified | accepted | `raise` call; POSIX call with primitives only (no memory transfer). |
 | `runtime/nexa-platform/src/signals.rs:99` (unsafe_block) | justified | accepted | `kill` call; POSIX call with primitives only (no memory transfer). |
+| `runtime/nexa-reactor/src/sys_linux.rs:54` (extern_c) | justified | accepted | Mechanical declarations of the Linux epoll/eventfd/fcntl uapi (epoll_create1/epoll_ctl/epoll_wait/eventfd/fcntl), transcribed from the man pages; `EpollEvent` is `#[repr(C, packed(4))]` matching the measured little-endian ABI (sizeof=12); no Rust memory crosses the boundary. |
+| `runtime/nexa-reactor/src/sys_linux.rs:71` (unsafe_block) | justified | accepted | `OwnedFd::from_raw_fd` for a fresh fd returned by `epoll_create1`/`eventfd` in this crate; unique ownership, no other references exist; sole entry point wrapping raw creator returns. |
+| `runtime/nexa-reactor/src/sys_linux.rs:79` (unsafe_block) | justified | accepted | `epoll_create1(EPOLL_CLOEXEC)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed. |
+| `runtime/nexa-reactor/src/sys_linux.rs:86` (unsafe_block) | justified | accepted | `eventfd(0, EFD_CLOEXEC\|EFD_NONBLOCK)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed. |
+| `runtime/nexa-reactor/src/sys_linux.rs:94` (unsafe_block) | bounded | accepted | `epoll_ctl(ADD)`: `event` points to a caller-owned `#[repr(C, packed(4))] EpollEvent` valid for the call duration; fds are live and owned by the caller at the call site; O_NONBLOCK is set beforehand by the safe layer. |
+| `runtime/nexa-reactor/src/sys_linux.rs:100` (unsafe_block) | bounded | accepted | `epoll_ctl(MOD)`: same argument-validity contract as ADD; the interest token was already validated by the safe registry before this call. |
+| `runtime/nexa-reactor/src/sys_linux.rs:107` (unsafe_block) | bounded | accepted | `epoll_ctl(DEL)`: Linux >= 2.6.9 ignores the `event` argument; NULL is passed and never dereferenced; fds are live at the call site (or already gone, in which case the kernel returns an error which the safe layer handles by freeing the slot regardless). |
+| `runtime/nexa-reactor/src/sys_linux.rs:123` (unsafe_block) | bounded | accepted | `epoll_wait` writes at most `MAX_EVENTS` `EpollEvent` (12 bytes, packed(4)) into a stack buffer sized exactly for them; the kernel cannot write past the buffer; `n < 0` mapped to `io::Error`; `EINTR` retried by the safe layer. |
+| `runtime/nexa-reactor/src/sys_linux.rs:135` (unsafe_block) | justified | accepted | `fcntl(F_GETFL)` with no variadic argument; fd is live at the call site; negative return mapped to `io::Error`. |
+| `runtime/nexa-reactor/src/sys_linux.rs:142` (unsafe_block) | bounded | accepted | `fcntl(F_SETFL, flags \| O_NONBLOCK)`: variadic argument passed as c_int matching the kernel ABI for F_SETFL; fd is live at the call site; preserves existing flag bits. |
 | `runtime/nexa-tls/src/lib.rs:244` (unsafe_impl) | bounded | accepted | auto-trait assertion; relies on the documented threading discipline of the wrapped C object (see crate module docs). |
 | `runtime/nexa-tls/src/lib.rs:246` (unsafe_impl) | bounded | accepted | auto-trait assertion; relies on the documented threading discipline of the wrapped C object (see crate module docs). |
 | `runtime/nexa-tls/src/lib.rs:251` (unsafe_block) | justified | accepted | `SSL_CTX_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module. |

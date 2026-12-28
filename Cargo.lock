@@ -351,6 +351,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-reactor"
+version = "0.1.0"
+
+[[package]]
 name = "nexa-recovery"
 version = "0.1.0"
 dependencies = [

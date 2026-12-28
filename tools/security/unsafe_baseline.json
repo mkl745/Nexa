@@ -274,6 +274,86 @@
       "note": "`kill` call; POSIX call with primitives only (no memory transfer)."
     },
     {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 54,
+      "kind": "extern_c",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "Mechanical declarations of the Linux epoll/eventfd/fcntl uapi (epoll_create1/epoll_ctl/epoll_wait/eventfd/fcntl), transcribed from the man pages; `EpollEvent` is `#[repr(C, packed(4))]` matching the measured little-endian ABI (sizeof=12); no Rust memory crosses the boundary."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 71,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`OwnedFd::from_raw_fd` for a fresh fd returned by `epoll_create1`/`eventfd` in this crate; unique ownership, no other references exist; sole entry point wrapping raw creator returns."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 79,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`epoll_create1(EPOLL_CLOEXEC)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 86,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`eventfd(0, EFD_CLOEXEC|EFD_NONBLOCK)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 94,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`epoll_ctl(ADD)`: `event` points to a caller-owned `#[repr(C, packed(4))] EpollEvent` valid for the call duration; fds are live and owned by the caller at the call site; O_NONBLOCK is set beforehand by the safe layer."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 100,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`epoll_ctl(MOD)`: same argument-validity contract as ADD; the interest token was already validated by the safe registry before this call."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 107,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`epoll_ctl(DEL)`: Linux >= 2.6.9 ignores the `event` argument; NULL is passed and never dereferenced; fds are live at the call site (or already gone, in which case the kernel returns an error which the safe layer handles by freeing the slot regardless)."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 123,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`epoll_wait` writes at most `MAX_EVENTS` `EpollEvent` (12 bytes, packed(4)) into a stack buffer sized exactly for them; the kernel cannot write past the buffer; `n < 0` mapped to `io::Error`; `EINTR` retried by the safe layer."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 135,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`fcntl(F_GETFL)` with no variadic argument; fd is live at the call site; negative return mapped to `io::Error`."
+    },
+    {
+      "path": "runtime/nexa-reactor/src/sys_linux.rs",
+      "line": 142,
+      "kind": "unsafe_block",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "`fcntl(F_SETFL, flags | O_NONBLOCK)`: variadic argument passed as c_int matching the kernel ABI for F_SETFL; fd is live at the call site; preserves existing flag bits."
+    },
+    {
       "path": "runtime/nexa-tls/src/lib.rs",
       "line": 244,
       "kind": "unsafe_impl",
@@ -729,6 +809,7 @@
     "runtime/nexa-http": "forbid",
     "runtime/nexa-net": "forbid",
     "runtime/nexa-platform": "allow",
+    "runtime/nexa-reactor": "allow",
     "runtime/nexa-runtime-core": "forbid",
     "runtime/nexa-tls": "allow",
     "runtime/nexa-ui": "none",

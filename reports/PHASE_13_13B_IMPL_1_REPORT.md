@@ -73,7 +73,266 @@ failure at `a6f2767`.
 
 _(one entry per commit; each pairs code/docs with its report section)_
 
-1. `13B-impl-1: PD-15..PD-19 owner decisions (docs-only) + fix 3 ADR-0053 relative links`
-   — PD record + `docs/architecture` untouched + this report §0–§2.
+1. `33c9520` — `13B-impl-1: PD-15..PD-19 owner decisions (docs-only)
+   + fix 3 ADR-0053 relative links` (report §0–§2). Pushed.
+2. `2555da3` — `13B-impl-1: ADR-0053 accepted for 13B-impl-1 scope only`
+   (report §2 step 2). Status section of ADR-0053 now reads **Accepted
+   for 13B-impl-1 scope only** (reactor core + carve-out); open-questions
+   section marked RESOLVED via PD-15…PD-19; decisions index row updated.
+   13B-impl-2…5 remain unauthorized (Proposed-derived).
 
 _(subsequent sections appended by later commits; see §14)_
+
+## 3. Implementation summary (step 3 commit)
+
+New crate: **`runtime/nexa-reactor`** (workspace member; not a dependency
+of any other crate yet — integration lands in 13B-impl-2). **10 unsafe
+sites, 0 `unsafe_impl`, 0 `unsafe_fn`, 1 new `extern "C"` block.**
+
+Files:
+- `runtime/nexa-reactor/Cargo.toml` — no dependencies; `[lints.rust]
+  unsafe_code = "allow"` (carve-out pattern of nexa-tls/nexa-db).
+- `runtime/nexa-reactor/src/lib.rs` — crate docs: readiness-only contract,
+  platform gating (Linux implemented; macOS design-only stub fail-closed;
+  Windows `compile_error!`), nexa-async integration contract (additive;
+  timer/`Clock` driver untouched).
+- `runtime/nexa-reactor/src/sys_linux.rs` — raw `extern "C"` (no `libc`,
+  PD-15): `epoll_create1`, `epoll_ctl`, `epoll_wait`, `eventfd`, `fcntl`.
+  `EpollEvent = #[repr(C, packed(4))] { events: u32, data: u64 }` — the
+  little-endian kernel ABI, measured on this host (`sizeof == 12`,
+  `events @ 0`, `data @ 4`). Compile-time `compile_error!` for
+  big-endian (uapi reverses field order there; unverified).
+  Descriptors wrapped in `OwnedFd` immediately (no `close` declaration);
+  wakeup channel = `eventfd(2)` read/written via safe `File`.
+- `runtime/nexa-reactor/src/sys_stub.rs` — macOS/others design-only stub,
+  fail-closed `io::ErrorKind::Unsupported`; **no `unsafe`** (PD-17).
+- `runtime/nexa-reactor/src/reactor.rs` — **safe code**: `Reactor`,
+  `InterestId { slot: u32, generation: u32 }`, `InterestSet`,
+  `Readiness`, `ReactorError`, `WakeHandle` (eventfd dup via safe
+  `File::try_clone` — enables the cross-thread wake pattern without any
+  additional unsafe). Level-triggered (`EPOLLIN|EPOLLOUT|EPOLLRDHUP` +
+  always `EPOLLERR|EPOLLHUP`); **no `EPOLLET`**. Tokens encoded as
+  `(generation << 32) | slot` into `epoll_event.data`; stale events are
+  dropped fail-closed (slot freed/generation mismatch). Slot table is a
+  safe `Vec<Slot>` with a free list; slot cap `u32::MAX - 1` reserves the
+  `u64::MAX` wake sentinel. `Reactor: Send` (auto — `OwnedFd`/`File` are
+  Send), **`Sync` deliberately denied** via `PhantomData<Cell<()>>`,
+  zero `unsafe impl`. EINTR retried; wake events drained and never
+  surfaced; level-triggered semantics require callers to loop I/O until
+  `WouldBlock` (documented).
+- `runtime/nexa-reactor/tests/reactor.rs` — 10 functional tests on Linux
+  (readiness on data/writable, level-trigger persistence until drain,
+  `modify`, `EmptyInterest` rejection, stale-token fail-closed after
+  deregister + slot reuse generation bump, hang-up on peer close,
+  posted-wake unblocks `wait` and sentinel never surfaces, cross-thread
+  `WakeHandle` aborts indefinite `wait`, timeout expiry, `Send` bound).
+- `Cargo.toml` (+ member), `Cargo.lock` (+4 lines: new path package;
+  **zero `source =` entries**; PD-7 untouched).
+
+Bugs found and fixed during development (before any commit):
+1. `epoll_event` is **packed(4) (12 bytes) on x86_64** — measured with a C
+   probe (`sizeof=12`, `events@0`, `data@4`). First cut used un-packed
+   `repr(C)` (16 bytes); every readiness event was misdecoded
+   (`data` read as 0). Fixed with `#[repr(C, packed(4))]` on all Linux
+   targets; big-endian rejected at compile time.
+2. `Reactor::wake` could not be used from another thread (`wait` holds
+   `&mut self`). Fixed by adding `WakeHandle` (safe `File::try_clone` of
+   the eventfd) — the cross-thread wake used by the server shutdown path.
+3. `unsafe extern "C"` required since Rust 2024 for FFI blocks (compile
+   error on 1.100.1) — fixed.
+
+## 4. Unsafe inventory delta (before → after)
+
+| | sites | crates | unsafe_block | unsafe_fn | unsafe_impl | extern_c |
+|---|---|---|---|---|---|---|
+| Before (a6f2767) | **87** | **36** | 70 | 1 | 4 | 11 |
+| After (this head) | **97** | **37** | 79 | 1 | 4 | 12 |
+
+- New sites: **10** (1 `extern_c` + 9 `unsafe_block`), all classified
+  `justified` (6) or `bounded` (4), disposition `accepted`, with
+  per-call-site reviewer notes in `tools/security/unsafe_baseline.json`.
+  **Zero `unbounded`.** Cap ≤ 12 / +1 crate (PD-18): **within cap**
+  (≤ 99 sites / 37 crates); **2 sites remain** for the whole of
+  13B-impl-2…5 (e.g. the ≤ 2 `bounded` SHA-1 sites planned for the
+  WebSocket handshake in impl-4 — must fit the remaining headroom or
+  stop and re-open PD-18).
+- `unsafe_inventory.py --check`: **green** (97/37, all classified +
+  dispositioned). `docs/release/UNSAFE_INVENTORY.md` regenerated via
+  `--doc` (never hand-edited); `runtime/nexa-reactor` row shows `allow`
+  lint status with this ADR/PD as justification (F-12D-03 obligation
+  file-by-file: every unsafe file carries the justification header).
+- No 3-crate policy blanket lift; no other crate touched; nexa-async,
+  nexa-http, nexa-net remain `forbid(unsafe_code)` and untouched.
+- PD-2 wording preserved (documented C-layer exception, not a core-language
+  claim); PD-11 preserved; PD-14 preserved (F-12D-04 stays Medium).
+
+PD-3 dispositions for the 10 new sites (mirrors baseline records):
+
+| Site | Class | Disposition | JD-note (abbreviated) |
+|---|---|---|---|
+| `sys_linux.rs:54` `extern_c` | justified | accepted | mechanical uapi decls (epoll_create1/epoll_ctl/epoll_wait/eventfd/fcntl); no Rust memory crosses; `EpollEvent` packed(4) sized 12 |
+| `sys_linux.rs:71` `unsafe_block` | justified | accepted | `OwnedFd::from_raw_fd` of fresh create-call fds; unique ownership |
+| `sys_linux.rs:79` `unsafe_block` | justified | accepted | `epoll_create1(EPOLL_CLOEXEC)`; no pointer args; -1 → io error |
+| `sys_linux.rs:86` `unsafe_block` | justified | accepted | `eventfd(EFD_CLOEXEC\|EFD_NONBLOCK)`; no pointer args |
+| `sys_linux.rs:94` `unsafe_block` | bounded | accepted | `epoll_ctl(ADD)`: caller-owned packed(4) event, live fds, O_NONBLOCK preset |
+| `sys_linux.rs:100` `unsafe_block` | bounded | accepted | `epoll_ctl(MOD)`: same contract; token pre-validated by safe registry |
+| `sys_linux.rs:107` `unsafe_block` | bounded | accepted | `epoll_ctl(DEL)`: NULL event never dereferenced; slot freed regardless of kernel result |
+| `sys_linux.rs:123` `unsafe_block` | bounded | accepted | `epoll_wait`: fixed stack buffer exactly `MAX_EVENTS`×12 B; `n<0` → io error; EINTR retried by safe layer |
+| `sys_linux.rs:135` `unsafe_block` | justified | accepted | `fcntl(F_GETFL)`: no variadic arg; live fd |
+| `sys_linux.rs:142` `unsafe_block` | bounded | accepted | `fcntl(F_SETFL, flags\|O_NONBLOCK)`: variadic c_int per ABI; flag-preserving |
+
+## 5. Tests (before → after)
+
+Fail-before evidence (development, pre-commit): the first runnable cut of
+the reactor **failed 5 of 10 functional tests** (`register_reports_*`,
+`modify_*`, `deregister_*`, `hangup_*` — zero readiness events observed),
+rooted to the `epoll_event` layout error (Bug 1, §3); after the
+`packed(4)` fix and `WakeHandle` addition: **10/10 pass**
+(`cargo test -p nexa-reactor`: `test result: ok. 10 passed; 0 failed`).
+
+Full workspace at the impl head (doctests included; bfd recipe;
+`--locked --offline -j 2`; `CARGO_TARGET_DIR=/tmp/target-1100-13b`):
+
+| Metric | Result |
+|---|---|
+| `test result:` lines | **169** (baseline 166; +3 = nexa-reactor lib/integration/doctest targets) |
+| passed | **1360** (baseline 1350; +10 = nexa-reactor functional tests) |
+| failed | **0** |
+| `CARGO_EXIT` | **0** (log: `/tmp/13b1-fullsuite3.log`) |
+| Delta vs baseline | exactly the new reactor suite; no other suite changed |
+| nexa-reactor in isolation (final tree, post-formatting) | **10/10 pass** (`cargo test -p nexa-reactor`) |
+
+## 6. Gates narrowed / removed / retained
+
+- **Behavioral gates:** none narrowed or removed. Thread-per-connection
+  path untouched; no existing test weakened or deleted (0 lines removed
+  from existing tests).
+- **Inventory gate:** extended, not weakened — `--check` stays green;
+  CI gate applies to the +10 sites.
+- **New blocking gate:** `unsafe_inventory.py --check` green at this
+  head (97/37).
+- **Retained:** frozen-stage fences (parser/sema/HIR zero touches);
+  PD-14; E0910; B-1; PD-11.
+
+## 7. Platform coverage honesty
+
+Linux epoll: implemented and functionally tested. **macOS kqueue:
+design-only, NOT implemented, NOT verified** (PD-17; no macOS host).
+Windows: `compile_error!` at compile time. Big-endian Linux:
+`compile_error!` (uapi field order differs; unverified). 32-bit ARM
+little-endian: layout matches `packed(4)` (same packed 4-byte ABI) but
+is **unverified** (no target/runner); noted for future work. Rust MSRV
+1.97.0: only CI `msrv-floor-1-97` is evidence (local PyPI wheels stop
+at 1.100.0) — green at `a6f2767` (2m44s); must be re-observed at this
+head.
+
+
+## 8. Preserved state / non-claims
+
+- RC tag `v0.1.0-rc.1` (`9d9814b`) untouched. PR #49 open, unmerged.
+- `recovery/13c-animations-096042d-drifted` local-only, untouched.
+- PD-2 wording preserved (runtime C-layer exception, not a core claim);
+  PD-11 preserved (zero frozen-stage edits; MIR untouched); PD-14
+  preserved (F-12D-04 stays Medium); PD-3 dispositions recorded for all
+  10 new unsafe sites; PD-15…PD-19 recorded and applied; E0910, B-1,
+  X-29, 13C-pending-future unchanged (13B-impl-1 resolves no OPEN OQ —
+  none assigned; 13C-pending-future's 13B dependency now exists but the
+  flag stays OPEN).
+- OQ-RND-05 / OQ-ANI-03 remain RESOLVED (not re-litigated).
+- No release/marketing/performance claims. No throughput superiority
+  claim (13H method required). Thread-per-connection remains the
+  **default**; reactor is opt-in infrastructure only; no behavior change
+  for existing users/configs.
+- `SECURITY_REVIEW.md` **not edited** in this session (its boundary-table
+  row is a 13B-impl-5 exit gate).
+- `docs/release/KNOWN_LIMITATIONS.md` F-12D-03 bullet updated **in
+  place** with the new 97/37 numbers (documentation accuracy, not a
+  re-disposition); the 16 unlint-gated zero-site crates remain Deferred
+  (F-12D-03 unchanged).
+- Unverified 13C report claim ("PR-body trail") not repeated.
+- Open incident family: this is the **third** external `.git` rollback
+  today (recovery §0). Risk recorded; the recovery playbook
+  (backup → content-equality check → `reset --hard origin/<branch>`)
+  worked again; no history rewritten, nothing force-pushed.
+
+## 9. Handoff to 13B-impl-2 (not started)
+
+Per the design's order and the brief, the next step is **13B-impl-2:
+TLS termination** (owner decision #2: **system OpenSSL** — not vendored
+rustls) — i.e. `nexa-http`'s `tls` feature becomes real: `with_tls`
+server config (explicit cert/key paths, TLS ≥ 1.2 fatal-fail floor, no
+ALPN/tickets/resumption, fail-closed startup) + e2e tests (loopback TLS
+with test CA, `VerifyMode::System` sanity, wrong-cert fail,
+missing-OpenSSL fail-closed). The reactor→HTTP transport wiring
+(`TransportKind::{Blocking(default), Reactor}`, accept→wake→worker path,
+soak parity) is **13B-impl-2 or -impl-3 depending on owner sequencing**
+— the plan allows either order; the brief assigns TLS as the likely next
+step. Either way: **do not start without a commission.**
+
+Inventory headroom for impl-2…5: **2 sites** (97 → cap 99). If any step
+needs more, STOP → BLOCKED with enumeration (PD-18).
+
+## 10. Commit record
+
+1. `33c9520` — PD-15…PD-19 (docs-only) + ADR-0053 link fixes (§1).
+2. `2555da3` — ADR-0053 Accepted for 13B-impl-1 scope only (§2 step 2).
+3. `13B-impl-1: reactor core + unsafe carve-out (runtime/nexa-reactor)`
+   — implementation + inventory extension + tests + report §§3–12
+   (this commit; full-suite results included).
+
+
+## 11. Verification performed this session
+
+- **Drift incident #3 recovery** (§0.1): backup → content-equality check
+  (86 file-class diffs all proved byte-identical to origin; the 89
+  vs-origin paths were arena-branch files present as worktree leftovers,
+  adopted cleanly by the reset) → `reset --hard origin/arena/7debe82d-nexa`.
+  No force-push; no history rewrite; recovery branch untouched. Third
+  external `.git` rollback today — recorded.
+- **Baseline at clean `a6f2767`**: source-identical to the measured
+  `7852482` baseline (13B-design report: 166 suites / 1350 / 0);
+  CI `msrv-floor-1-97` green at `a6f2767` (2m44s; the run also surfaced
+  the Docs/link failure my 13B-design commit introduced → fixed in
+  `33c9520`).
+- **Full workspace 1.100.1 suite at the impl head** (doctests; bfd recipe;
+  `--locked --offline -j 2`; `CARGO_TARGET_DIR=/tmp/target-1100-13b`):
+  results in §5 — `CARGO_EXIT` recorded there. Counts include the new
+  `nexa-reactor` integration suite (+1 target, +10 tests).
+- **`nexa-reactor` in isolation**: `cargo test -p nexa-reactor` —
+  **10/10 functional tests pass** (level-triggered readiness, hang-up,
+  stale-token fail-closed, cross-thread wake, sentinel filtering).
+- **Fail-before evidence**: pre-fix tree failed 5/10 tests (root-caused
+  to `epoll_event` layout; fixed with `#[repr(C, packed(4))]` after
+  measuring `sizeof == 12` via a C probe on x86_64).
+- **Stub path (macOS/others)**: scratch-verified — crate compiles with
+  only the stub backend and fails closed at `Reactor::new()` with
+  `ReactorError::UnsupportedPlatform` (no macOS, PD-17; NOT claimed as
+  verification of kqueue).
+- **Inventory gate**: `unsafe_inventory.py --check` → **OK: 97 sites /
+  37 crates, all classified and dispositioned**; doc regenerated via
+  `--doc`.
+- **Lockfile**: `Cargo.lock` +4 lines (new path package only); **zero
+  `source =` entries**; PD-7 untouched; `--locked --offline` green.
+- **Frozen stages**: `git diff --stat` over `compiler/nexa-parser`,
+  `compiler/nexa-sema`, `compiler/nexa-hir`, `compiler/nexa-mir` →
+  **empty**.
+- **CI**: not observed yet at the impl head at report-writing time.
+  MSRV 1.97.0 evidence at this head must come from
+  `msrv-floor-1-97` (local PyPI has no 1.97.0 wheel). Push required to
+  trigger it; results to be recorded by the owner/CI, not claimed here.
+
+## 12. Exact unsafe-site accounting against the cap (PD-18)
+
+| Bucket | Before | After | Cap |
+|---|---|---|---|
+| Total sites | 87 | **97** | ≤ 99 (+12) |
+| `extern_c` | 11 | 12 | — |
+| `unsafe_block` | 70 | 79 | — |
+| `unsafe_fn` | 1 | 1 (unchanged) | — |
+| `unsafe_impl` | 4 | 4 (unchanged; reactor adds **0**) | — |
+| Crates | 36 | **37** (+1: `nexa-reactor`) | ≤ 37 |
+| `unbounded` sites | 0 | **0** | 0 |
+| Headroom for 13B-impl-2..5 | — | **2 sites** | — |
+
+If any later step needs more than 2 new sites: **STOP → BLOCKED**,
+exact enumeration, owner question (PD-18).

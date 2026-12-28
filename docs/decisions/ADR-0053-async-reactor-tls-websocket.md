@@ -65,6 +65,10 @@ to origin before reset — see report §0):
   11 `extern "C"` items; 16/36 crates `forbid`, 2 `deny`, 2 `allow`
   (`nexa-tls`, `nexa-platform`), rest unlint-gated with zero sites
   (F-12D-03, Deferred).
+  *Update 2026-12-28 (13B-impl-1): inventory now **97 sites / 37 crates**
+  (10 new sites in `runtime/nexa-reactor`, all dispositioned; gate green;
+  `docs/release/UNSAFE_INVENTORY.md` regenerated). Design-time numbers
+  above are retained for the record.*
 - `SECURITY_REVIEW.md` §5 boundary table records "system OpenSSL 3; no
   vendored crypto; no in-tree TLS" (12D/12E; 12E boundary re-verified).
 

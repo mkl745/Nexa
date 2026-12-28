@@ -28,6 +28,7 @@ members = [
     "runtime/nexa-runtime-core",
     "runtime/nexa-async",
     "runtime/nexa-net",
+    "runtime/nexa-reactor",
     "runtime/nexa-tls",
     "runtime/nexa-http",
     "runtime/nexa-db",
