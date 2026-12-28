@@ -296,7 +296,7 @@ SceneNode {
   overflow:    bool               // copied from Layout IR (diagnostic, not a paint hint)
   paint:       PaintRef           // Option<TokenId>; opaque to 9D (9E owns values)  OQ-RND-01
   content:     Content            // Empty | Text{str, role} | Label{str} | Image{source}
-                                  //   | TextInput{placeholder, bound}                OQ-RND-05
+                                  //   | TextInput{placeholder, bound, value(opt)}  ADR-0051
   interaction: Option<Interaction> // event property names this node can emit, enabled flag
   semantics:   Option<Semantics>  // role, label, state, focusable                  OQ-RND-02/08
   leaf:        LeafPresentation   // Painted | NativeSlot{kind}                      OQ-RND-04
@@ -575,7 +575,7 @@ longer committed, the input is discarded.
 | Normalized input | Event property | Payload (`UI_LANGUAGE.md` §7.2) | Pre-dispatch step |
 |---|---|---|---|
 | `Click` | `on_click` | `ClickEvent {}` | none |
-| `TextEdit` | `on_input` | `InputEvent { value }` | the bound `State<String>` must already hold `value` when the handler runs (§7.2) — see OQ-RND-05 |
+| `TextEdit` | `on_input` | `InputEvent { value }` | write-then-dispatch (§7.2/ADR-0051, 2026-12-26): bound `State<String>` is written before `event_dispatch`; fail-closed drop if the write cannot be made |
 | `Submit` | `on_submit` | `SubmitEvent {}` | none |
 | `Focus` | `on_focus` | `FocusEvent { focused }` | none |
 
@@ -614,7 +614,7 @@ not 9D's: 9D specifies *which* typed value is produced and *when*.
 
 Scroll offsets and scroll events (OQ-LAY-06 → OQ-RND-07), gestures, pointer coordinates
 in handler payloads, key maps and accelerators, IME composition policy, and the ordering
-between the `TextField` value write and `on_input` (OQ-RND-05). Each is recorded rather
+between the `TextField` value write and `on_input` (resolved 2026-12-26 by ADR-0051: write-then-dispatch, fail-closed). Each is recorded rather
 than guessed.
 
 ---
@@ -829,7 +829,7 @@ resolved here, and none is silently assumed in the sections above.
 > order), **OQ-RND-06** (text port inputs, ADR-0025), **OQ-RND-08** (role vocabulary), and
 > **OQ-RND-09** (font scale selects a metrics table) are resolved. The rows below are retained
 > as the record of why each mattered and what it blocked. Still open: **OQ-RND-04** (native
-> leaf set), **OQ-RND-05** (`TextField` value), **OQ-RND-07** (scroll offset/events), and
+> leaf set), **OQ-RND-07** (scroll offset/events), and
 > **OQ-RND-10** (image assets, cross-referenced as OQ-GFX-03 in
 > `GRAPHICS_TYPOGRAPHY.md`). See `reports/PHASE_09_9E_DESIGN_REPORT.md`.
 
@@ -839,7 +839,7 @@ resolved here, and none is silently assumed in the sections above.
 | **OQ-RND-02** | Do accessibility semantics live in the Layout IR (a v2 schema addition by 9C) or beside it in the 9D semantic tree keyed by `NodeId`? | NFR-A11Y-01 requires role/label/state/focus order "in Layout IR"; the 9C v1 schema has none of these fields; OQ-LAY-15 forbids 9D from silently changing the schema. | Where a11y data is produced, versioned, and validated. | Keep semantics beside the IR keyed by `NodeId` (this design), and either amend NFR-A11Y-01's wording or have 9C version a v2 schema with an `a11y` field. | 9C + NFR owner |
 | **OQ-RND-03** | Is focus order derived (preorder) or declared in source? | NFR-A11Y-01 requires focus order; `UI_LANGUAGE.md` §4.7 has no focus-order property, and adding one is a spec change. | Keyboard/assistive traversal fidelity. | Derived preorder for MVP 4; revisit with 9E. | 9E |
 | **OQ-RND-04** | Which primitives are native leaf slots on Android MVP 4, and which are custom-painted? | `ADR-0008` decision 2 names `EditText` and text/IME/a11y as native and shapes as custom; `UI_ARCHITECTURE.md` §2 mentions "buttons" as native; `MVP_DEFINITIONS.md` MVP 4 says "native controls for EditText/accessibility/buttons + vector canvas". No decision fixes the set, and each choice changes the visual-parity scope. | The per-primitive visual claim; IME plumbing. | `TextField` native (IME/a11y/text selection), `Text`/`Button`/`Image`/containers custom-painted, subject to Exp 9A measurements. | 9D-impl + 9G |
-| **OQ-RND-05** | How does the rendering layer obtain a `TextField`'s current text without reading a `State<String>` during scene build or paint, and who writes the bound state before `on_input` runs? | `UI_LANGUAGE.md` §4.7 declares `value: State<String>` and §7.2 requires the state to be updated before the handler runs; the committed node carries a state *handle* (`PropValue::State`), not the string; stage ③ may not read state (RND-R-05), and `LAYOUT_ENGINE.md` §7.9 leaves TextField intrinsic policy open too. | `TextField` content, a11y value, input ordering. | The runtime/commit layer exposes the resolved string in the committed snapshot (9B), or the native leaf owns the text and reports it back (9G). Not decidable here. | 9B + 9G |
+| **OQ-RND-05 — RESOLVED 2026-12-26 (ADR-0051).** The native leaf owns the live edit buffer; the bound `State<String>` is written by the dispatch layer (write-then-dispatch, fail-closed `ValueNotWritten`) before `on_input` runs; the Scene/Semantics IR obtain the text via an explicit one-shot resolution map (`UiRuntime::resolved_text_values`, `build_scene_with_values`, `build_semantics_with_values`) — no `State<T>` read during scene build/paint; default builds are unchanged (`value: None`). Android JNI/EditText keystroke wiring and IME composition policy remain out of scope (9G/Phase 10). | `UI_LANGUAGE.md` §4.7 declares `value: State<String>` and §7.2 requires the state to be updated before the handler runs; the committed node carries a state *handle* (`PropValue::State`), not the string. | `TextField` content, a11y value, input ordering. | (this resolution) | 9B + 9G |
 | **OQ-RND-06** | Must `DrawText` carry engine-measured line structure, or may the port shape freely? | This is the renderer-side form of **OQ-LAY-02**, which stays OPEN (`LAYOUT_ENGINE.md` §8.5, §12). | Text-bearing rendering (all of it). | Same as OQ-LAY-02's recommendation: engine-measured. Not decided here. | 9E + 9C owner |
 | **OQ-RND-07** | How does a scroll offset change reach layout without a scroll event type, and who owns the offset? | OQ-LAY-06 is OPEN: `Scroll` default axis, offset owner, nested scroll, and scroll events are undecided; UI-2027 has no scroll event (`UI_LANGUAGE.md` §7.2). | Any scrollable content that actually scrolls. | Host-owned offset as a layout input, re-laid out per offset change; no new event type until OQ-LAY-06 is resolved. | 9C + 9E |
 | **OQ-RND-08** | What is the semantic role vocabulary, and who owns its platform mapping? | NFR-A11Y-01 requires a role; `UI_LANGUAGE.md` §4.7 has only `TextRole` (typography) and `a11y_label`; `UI_LANGUAGE.md` §1.2 assigns the accessibility model to 9E (`docs/ui/ACCESSIBILITY.md`, not yet written). | a11y dumps becoming normative; platform mapping. | A small role set derived from element kinds (this document's provisional table), finalized in 9E. | 9E |
@@ -888,7 +888,7 @@ OQ-LAY-06 (scroll), OQ-LAY-07 (wrapping/BiDi), OQ-LAY-08 (intrinsic sizes), OQ-U
 |---|---|---|
 | ③ Scene build (all kinds, structure only) | **Unblocked** | — |
 | ④ Display list (`FillRect`, clips, `TextPlaceholder`, image placeholder, native slots) | **Unblocked** | OQ-RND-04 for which leaves are native (placeholders work regardless) |
-| ⑥ Hit testing + dispatch through `event_dispatch` | **Unblocked** | OQ-RND-05 for `TextField` value ordering only |
+| ⑥ Hit testing + dispatch through `event_dispatch` | **Unblocked** | OQ-RND-05 resolved 2026-12-26 by ADR-0051 (write-then-dispatch + explicit resolution map) |
 | ⑦ `SemanticsTree`, labels, roles, focus order | **Unblocked** (provisional vocabulary) | OQ-RND-08/OQ-RND-03 for normative vocabularies |
 | `DrawText`, real glyphs, real paint values | **Deferred to 9E-impl** (OQ-LAY-02 and OQ-RND-01/06 are now resolved; only implementation remains) | 9E-impl; OQ-TXT-01 (9C measurement log), OQ-TXT-02 (shaper delivery) |
 | Scroll interaction | **Deferred** | OQ-LAY-06/OQ-RND-07 |

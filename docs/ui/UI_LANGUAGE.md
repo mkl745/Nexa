@@ -873,7 +873,7 @@ Calling a handler: `h.call(event)` (consumes the event value). Calling an option
 | Event | Payload struct (module `ui`) | Emitted by | Notes |
 |---|---|---|---|
 | click | `ClickEvent {}` | `Button` | pointer/keyboard/a11y activation collapse into one event |
-| input | `InputEvent { value: String }` | `TextField` (`on_input`) | fires per edit; `value` is the full new text (the bound `State<String>` is already updated when the handler runs) |
+| input | `InputEvent { value: String }` | `TextField` (`on_input`) | fires per edit; `value` is the full new text (the bound `State<String>` is updated by the runtime **before** the handler runs — write-then-dispatch, resolved 2026-12-26 by ADR-0051) |
 | submit | `SubmitEvent {}` | `TextField` (`on_submit`) | IME "done"/Enter |
 | focus | `FocusEvent { focused: Bool }` | `TextField` (`on_focus`) | one event type for gain and loss |
 

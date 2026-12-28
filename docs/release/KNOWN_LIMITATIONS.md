@@ -602,9 +602,7 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   environment; the upstream generator was patched std-only
   (`vendor/text-shaper/README.md`, patch 6). A final line without a trailing
   newline counts as its own line (impl decision D-4).
-- **TextField `value` never reaches semantics.** The `State<String>` handle is
-  not read (OQ-RND-05 open; OQ-A11Y-02 decided not-MVP-4) — `value` is always
-  `None` in the Semantics IR, and `TextField` cannot be disabled.
+- **TextField `value` reaches semantics only when the host resolves it.** Per ADR-0051 (2026-12-26, 13C-textfield): the default Semantics IR build still reports `value: None` (nothing reads `State<String>` during scene build/paint — unchanged); hosts that resolve bound slots via `UiRuntime::resolved_text_values` and call `build_semantics_with_values` get `value: Some(s)`. `TextField` still cannot be disabled (OQ-A11Y-02, DECIDED not-MVP-4).
 - **Focus restoration is not implemented.** Focus loss on unmount clears to
   none (OQ-A11Y-03 decision); no nearest-ancestor restoration exists.
 - **No screen-reader verification.** Accessibility behaviours have never been

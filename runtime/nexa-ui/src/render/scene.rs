@@ -110,12 +110,17 @@ pub enum Content {
         /// Source asset string.
         source: String,
     },
-    /// `TextField` content (`value` is never read from `State<T>`, OQ-RND-05).
+    /// `TextField` content (`value` is the resolved string when the host
+    /// supplied a resolution map via `build_scene_with_values`; never read
+    /// from `State<T>` inside scene build).
     TextInput {
         /// Placeholder string.
         placeholder: String,
         /// Whether a `value` state handle is bound.
         bound: bool,
+        /// Resolved text from the one-shot resolution map (ADR-0051);
+        /// `None` when unresolved or when built via `build_scene`.
+        value: Option<String>,
     },
 }
 
@@ -310,6 +315,25 @@ pub fn build_scene(
     text_bindings: &BTreeMap<NodeId, TextBinding>,
     dir: Direction,
 ) -> Result<Scene, SceneError> {
+    // Default builder (RA §5.2): TextField `value` content is always `None`.
+    build_scene_with_values(committed, layout_ir, text_bindings, dir, &BTreeMap::new())
+}
+
+/// Build the scene with an explicit resolution map for bound `TextField`
+/// values (`ADR-0051`). `resolved` maps `NodeId` → current string, usually
+/// produced by [`crate::UiRuntime::resolved_text_values`] at commit time.
+/// Scene build never reads `State<T>`; `resolved` is an explicit input like
+/// `layout_ir`. Deterministic: same tree + same input ⇒ identical output.
+///
+/// # Errors
+/// Same variants as [`build_scene`].
+pub fn build_scene_with_values(
+    committed: &Node,
+    layout_ir: &LayoutIr,
+    text_bindings: &BTreeMap<NodeId, TextBinding>,
+    dir: Direction,
+    resolved: &BTreeMap<NodeId, String>,
+) -> Result<Scene, SceneError> {
     // Index committed non-Fragment nodes by NodeId.
     let mut committed_map: BTreeMap<NodeId, &Node> = BTreeMap::new();
     collect_committed(committed, &mut committed_map)?;
@@ -345,6 +369,7 @@ pub fn build_scene(
         text_bindings,
         None,
         &mut diagnostics,
+        resolved,
     );
 
     let metrics_id = layout_ir.metrics.0.clone();
@@ -434,6 +459,7 @@ fn build_scene_node(
     text_bindings: &BTreeMap<NodeId, TextBinding>,
     ancestor_clip: Option<Rect>,
     diagnostics: &mut Vec<SceneDiagnostic>,
+    resolved: &BTreeMap<NodeId, String>,
 ) -> SceneNode {
     let effective_clip = match (ancestor_clip, lbox.clip) {
         (Some(a), Some(b)) => Some(intersect_rect(a, b)),
@@ -494,6 +520,7 @@ fn build_scene_node(
                 .unwrap_or_default();
             let bound = committed
                 .is_some_and(|n| matches!(get_prop(n, "value"), Some(PropValue::State(_))));
+            let value = resolved.get(&lbox.node).cloned();
             let mut events = Vec::new();
             if let Some(n) = committed {
                 for name in ["on_input", "on_submit", "on_focus"] {
@@ -504,7 +531,11 @@ fn build_scene_node(
             }
             (
                 Some(color_tokens::id(color_tokens::OUTLINE)),
-                Content::TextInput { placeholder, bound },
+                Content::TextInput {
+                    placeholder,
+                    bound,
+                    value,
+                },
                 Some(Interaction {
                     events,
                     enabled: true,
@@ -539,6 +570,7 @@ fn build_scene_node(
                 text_bindings,
                 effective_clip,
                 diagnostics,
+                resolved,
             )
         })
         .collect();

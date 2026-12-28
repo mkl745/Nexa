@@ -10,11 +10,19 @@
 //! never feeds back into layout (A11Y-INV-5: focus and semantics are not
 //! layout inputs).
 //!
+//! [`build_semantics_with_values`] (ADR-0051) accepts an additional explicit
+//! input, `resolved: &BTreeMap<NodeId, String>` — one-shot resolved bound
+//! `TextField` contents produced by the host at commit time. No `State<T>`
+//! is read either way; with a `resolved` entry present, a `TextField` emits
+//! `value: Some(s)`, otherwise `value: None`. Same tree + same input ⇒
+//! byte-identical output (deterministic).
+//!
 //! MVP 4 scope is A11Y §3.5 option (b): `hint`, `checked`, `expanded`,
 //! `busy`, live regions, heading levels above 1, and a disabled `TextField`
 //! have no source trigger and stay unset — no semantics are invented for
 //! them (OQ-A11Y-01/02, decided 2026-12-19).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
 
@@ -172,13 +180,38 @@ pub fn build_semantics(
     focus: Option<&NodeId>,
     metrics_id: &MetricsId,
 ) -> SemanticsIr {
+    // Default builder: TextField `value` is always `None` (back-compat).
+    build_semantics_with_values(
+        committed,
+        layout_ir,
+        dir,
+        focus,
+        metrics_id,
+        &BTreeMap::new(),
+    )
+}
+
+/// Build the Semantics IR with an explicit resolution map for bound
+/// `TextField` values (ADR-0051). `resolved` usually comes from
+/// [`crate::UiRuntime::resolved_text_values`] at commit time. Semantics
+/// build never reads `State<T>`; `resolved` is an explicit input like the
+/// rest of the signature. Deterministic (pure function of its inputs).
+#[must_use]
+pub fn build_semantics_with_values(
+    committed: &Node,
+    layout_ir: &LayoutIr,
+    dir: Direction,
+    focus: Option<&NodeId>,
+    metrics_id: &MetricsId,
+    resolved: &BTreeMap<NodeId, String>,
+) -> SemanticsIr {
     let _ = metrics_id; // declared provenance input; no v1 field depends on it
     let root_id = NodeId::from_context(&committed.ctx);
     let mut diagnostics = Vec::new();
     // The root call's sink *is* the top-level survivor list: a pruned root
     // routes its children straight into it (nearest-surviving-ancestor rule).
     let mut top_level = Vec::new();
-    visit(committed, focus, &mut top_level, &mut diagnostics);
+    visit(committed, focus, &mut top_level, &mut diagnostics, resolved);
     let root = match top_level.len() {
         1 if top_level[0].id == root_id => top_level.pop().expect("one root"),
         survivors => {
@@ -226,10 +259,11 @@ fn visit(
     focus: Option<&NodeId>,
     sink: &mut Vec<SemanticNode>,
     diagnostics: &mut Vec<SemanticDiagnostic>,
+    resolved: &BTreeMap<NodeId, String>,
 ) {
     let id = NodeId::from_context(&node.ctx);
     let focused = focus == Some(&id);
-    let mut produced = derive(node, &id, focused, diagnostics);
+    let mut produced = derive(node, &id, focused, diagnostics, resolved);
     {
         // Children nest under the produced node, or travel to the nearest
         // surviving ancestor's sink unchanged.
@@ -238,7 +272,7 @@ fn visit(
             None => sink,
         };
         for child in &node.children {
-            visit(child, focus, child_sink, diagnostics);
+            visit(child, focus, child_sink, diagnostics, resolved);
         }
     }
     if let Some(semantic) = produced {
@@ -254,6 +288,7 @@ fn derive(
     id: &NodeId,
     focused: bool,
     diagnostics: &mut Vec<SemanticDiagnostic>,
+    resolved: &BTreeMap<NodeId, String>,
 ) -> Option<SemanticNode> {
     let kind = node.kind.as_str();
     let (role, label, disabled, focusable) = match kind {
@@ -298,10 +333,11 @@ fn derive(
                     message: "text field has no non-empty placeholder".to_owned(),
                 });
             }
-            // `value` stays None (OQ-A11Y-02): the State<String> handle is
-            // never read (T-A11Y-PURITY) and no committed value is promoted
-            // into semantics in MVP 4. §4.7 gives TextField no `enabled`
-            // property, so `disabled` is always false (§3.5).
+            // `value` comes from the explicit resolution map (ADR-0051)
+            // when the host supplied one; otherwise None (back-compat).
+            // T-A11Y-PURITY holds: no State<String> handle is read. §4.7
+            // gives TextField no `enabled` property, so `disabled` is
+            // always false (§3.5, OQ-A11Y-02 unchanged).
             (SemanticRole::TextInput, label, false, true)
         }
         "Image" => {
@@ -325,12 +361,17 @@ fn derive(
             return None;
         }
     };
+    let value = if role == SemanticRole::TextInput {
+        resolved.get(id).cloned()
+    } else {
+        None
+    };
     Some(SemanticNode {
         id: id.clone(),
         role,
         label,
-        hint: None,  // NOT MVP 4 (§3.5)
-        value: None, // NOT MVP 4 (OQ-A11Y-02)
+        hint: None, // NOT MVP 4 (§3.5)
+        value,      // ADR-0051 resolution map; None for other roles
         state: SemanticState::new(disabled, focused),
         focusable,
         focus_order: None,

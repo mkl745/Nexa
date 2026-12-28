@@ -251,7 +251,20 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   **TextField state synchronization per `OQ-RND-05`** (the 9E `value`
   semantics gap — the contract-forbidden disabled/value path from
   ADR-0024): controlled `value` reaching semantics, focus/IME behavior,
-  two-way sync with `State<String>`. (3) **Animated transitions per
+  two-way sync with `State<String>`.
+
+- **TextField sync status (2026-12-26, 13C-textfield session).** Item (2)
+  is **delivered**: OQ-RND-05 resolved by ADR-0051 — write-then-dispatch
+  (`dispatch_input`, fail-closed `ValueNotWritten`) + explicit one-shot
+  resolution map (`UiRuntime::resolved_text_values`,
+  `build_scene_with_values` / `build_semantics_with_values`); the default
+  builders are unchanged (`value: None`). Evidence:
+  `reports/PHASE_13_13C_TEXTFIELD_REPORT.md`; six ordering/semantics tests in
+  `nexa-ui/tests/textfield_value_sync.rs`. Android JNI/EditText keystroke
+  wiring and IME composition policy remain deferred (9G / Phase 10);
+  OQ-A11Y-02 (`disabled`) remains DECIDED not-MVP-4. Items (1), (3), (4)
+  remain pending 13B / `OQ-ANI-03` / X-29 respectively. 13C itself is
+  **not** closed — remaining items keep their commission requirements. (3) **Animated transitions per
   `OQ-ANI-03`** — additive `list_version` bump of the DisplayList
   (`PushTransform`/`PopTransform`/`PushOpacity`/`PopOpacity`) with
   host-frame-tick plumbing (Android:Choreographer path noted; iOS

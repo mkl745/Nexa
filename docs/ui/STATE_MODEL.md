@@ -226,6 +226,18 @@ A handler created by render n remains active until render n+1 commits; at commit
 
 An event delivered to a detached/unmounted instance is discarded; its handler must not be called after removal from the committed tree. Handler errors are not return values; panic abort semantics remain ADR-0005. For async failures, see §9/§13. `Handler<E>` closure representation is resolved by ADR-0020 (§14/§14.1); implementation is the 9B.2-impl handoff.
 
+**Pre-dispatch write for `TextEdit` (ADR-0051, 2026-12-26).** For
+`NormalizedInput::TextEdit`, the dispatch layer writes the full new text into
+the committed target's bound `State<String>` slot *before* invoking the
+handler (write-then-dispatch; mirroring `State::set`: reentrant same-slot
+writes panic, the owning component is dirty-marked). If the write fails
+(unknown/destroyed/non-`String` handle), the input is dropped with
+`DispatchOutcome::ValueNotWritten` and the handler is **not** invoked —
+fail-closed, never a silent partial write. Unbound or `Str`-typed `value`
+dispatches unchanged. The semantics value reaches the Semantics IR only via
+the explicit resolution map (`build_semantics_with_values`); the default
+build remains `value: None`. See `docs/decisions/ADR-0051-textfield-value-sync.md`.
+
 **Compact/Pro pair 1:**
 ```nx
 // Compact

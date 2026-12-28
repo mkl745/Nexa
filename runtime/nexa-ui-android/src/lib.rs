@@ -250,6 +250,7 @@ fn outcome_name(outcome: &DispatchOutcome) -> &'static str {
         DispatchOutcome::Dispatched(_) => "dispatched",
         DispatchOutcome::DroppedDisabled(_) => "disabled",
         DispatchOutcome::NoOp => "noop",
+        DispatchOutcome::ValueNotWritten(_) => "value_not_written",
     }
 }
 

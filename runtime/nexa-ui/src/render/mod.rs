@@ -34,6 +34,7 @@ pub use renderer::{
 pub use scene::{
     Content, Interaction, LeafPresentation, NativeSlotKind, SCENE_VERSION, Scene, SceneDiagnostic,
     SceneError, SceneKind, SceneNode, SceneViewport, TextBinding, build_scene,
+    build_scene_with_values,
 };
 
 #[cfg(test)]

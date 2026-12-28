@@ -61,6 +61,10 @@ pub enum DispatchOutcome {
     DroppedDisabled(NodeId),
     /// No target or target unmounted / absent handler (no-op).
     NoOp,
+    /// The bound `State<String>` could not be written (ADR-0051
+    /// pre-dispatch step); handler NOT invoked. Indicates a stale or
+    /// corruptive bound handle — a fail-closed drop, not a silent success.
+    ValueNotWritten(NodeId),
 }
 
 /// Returns true if `(x, y)` lies inside `[r.x, r.x+r.w) × [r.y, r.y+r.h)`.
@@ -167,6 +171,7 @@ pub fn dispatch_input(
     display_list: &DisplayList,
     input: NormalizedInput,
 ) -> DispatchOutcome {
+    let mut text_edit_value: Option<String> = None;
     let (target_id, kind, payload) = match input {
         NormalizedInput::Click { x, y } => match hit_test(display_list, scene, x, y) {
             HitOutcome::Target(id) => (id, "on_click", Vec::new()),
@@ -177,6 +182,7 @@ pub fn dispatch_input(
             let Some(id) = target else {
                 return DispatchOutcome::NoOp;
             };
+            text_edit_value = Some(new_value.clone());
             (id, "on_input", new_value.into_bytes())
         }
         NormalizedInput::Submit { target } => {
@@ -205,10 +211,45 @@ pub fn dispatch_input(
         return DispatchOutcome::NoOp;
     };
 
+    // ADR-0051 pre-dispatch step (write-then-dispatch): if the committed
+    // target is a bound `TextField` (`value: PropValue::State`), write the
+    // full new text into the bound slot *before* the handler runs. The
+    // handler is NOT invoked when the write fails.
+    if let Some(new_value) = text_edit_value
+        && let Some(value_handle) = bound_state_handle(runtime, &target_id)
+        && let Err(_error) = runtime.textfield_value_write(value_handle, &new_value)
+    {
+        return DispatchOutcome::ValueNotWritten(target_id);
+    }
+
     let ev = Event::make(target_ctx, kind, payload, None);
     if runtime.event_dispatch(ev) {
         DispatchOutcome::Dispatched(target_id)
     } else {
         DispatchOutcome::NoOp
     }
+}
+
+/// Find the committed node's bound `State<String>` handle for `target_id`
+/// (ADR-0051): `Some(handle)` when the committed target exists and its
+/// `value` property is `PropValue::State(h)`.
+fn bound_state_handle(runtime: &UiRuntime, target_id: &NodeId) -> Option<crate::Handle> {
+    let root = runtime.tree_root()?;
+    let mut stack: Vec<&crate::Node> = vec![root];
+    while let Some(node) = stack.pop() {
+        if crate::layout::NodeId::from_context(&node.ctx) == *target_id {
+            return node
+                .props
+                .iter()
+                .find(|(name, _)| name == "value")
+                .and_then(|(_, value)| match value {
+                    crate::PropValue::State(handle) => Some(*handle),
+                    _ => None,
+                });
+        }
+        for child in &node.children {
+            stack.push(child);
+        }
+    }
+    None
 }
