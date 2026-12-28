@@ -70,7 +70,10 @@ No mismatch; no per-suite delta to explain.
 2. `b6d2d55` — ADR-0053 amended: WS portion **Accepted for 13B-impl-3
    scope only**; decisions index updated (docs-only). Pushed (CI
    triggered).
-3. `<report-commit>` — this report. Pushed.
+3. `2f54bca` — this report. Pushed. **CI green at this head**
+   (OQ-1 1.100.1 incl. fmt/clippy/tests, MSRV floor 1.97.0, docs,
+   supply chain, sanitizers, reproducibility, SBOM, Android/UI,
+   interop).
 
 **No code step exists** (blocked, §7). Zero source files touched;
 zero tests added/removed/modified; `Cargo.lock` untouched.
@@ -273,11 +276,10 @@ insists on “no in-tree hash code of any kind”.
 
 ## 11. CI at this head
 
-CI was triggered by the two docs commits (`eb60358`, `b6d2d55`) and by
-this report commit. Docs-only content; no code gates can regress
-(source trees byte-identical to the all-green `32d8ce8`). The MSRV
-floor (1.97.0) remains CI-authoritative. Final check status at the
-report commit is recorded in §12 (never claimed in advance).
+CI at `2f54bca`: **green** (all jobs pass; docs-only content — source
+trees byte-identical to the all-green `32d8ce8`). The MSRV floor
+(1.97.0) remains CI-authoritative. PD-21: no feature flags were
+enabled in any workflow.
 
 ## 12. Commit record
 
@@ -285,7 +287,7 @@ report commit is recorded in §12 (never claimed in advance).
 2. `eb60358` — PD-21…PD-24 (docs-only). Pushed.
 3. `b6d2d55` — ADR-0053 WS-portion acceptance, impl-3 scope only
    (docs-only) + decisions index. Pushed.
-4. `<report-commit>` — this report. Pushed.
+4. `2f54bca` — this report. Pushed. CI green at this head.
 
 ## 13. Handoff to 13B-impl-4 and beyond
 
