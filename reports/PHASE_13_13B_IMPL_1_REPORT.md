@@ -80,6 +80,7 @@ _(one entry per commit; each pairs code/docs with its report section)_
    for 13B-impl-1 scope only** (reactor core + carve-out); open-questions
    section marked RESOLVED via PD-15…PD-19; decisions index row updated.
    13B-impl-2…5 remain unauthorized (Proposed-derived).
+3. `01239e1` — implementation (§3) + report §§3–12. Pushed.
 
 _(subsequent sections appended by later commits; see §14)_
 
@@ -276,9 +277,9 @@ needs more, STOP → BLOCKED with enumeration (PD-18).
 
 1. `33c9520` — PD-15…PD-19 (docs-only) + ADR-0053 link fixes (§1).
 2. `2555da3` — ADR-0053 Accepted for 13B-impl-1 scope only (§2 step 2).
-3. `13B-impl-1: reactor core + unsafe carve-out (runtime/nexa-reactor)`
-   — implementation + inventory extension + tests + report §§3–12
-   (this commit; full-suite results included).
+3. `01239e1` — `13B-impl-1: reactor core + unsafe carve-out
+   (runtime/nexa-reactor)` — implementation + inventory extension + tests
+   + report §§3–12. Pushed (`a6f2767..01239e1`).
 
 
 ## 11. Verification performed this session
