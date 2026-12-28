@@ -71,7 +71,10 @@ impl ServerStats {
     /// Renders one greppable line.
     pub fn render(&self) -> String {
         format!(
-            "server accepted={} completed={} rejected={} requests={} in_flight={} bytes_in={} bytes_out={} parse_errors={}",
+            concat!(
+                "server accepted={} completed={} rejected={} requests={} in_flight={}",
+                " bytes_in={} bytes_out={} parse_errors={}"
+            ),
             self.accepted,
             self.completed,
             self.rejected,
@@ -949,13 +952,19 @@ fn tls_handshake(
             "tls_acceptor_missing",
             &[("reason", Value::from("a TLS job reached a worker without an acceptor"))],
         );
-        shared.counters.tls_handshake_errors.fetch_add(1, Ordering::Relaxed);
+        shared
+            .counters
+            .tls_handshake_errors
+            .fetch_add(1, Ordering::Relaxed);
         return Err(());
     };
     match acceptor.accept(tcp) {
         Ok(stream) => Ok(stream),
         Err(err) => {
-            shared.counters.tls_handshake_errors.fetch_add(1, Ordering::Relaxed);
+            shared
+                .counters
+                .tls_handshake_errors
+                .fetch_add(1, Ordering::Relaxed);
             shared.logger.log(
                 Level::Warn,
                 "tls_handshake_failed",

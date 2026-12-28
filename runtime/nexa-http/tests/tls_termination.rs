@@ -230,10 +230,9 @@ fn wrong_ca_client_cannot_handshake_and_server_keeps_serving() {
 
     // Client trusts only the rogue CA: the handshake must fail.
     let tcp = stack().connect(addr).expect("connect tcp");
-    let connector = TlsConnector::new(
-        ClientConfig::verifying("localhost").with_ca_file(rogue_ca.cert()),
-    )
-    .expect("connector");
+    let connector =
+        TlsConnector::new(ClientConfig::verifying("localhost").with_ca_file(rogue_ca.cert()))
+            .expect("connector");
     let result = connector.connect(tcp);
     assert!(
         result.is_err(),
@@ -257,15 +256,11 @@ fn san_mismatch_client_cannot_handshake() {
     // The certificate is valid for `localhost` only; a client verifying
     // `wrong.example.com` must reject it.
     let tcp = stack().connect(addr).expect("connect tcp");
-    let connector = TlsConnector::new(
-        ClientConfig::verifying("wrong.example.com").with_ca_file(certs.cert()),
-    )
-    .expect("connector");
+    let connector =
+        TlsConnector::new(ClientConfig::verifying("wrong.example.com").with_ca_file(certs.cert()))
+            .expect("connector");
     let result = connector.connect(tcp);
-    assert!(
-        result.is_err(),
-        "hostname mismatch must fail verification"
-    );
+    assert!(result.is_err(), "hostname mismatch must fail verification");
 
     let report = server.shutdown();
     assert!(report.is_clean() || report.in_flight <= 1);
@@ -288,10 +283,9 @@ fn mtls_server_rejects_clients_without_a_certificate() {
     // client's flight, so the rejection may surface at `connect` time or at
     // the first read — what must never happen is an HTTP response.
     let tcp = stack().connect(addr).expect("connect tcp");
-    let connector = TlsConnector::new(
-        ClientConfig::verifying("localhost").with_ca_file(certs.cert()),
-    )
-    .expect("connector");
+    let connector =
+        TlsConnector::new(ClientConfig::verifying("localhost").with_ca_file(certs.cert()))
+            .expect("connector");
     match connector.connect(tcp) {
         Err(_) => {} // rejected at handshake — acceptable
         Ok(mut tls) => {
@@ -466,6 +460,5 @@ fn min_version_floor_is_tls12() {
 fn system_trust_client_config_builds_without_egress() {
     // Client-side system trust store loading must succeed without any network
     // access (TLS §4.3 "system-trust path exercised, no network egress").
-    TlsConnector::new(ClientConfig::verifying("localhost"))
-        .expect("system trust store must load");
+    TlsConnector::new(ClientConfig::verifying("localhost")).expect("system trust store must load");
 }
