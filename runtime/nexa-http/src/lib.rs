@@ -58,6 +58,10 @@ pub use log::{
 };
 pub use router::{CallContext, Handler, Middleware, MiddlewareStack, Next, Router, Validator};
 pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats};
+#[cfg(feature = "tls")]
+pub use server::TlsServerConfig;
+#[cfg(feature = "tls")]
+pub use nexa_tls::TlsVersion;
 pub use types::{Body, FieldError, Headers, HttpError, Method, Request, Response, Status};
 
 /// Crate version, reported in startup logs.

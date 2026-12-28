@@ -459,7 +459,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 365,
+      "line": 368,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -467,7 +467,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 376,
+      "line": 383,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -475,7 +475,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 378,
+      "line": 385,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -483,7 +483,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 397,
+      "line": 404,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -491,7 +491,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 401,
+      "line": 408,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -499,7 +499,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 404,
+      "line": 411,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -507,7 +507,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 418,
+      "line": 425,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -515,7 +515,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 535,
+      "line": 542,
       "kind": "unsafe_impl",
       "class": "bounded",
       "disposition": "accepted",
@@ -523,23 +523,23 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 541,
-      "kind": "unsafe_block",
-      "class": "justified",
-      "disposition": "accepted",
-      "note": "`SSL_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
-    },
-    {
-      "path": "runtime/nexa-tls/src/lib.rs",
       "line": 548,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
+      "note": "`SSL_new` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 555,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
       "note": "call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 557,
+      "line": 564,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -547,7 +547,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 558,
+      "line": 565,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -555,7 +555,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 562,
+      "line": 569,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -563,7 +563,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 599,
+      "line": 606,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -571,7 +571,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 604,
+      "line": 611,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -579,27 +579,11 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 616,
+      "line": 623,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
       "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
-    },
-    {
-      "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 617,
-      "kind": "unsafe_block",
-      "class": "justified",
-      "disposition": "accepted",
-      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
-    },
-    {
-      "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 622,
-      "kind": "unsafe_block",
-      "class": "justified",
-      "disposition": "accepted",
-      "note": "`SSL_set_fd` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
@@ -607,15 +591,15 @@
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 625,
+      "line": 629,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+      "note": "`SSL_set_fd` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
@@ -623,11 +607,11 @@
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`SSL_get_verify_result` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+      "note": "`Self` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 633,
+      "line": 632,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -635,7 +619,23 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 638,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_get_verify_result` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
       "line": 640,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`SSL_free` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 647,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -643,7 +643,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 671,
+      "line": 678,
       "kind": "unsafe_fn",
       "class": "justified",
       "disposition": "accepted",
@@ -651,27 +651,11 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 673,
+      "line": 680,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
       "note": "`SSL_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
-    },
-    {
-      "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 699,
-      "kind": "unsafe_block",
-      "class": "justified",
-      "disposition": "accepted",
-      "note": "`ERR_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
-    },
-    {
-      "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 704,
-      "kind": "unsafe_block",
-      "class": "justified",
-      "disposition": "accepted",
-      "note": "`ERR_error_string_n` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
@@ -679,11 +663,27 @@
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
+      "note": "`ERR_get_error` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 711,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
+      "note": "`ERR_error_string_n` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
+    },
+    {
+      "path": "runtime/nexa-tls/src/lib.rs",
+      "line": 713,
+      "kind": "unsafe_block",
+      "class": "justified",
+      "disposition": "accepted",
       "note": "`CStr` call; OpenSSL 3 wrapper: every pointer is non-null-checked and owned by `Ctx`/`TlsStream` (freed once in Drop); no pointer escapes the module."
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 724,
+      "line": 731,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -691,7 +691,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 729,
+      "line": 736,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -699,7 +699,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 753,
+      "line": 760,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -707,7 +707,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 758,
+      "line": 765,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -715,7 +715,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/lib.rs",
-      "line": 780,
+      "line": 787,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -723,7 +723,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/sys.rs",
-      "line": 76,
+      "line": 80,
       "kind": "extern_c",
       "class": "justified",
       "disposition": "accepted",
@@ -731,7 +731,7 @@
     },
     {
       "path": "runtime/nexa-tls/src/sys.rs",
-      "line": 95,
+      "line": 99,
       "kind": "extern_c",
       "class": "justified",
       "disposition": "accepted",

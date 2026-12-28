@@ -36,6 +36,10 @@ use std::os::raw::{c_char, c_int, c_long, c_void};
 
 pub const SSL_VERIFY_NONE: c_int = 0x00;
 pub const SSL_VERIFY_PEER: c_int = 0x01;
+/// With `SSL_VERIFY_PEER`, fail the handshake when the client presents no
+/// certificate at all (server-side mTLS; OpenSSL's `SSL_VERIFY_PEER` alone
+/// only verifies a presented certificate and admits cert-less clients).
+pub const SSL_VERIFY_FAIL_IF_NO_PEER_CERT: c_int = 0x02;
 
 pub const SSL_FILETYPE_PEM: c_int = 1;
 

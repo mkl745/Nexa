@@ -1,4 +1,9 @@
 //! HTTP/1.1 server: parsing, limits, connection handling, graceful shutdown.
+//!
+//! With the `tls` feature, `ServerBuilder::with_tls` terminates TLS on
+//! accepted sockets using the system OpenSSL boundary (`nexa-tls`). The
+//! handshake happens on a blocking worker (never the acceptor, never the
+//! reactor) and is bounded by the same socket deadlines as any connection.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -11,6 +16,11 @@ use nexa_async::AsyncRuntime;
 use nexa_net::{NetConfig, NetErrorKind, NetStack, Transport};
 use nexa_runtime_core::RuntimeError;
 use nexa_runtime_core::resource::lock;
+
+#[cfg(feature = "tls")]
+use nexa_tls::TlsAcceptor;
+#[cfg(feature = "tls")]
+use std::path::PathBuf;
 
 use crate::config::ServerConfig;
 use crate::json::Value;
@@ -29,6 +39,8 @@ struct Counters {
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     parse_errors: AtomicU64,
+    #[cfg(feature = "tls")]
+    tls_handshake_errors: AtomicU64,
 }
 
 /// A snapshot of server activity.
@@ -50,6 +62,9 @@ pub struct ServerStats {
     pub bytes_out: u64,
     /// Requests rejected by the parser (malformed / over limit).
     pub parse_errors: u64,
+    /// TLS handshakes that failed before any HTTP byte was exchanged
+    /// (TLS feature only; always present for a stable API).
+    pub tls_handshake_errors: u64,
 }
 
 impl ServerStats {
@@ -91,8 +106,32 @@ impl DrainReport {
 // Connection job queue
 // ---------------------------------------------------------------------------
 
+/// One queued connection. Plain transports are boxed and ready to serve;
+/// TLS jobs carry the raw socket and are handshaked on the worker that pops
+/// them (a failed or slow handshake occupies a worker, not the acceptor).
+enum ConnectionJob {
+    Plain(Box<dyn Transport>),
+    #[cfg(feature = "tls")]
+    Tls(nexa_net::TcpStream),
+}
+
+impl std::fmt::Debug for ConnectionJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConnectionJob::Plain(transport) => {
+                f.debug_tuple("Plain").field(&transport.kind()).finish()
+            }
+            #[cfg(feature = "tls")]
+            ConnectionJob::Tls(stream) => f
+                .debug_tuple("Tls")
+                .field(&stream.peer_addr())
+                .finish(),
+        }
+    }
+}
+
 struct JobQueue {
-    queue: Mutex<VecDeque<Box<dyn Transport>>>,
+    queue: Mutex<VecDeque<ConnectionJob>>,
     signal: Condvar,
     capacity: usize,
     closed: AtomicBool,
@@ -118,7 +157,7 @@ impl JobQueue {
         }
     }
 
-    fn try_push(&self, transport: Box<dyn Transport>) -> bool {
+    fn try_push(&self, transport: ConnectionJob) -> bool {
         let mut queue = lock(&self.queue);
         if self.closed.load(Ordering::Acquire) || queue.len() >= self.capacity {
             return false;
@@ -129,7 +168,7 @@ impl JobQueue {
         true
     }
 
-    fn pop(&self) -> Option<Box<dyn Transport>> {
+    fn pop(&self) -> Option<ConnectionJob> {
         let mut queue = lock(&self.queue);
         loop {
             if let Some(transport) = queue.pop_front() {
@@ -471,6 +510,10 @@ struct Shared {
     jobs: Arc<JobQueue>,
     stopping: AtomicBool,
     started_at: Instant,
+    /// Pre-built TLS acceptor (cert chain + key were loaded at `build`).
+    /// `None` when the `tls` feature is off or `with_tls` was not used.
+    #[cfg(feature = "tls")]
+    tls: Option<TlsAcceptor>,
 }
 
 /// The HTTP server (not yet bound).
@@ -490,6 +533,62 @@ impl std::fmt::Debug for Server {
     }
 }
 
+/// TLS termination settings for the HTTP server (requires the `tls` feature).
+///
+/// The certificate chain and private key are loaded once, at
+/// [`ServerBuilder::build`]; reload = restart. There is no certificate file
+/// pathing beyond these explicit paths, no SNI-based certificate selection
+/// (a single static certificate is served), and no plaintext fallback: a
+/// failure to build the acceptor aborts the server build.
+#[cfg(feature = "tls")]
+#[derive(Debug, Clone)]
+pub struct TlsServerConfig {
+    /// PEM certificate chain (leaf first). Required.
+    pub cert_chain: PathBuf,
+    /// PEM private key. Required.
+    pub private_key: PathBuf,
+    /// Minimum protocol version. The floor is TLS 1.2 and cannot be
+    /// lowered (`TlsVersion` has no weaker variant). Defaults to TLS 1.2.
+    pub min_version: nexa_tls::TlsVersion,
+    /// Optional CA bundle. When set, the server requires and verifies a
+    /// client certificate against it (mTLS).
+    pub client_auth: Option<PathBuf>,
+}
+
+#[cfg(feature = "tls")]
+impl TlsServerConfig {
+    /// Builds the configuration from an explicit certificate chain and key.
+    pub fn new(cert_chain: impl Into<PathBuf>, private_key: impl Into<PathBuf>) -> Self {
+        TlsServerConfig {
+            cert_chain: cert_chain.into(),
+            private_key: private_key.into(),
+            min_version: nexa_tls::TlsVersion::Tls12,
+            client_auth: None,
+        }
+    }
+
+    /// Builder: minimum protocol version (`Tls12` or `Tls13`; never weaker).
+    pub fn with_min_version(mut self, version: nexa_tls::TlsVersion) -> Self {
+        self.min_version = version;
+        self
+    }
+
+    /// Builder: require and verify client certificates against `ca` (mTLS).
+    pub fn with_client_auth(mut self, ca: impl Into<PathBuf>) -> Self {
+        self.client_auth = Some(ca.into());
+        self
+    }
+
+    fn into_server_config(self) -> nexa_tls::ServerConfig {
+        let mut config = nexa_tls::ServerConfig::new(self.cert_chain, self.private_key)
+            .with_min_version(self.min_version);
+        if let Some(ca) = self.client_auth {
+            config = config.with_client_auth(ca);
+        }
+        config
+    }
+}
+
 /// Builder for [`Server`].
 pub struct ServerBuilder {
     config: ServerConfig,
@@ -502,17 +601,36 @@ pub struct ServerBuilder {
     readiness: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     register_health: bool,
     request_id: bool,
+    /// TLS termination settings (TLS feature only). The acceptor is built at
+    /// `build`; failure aborts the build (fail-closed).
+    #[cfg(feature = "tls")]
+    tls: Option<TlsServerConfig>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServerBuilder")
-            .field("config", &self.config)
-            .field("routes", &self.router.len())
-            .field("middleware", &self.middleware.len())
-            .field("async_runtime", &self.runtime.is_some())
-            .field("readiness", &self.readiness.is_some())
-            .finish()
+        #[cfg(feature = "tls")]
+        {
+            return f
+                .debug_struct("ServerBuilder")
+                .field("config", &self.config)
+                .field("routes", &self.router.len())
+                .field("middleware", &self.middleware.len())
+                .field("async_runtime", &self.runtime.is_some())
+                .field("readiness", &self.readiness.is_some())
+                .field("tls", &self.tls.is_some())
+                .finish();
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            f.debug_struct("ServerBuilder")
+                .field("config", &self.config)
+                .field("routes", &self.router.len())
+                .field("middleware", &self.middleware.len())
+                .field("async_runtime", &self.runtime.is_some())
+                .field("readiness", &self.readiness.is_some())
+                .finish()
+        }
     }
 }
 
@@ -528,6 +646,8 @@ impl ServerBuilder {
             readiness: None,
             register_health: true,
             request_id: true,
+            #[cfg(feature = "tls")]
+            tls: None,
         }
     }
 
@@ -574,9 +694,40 @@ impl ServerBuilder {
         self
     }
 
+    /// Terminates TLS for all connections using the system OpenSSL boundary.
+    ///
+    /// The certificate chain and key are loaded once, when [`ServerBuilder::build`]
+    /// runs. Failure — missing OpenSSL 3, missing/unreadable files, mismatched
+    /// cert/key, unreadable client CA — aborts the build with an error; there is
+    /// no plaintext fallback. Connections that fail the handshake are dropped
+    /// (counted in `ServerStats::tls_handshake_errors`) and never receive an
+    /// HTTP response.
+    ///
+    /// Client SNI is accepted and otherwise ignored (single static
+    /// certificate). HTTP/1.1 only — no ALPN.
+    #[cfg(feature = "tls")]
+    pub fn with_tls(mut self, config: TlsServerConfig) -> ServerBuilder {
+        self.tls = Some(config);
+        self
+    }
+
     /// Validates and builds.
+    ///
+    /// When `with_tls` was used, the TLS acceptor is built here, before any
+    /// socket is bound: any failure aborts the build (fail-closed) — the
+    /// server never starts in a degraded or plaintext mode.
     pub fn build(mut self) -> Result<Server, RuntimeError> {
         self.config.validate()?;
+
+        #[cfg(feature = "tls")]
+        let tls = match self.tls.take() {
+            Some(config) => Some(
+                TlsAcceptor::new(config.into_server_config()).map_err(|err| {
+                    RuntimeError::config(format!("TLS termination: {err}"))
+                })?,
+            ),
+            None => None,
+        };
 
         if self.register_health {
             let readiness = self.readiness.clone();
@@ -639,6 +790,8 @@ impl ServerBuilder {
                 jobs: Arc::new(JobQueue::new(self.config.max_connections)),
                 stopping: AtomicBool::new(false),
                 started_at: Instant::now(),
+                #[cfg(feature = "tls")]
+                tls,
             }),
             bind: self.config.bind.clone(),
             net: NetStack::new(NetConfig::default().with_timeouts(
@@ -682,7 +835,14 @@ impl Server {
                                 .counters
                                 .accepted
                                 .fetch_add(1, Ordering::Relaxed);
-                            let boxed: Box<dyn Transport> = Box::new(transport);
+                            #[cfg(feature = "tls")]
+                            let boxed: ConnectionJob = if acceptor_shared.tls.is_some() {
+                                ConnectionJob::Tls(transport)
+                            } else {
+                                ConnectionJob::Plain(Box::new(transport))
+                            };
+                            #[cfg(not(feature = "tls"))]
+                            let boxed: ConnectionJob = ConnectionJob::Plain(Box::new(transport));
                             if !acceptor_shared.jobs.try_push(boxed) {
                                 acceptor_shared
                                     .counters
@@ -751,11 +911,58 @@ impl Server {
 }
 
 fn worker_loop(shared: Arc<Shared>) {
-    while let Some(transport) = shared.jobs.pop() {
+    while let Some(job) = shared.jobs.pop() {
+        #[cfg(feature = "tls")]
+        let transport: Box<dyn Transport> = match job {
+            ConnectionJob::Plain(transport) => transport,
+            ConnectionJob::Tls(tcp) => match tls_handshake(&shared, tcp) {
+                Ok(stream) => Box::new(stream),
+                Err(()) => continue, // counted + logged in tls_handshake
+            },
+        };
+        #[cfg(not(feature = "tls"))]
+        let transport: Box<dyn Transport> = match job {
+            ConnectionJob::Plain(transport) => transport,
+        };
         shared.counters.in_flight.fetch_add(1, Ordering::AcqRel);
         handle_connection(&shared, transport);
         shared.counters.in_flight.fetch_sub(1, Ordering::AcqRel);
         shared.counters.completed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Performs the TLS handshake for a queued connection. On failure the
+/// connection is dropped (never a plaintext fallback), a structured warning
+/// is logged, and `tls_handshake_errors` is incremented; the worker keeps
+/// serving other connections.
+#[cfg(feature = "tls")]
+fn tls_handshake(
+    shared: &Arc<Shared>,
+    tcp: nexa_net::TcpStream,
+) -> Result<nexa_tls::TlsStream, ()> {
+    let config = &shared.config;
+    let _ = tcp.set_read_timeout(Some(config.read_timeout));
+    let _ = tcp.set_write_timeout(Some(config.write_timeout));
+    let Some(acceptor) = shared.tls.as_ref() else {
+        shared.logger.log(
+            Level::Error,
+            "tls_acceptor_missing",
+            &[("reason", Value::from("a TLS job reached a worker without an acceptor"))],
+        );
+        shared.counters.tls_handshake_errors.fetch_add(1, Ordering::Relaxed);
+        return Err(());
+    };
+    match acceptor.accept(tcp) {
+        Ok(stream) => Ok(stream),
+        Err(err) => {
+            shared.counters.tls_handshake_errors.fetch_add(1, Ordering::Relaxed);
+            shared.logger.log(
+                Level::Warn,
+                "tls_handshake_failed",
+                &[("error", Value::from(err.to_string()))],
+            );
+            Err(())
+        }
     }
 }
 
@@ -999,6 +1206,10 @@ impl RunningServer {
             bytes_in: counters.bytes_in.load(Ordering::Relaxed),
             bytes_out: counters.bytes_out.load(Ordering::Relaxed),
             parse_errors: counters.parse_errors.load(Ordering::Relaxed),
+            #[cfg(feature = "tls")]
+            tls_handshake_errors: counters.tls_handshake_errors.load(Ordering::Relaxed),
+            #[cfg(not(feature = "tls"))]
+            tls_handshake_errors: 0,
         }
     }
 

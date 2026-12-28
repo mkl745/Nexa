@@ -19,3 +19,6 @@ nexa-runtime-core = { workspace = true }
 nexa-async = { workspace = true }
 nexa-net = { workspace = true }
 nexa-tls = { workspace = true, optional = true }
+
+[dev-dependencies]
+nexa-tls = { workspace = true }
