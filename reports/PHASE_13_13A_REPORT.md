@@ -129,6 +129,13 @@ jobs — needless_borrow lint + UI inventory lint — fixed in `c64fec7` and
 re-observed green; recorded, not hidden); impl-3 `4024969` (CI observed
 green at `82a94c0`); impl-4 `a16dc36` (this head).
 
+**Also observed at the closure commit `dfa2e16` (this session, after push):**
+`gh pr checks 49 --watch` → **all `pass` except OQ-3 `skipping` (by design);
+`EXIT=0`** — Docs/Links 15s; Interop 40s; MSRV floor (1.97.0) 3m5s;
+OQ-1 1.100.1 2m24s; Reproducibility 2m25s; Sanitizers 1m14s; Supply chain
+4m8s; SBOM 1m43s; Workflow hygiene 6s; Android jobs (API 26/30/31/35, NDK
+r28+ build, debug APK) all pass. Both heads fully green.
+
 ## 5. Per-debt audit
 
 ### P0.1 — enum match on non-Copy payloads (ADR-0047; 13A-impl-1; head `b351338`)
@@ -373,8 +380,8 @@ no code was written; no OQ was resolved.
 
 | Commit | Content |
 |---|---|
-| (this commit) | 13A-closure: report + plan §3/§5.13A pointers + ADR-0047..0050 report-path normalization + KLM E0910 addendum |
-| (if pushed) | CI observation at the closure head recorded on PR #49 (this session records CI at `a16dc36` green, §4; the closure commit's own checks are reported in-session) |
+| `dfa2e16` | 13A-closure: report + plan §3/§5.13A pointers + ADR-0047..0050 report-path normalization + KLM E0910 addendum |
+| (this commit) | 13A-closure: record observed CI at the closure head (`gh pr checks 49 --watch`; all pass except OQ-3 skipping; exit 0) |
 
 Zero commits = BLOCKED per the brief; this commit exists.
 
