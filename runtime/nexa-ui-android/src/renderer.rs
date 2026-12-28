@@ -315,7 +315,7 @@ impl<'a> AndroidCanvasRenderer<'a> {
         out.push_str(",\"counts\":{");
         let _ = write!(
             out,
-                        "\"commands\":{},\"fills\":{},\"clip_ops\":{},\"glyph_runs\":{},\"glyphs\":{},\"focus_rings\":{},\"native_slots\":{},\"transform_ops\":{},\"opacity_ops\":{}",
+            "\"commands\":{},\"fills\":{},\"clip_ops\":{},\"glyph_runs\":{},\"glyphs\":{},\"focus_rings\":{},\"native_slots\":{},\"transform_ops\":{},\"opacity_ops\":{}",
             self.counts.commands,
             self.counts.fills,
             self.counts.clip_ops,
@@ -546,11 +546,8 @@ impl Renderer for AndroidCanvasRenderer<'_> {
                     slot_kind,
                     rect,
                 } => {
-                    let translated = translate_rect(
-                        *rect,
-                        self.scoped_offset_x,
-                        self.scoped_offset_y,
-                    );
+                    let translated =
+                        translate_rect(*rect, self.scoped_offset_x, self.scoped_offset_y);
                     self.native_slot(node, *slot_kind, translated)?
                 }
                 Command::PushTransform {
@@ -560,12 +557,10 @@ impl Renderer for AndroidCanvasRenderer<'_> {
                 } => {
                     let prev_x = self.scoped_offset_x;
                     let prev_y = self.scoped_offset_y;
-                    self.scoped_offset_x = self
-                        .scoped_offset_x
-                        .saturating_add(i64::from(*offset_x_lu));
-                    self.scoped_offset_y = self
-                        .scoped_offset_y
-                        .saturating_add(i64::from(*offset_y_lu));
+                    self.scoped_offset_x =
+                        self.scoped_offset_x.saturating_add(i64::from(*offset_x_lu));
+                    self.scoped_offset_y =
+                        self.scoped_offset_y.saturating_add(i64::from(*offset_y_lu));
                     // Push the base offsets so a matching pop restores them.
                     self.transform_stack.push((node.clone(), prev_x, prev_y));
                     self.ops.push(CanvasOp::PushTransform {
@@ -605,15 +600,10 @@ impl Renderer for AndroidCanvasRenderer<'_> {
                         ));
                         return Err(RenderError::MissingCapability("android_opacity_range"));
                     }
-                    let parent = self
-                        .opacity_stack
-                        .last()
-                        .map(|(_, p)| *p)
-                        .unwrap_or(1000);
-                    let effective = u32::try_from(
-                        (u64::from(parent) * u64::from(*opacity_permille)) / 1000,
-                    )
-                    .unwrap_or_default();
+                    let parent = self.opacity_stack.last().map(|(_, p)| *p).unwrap_or(1000);
+                    let effective =
+                        u32::try_from((u64::from(parent) * u64::from(*opacity_permille)) / 1000)
+                            .unwrap_or_default();
                     self.opacity_stack.push((node.clone(), effective));
                     self.ops.push(CanvasOp::PushOpacity {
                         node: node.to_string(),
