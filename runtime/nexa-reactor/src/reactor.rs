@@ -26,9 +26,9 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
-use std::io::{self, Write};
 use std::time::Duration;
 
 use crate::sys;
