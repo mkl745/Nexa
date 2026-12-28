@@ -389,7 +389,8 @@ r30 Experiment 9A` remains opt-in/skipping by design.
 | Commit | Content |
 |---|---|
 | `729b1f6` | 13A-impl-3: accept ADR-0049 (P0.3) — Proposed → Accepted for P0.3 only (docs-only; pre-existing) |
-| (this commit) | 13A-impl-3: impl + tests + docs + this report |
+| `82a94c0` | 13A-impl-3: impl + tests + docs + this report |
+| (this commit) | 13A-impl-3: CI-record docs-only follow-up (observed green at `82a94c0`) |
 
 **Session incident record (kept for the owner, condensed):** the sandbox's
 `/tmp` was wiped mid-session (§2, Incident A) and the checkout drift reset
@@ -406,10 +407,30 @@ evidence was re-established on a detached worktree at `729b1f6` and the worktree
 pruned; no stray files or worktrees remain (`git worktree list` → main only;
 `git status --short` → exactly four `M` paths plus this report).
 
+**Observed CI (check-runs API, per head):**
+
+- `82a94c0` (impl-3): **all 26 check-runs succeed across both events**
+  (two event groups). `pull_request` group — `Nexa CI` run
+  `52227640120` (success), `Android 9G Integration` run `52227640138`
+  (success), `Nexa Release Gates` run `52227640124` (success);
+  `push` twins — `Nexa CI` run `52227634741` (success), `Nexa Release
+  Gates` run `52227634680` (success); no push-event Android 9G run for
+  this head (consistent with impl-2). Every gate `success` except
+  `OQ-3` (`skipped`, manual/opt-in by design, both events). Includes
+  MSRV floor (1.97.0) green (fmt, clippy `-D warnings`, unit+integration
+  tests), OQ-1 (1.100.1) green, Sanitizers green, Reproducibility
+  green, Supply chain green, SBOM green, Workflow hygiene green,
+  Interop green, Docs/Links green, Android 9G build/APK and Canvas
+  pixel/input jobs green. `gh pr checks 49` exit 0 (2026-12-28): 15
+  `pass` + 1 `skipping` (OQ-3); PR head at time of observation:
+  `82a94c0`.
+- `729b1f6` (ADR acceptance, docs-only, pre-impl-3): not separately
+  observed this session; the `82a94c0` record above is the authoritative
+  observation for the current PR head.
+
 Push: `origin/arena/7debe82d-nexa` (no force-push; no history rewrite; no tag;
-RC untouched). `gh pr checks 49` is expected to run on the new head; PR #49
-stays OPEN; merge is an owner action. Post-push check status is recorded in the
-follow-up CI-record docs-only commit, matching the impl-1/impl-2 pattern.
+RC untouched). `gh pr checks 49` reports `pass` (2026-12-28); PR #49 stays
+OPEN; merge is an owner action.
 
 ## 12. Handoff to 13A-impl-4 (P0.2 — ADR-0050) — not started, and stop
 
