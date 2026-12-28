@@ -25,6 +25,28 @@ use crate::verify::{E_MIR_UNSUPPORTED, place_ty};
 /// Maximum recursive monomorphization depth (`LANGUAGE_SPEC §8`).
 pub const MAX_MONO_DEPTH: usize = 64;
 
+/// ADR-0050 Decision 1 — lowerer-only dispatch-site registry. Maps a
+/// dispatch-site callee (owner and name, exactly as seen by
+/// `lower_builtin_assoc`) to the argument position of the closure argument
+/// whose by-value event parameter the dispatch site transfers into the
+/// closure. The registered closure's event parameter is recorded as an
+/// initialized owned local in the body scope (owned-at-entry, drop flag,
+/// onward moves clear the flag); ordinary closure parameters stay `Borrow`.
+///
+/// The registry contains exactly one entry today: `ui::Handler::new` → its
+/// first callback argument. A future by-value erased dispatch site MUST:
+///
+///   (a) add its entry here,
+///   (b) route its lowering arm through `mark_dispatch_site_closure` with the
+///       lowered operands,
+///   (c) extend the `native_tests.rs` dispatch-site matrix, and
+///   (d) update ADR-0050's registry table —
+///
+/// all in the same PR; missing any of the four is a review-blocking omission
+/// (ADR-0050 §Decision 3). Adding a second registry entry without its own
+/// ADR is forbidden. The ownership rule itself is unchanged from ADR-0035.
+const DISPATCH_SITE_REGISTRY: &[(&str, &str, usize)] = &[("Handler", "new", 0)];
+
 /// Lowers `hir` into a monomorphized [`MirProgram`].
 ///
 /// Callers should pass the returned program through [`crate::verify_mir`]
@@ -50,9 +72,11 @@ struct MonoCtx<'a> {
     adt_map: BTreeMap<(DefId, Vec<MirTyId>), AdtId>,
     extern_map: BTreeMap<SymbolId, ExternId>,
     wrapper_map: BTreeMap<(MirFnId, Vec<MirTyId>, MirTyId), MirFnId>,
-    /// Closure functions whose by-value event parameter transfers to a live
-    /// generated Handler invocation and therefore needs callee cleanup.
-    handler_event_closures: BTreeSet<ClosureId>,
+    /// Closure functions whose by-value event parameter is transferred in by
+    /// a registered dispatch site and therefore needs callee cleanup.
+    /// Populated from [`DISPATCH_SITE_REGISTRY`]; the ownership rule is
+    /// unchanged from ADR-0035.
+    dispatch_site_closures: BTreeSet<ClosureId>,
     used_names: BTreeSet<String>,
     pending: VecDeque<PendingFn>,
 }
@@ -105,7 +129,7 @@ impl<'a> MonoCtx<'a> {
             adt_map: BTreeMap::new(),
             extern_map: BTreeMap::new(),
             wrapper_map: BTreeMap::new(),
-            handler_event_closures: BTreeSet::new(),
+            dispatch_site_closures: BTreeSet::new(),
             used_names: BTreeSet::new(),
             pending: VecDeque::new(),
         }
@@ -1397,7 +1421,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         captures: &[(HirCapture, MirTyId)],
         body: &HirExpr,
     ) {
-        let handler_event_closure = self.mono.handler_event_closures.contains(&closure_id);
+        let dispatch_site_closure = self.mono.dispatch_site_closures.contains(&closure_id);
         self.push_scope();
         let has_env = !captures.is_empty();
         if has_env {
@@ -1413,12 +1437,13 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         for (i, p) in params.iter().enumerate() {
             let pid = LocalId((param_offset + i) as u32);
             self.hir_to_mir.insert(p.local, Place::local(pid));
-            if handler_event_closure && i == 0 {
-                // Handler callbacks are unary: HIR closure parameters default
-                // to Borrow, but the adapter transfers its event by value.
-                // Record that MIR-local ownership only for the event parameter;
-                // ordinary closures and any non-event parameter remain borrowed.
-                // Drop flags suppress cleanup after an onward move.
+            if dispatch_site_closure && i == 0 {
+                // Registered dispatch-site callbacks are unary: HIR closure
+                // parameters default to Borrow, but the adapter transfers its
+                // event by value. Record that MIR-local ownership only for the
+                // event parameter; ordinary closures and any non-event
+                // parameter remain borrowed. Drop flags suppress cleanup after
+                // an onward move.
                 self.locals[pid.0 as usize].mode = Some(ParamMode::Take);
                 if self.locals[pid.0 as usize].ownership.needs_drop {
                     let flag = self.alloc_temp(self.mono.bool_ty, p.span);
@@ -4580,6 +4605,26 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
+    /// ADR-0050 Decision 1 — mark the closure argument of a registered
+    /// dispatch site so its by-value event parameter is recorded as an
+    /// owned-at-entry MIR local by `lower_closure_body`. No-op for an
+    /// unregistered callee. Behavior-preserving conversion of the ADR-0035
+    /// name-match mechanism.
+    fn mark_dispatch_site_closure(&mut self, site: (&str, &str), ops: &[Operand]) {
+        let Some(&(_, _, closure_arg)) = DISPATCH_SITE_REGISTRY
+            .iter()
+            .find(|&&(o, n, _)| (o, n) == site)
+        else {
+            return;
+        };
+        if let Some(Operand::Copy(place) | Operand::Move(place)) = ops.get(closure_arg) {
+            let closure_ty = self.compute_place_ty(place);
+            if let MirTy::Closure(closure_id) = self.mono.program.types.get(closure_ty) {
+                self.mono.dispatch_site_closures.insert(*closure_id);
+            }
+        }
+    }
+
     fn lower_builtin_assoc(
         &mut self,
         owner: &str,
@@ -4591,14 +4636,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let ret_ty = self.mono_ty(expr_ty, span);
         match (owner, name) {
             // `ui::Handler::new(closure)` (rule H) → `Handler<E>` (§9.3.1).
+            // Dispatch-site marking goes through the registry; see
+            // [`DISPATCH_SITE_REGISTRY`].
             ("Handler", "new") => {
                 let ops = self.lower_ui_args(args);
-                if let Some(Operand::Copy(place) | Operand::Move(place)) = ops.first() {
-                    let closure_ty = self.compute_place_ty(place);
-                    if let MirTy::Closure(closure_id) = self.mono.program.types.get(closure_ty) {
-                        self.mono.handler_event_closures.insert(*closure_id);
-                    }
-                }
+                self.mark_dispatch_site_closure((owner, name), &ops);
                 (
                     self.emit_rt_call(RuntimeOp::UiHandlerNew, ops, ret_ty, span),
                     ret_ty,
