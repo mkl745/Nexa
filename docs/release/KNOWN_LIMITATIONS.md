@@ -242,18 +242,42 @@ Current boundaries:
   timing and dispatch are driven by the 9B.4 runner, not an open
   erased-closure design question.
 - **The fifth Core debt, the owned-event temporary leak, is closed for
-  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035).**
-  Lowering marks the concrete `Handler::new` callback and registers its
-  drop-needing by-value event parameter with existing scope/drop-flag cleanup.
-  The generated-C reproducer and ignored, observed, and forwarded custom-Drop
-  cases pass with exact output under ASan/UBSan/LSan at O0 and O2. A moved event
-  is not dropped again by the callback. Runtime stale/rejected-dispatch drop
-  glue remains responsible when the adapter is not invoked, and the
+  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035;
+  mechanism converted to a dispatch-site registry in Phase 13A-impl-4;
+  ADR-0050).** The lowerer keeps an explicit lowerer-only dispatch-site
+  registry (`compiler/nexa-mir/src/lower.rs`) mapping a dispatch-site callee
+  to its closure-argument position; the registry contains exactly one entry
+  today (`ui::Handler::new` → its first callback argument) and is the single
+  place a future by-value erased dispatch site must be added. The owned-transfer
+  rule is unchanged: the registered closure's drop-needing by-value event
+  parameter is recorded as an initialized owned local (owned-at-entry drop
+  flag; onward moves clear the flag) and drops exactly once on normal scope
+  exit. The evidence matrix was extended (two handlers in one function; a
+  mixed Copy and non-Copy event in one component — the Copy parameter is
+  never scope-registered, the non-Copy one is; an ordinary closure nested
+  inside a marked callback whose `Borrow` parameter is never registered; an
+  event forwarded onward through a second `Handler::call`, exactly one drop
+  totals across the chain; the stale/rejected runtime drop path re-run
+  unchanged) with O0/O2 ASan/UBSan/LSan exact-drop assertions; the 10.5c
+  fixture, its `EEE` markers, and every existing assertion are retained.
+  Source-level *expected-type* closure-parameter mode inference in frozen
+  sema/HIR remains **explicitly deferred and not authorized**: no in-tree
+  by-value erased dispatch site exists outside `Handler::call` and
+  `check_typed_call` performs no ownership transfer across closure-typed
+  calls, so a lift would be speculative. **Revisit trigger:** a second
+  by-value erased dispatch site is proposed (e.g. `Handler::new_async` under
+  X-29/`E0603`, or any new runtime API moving values into user closures) —
+  it must add its registry entry, extend the matrix, and update ADR-0050's
+  registry table in the same PR, with a new scoping ADR if sema/HIR mode
+  inference is wanted. Ordinary closure parameters keep `ParamMode::Borrow`
+  (a default, not a fence). Runtime stale/rejected-dispatch drop glue
+  remains responsible when the adapter is not invoked, and the
   handler-environment lifetime remains independent. This closes only the
   successful generated-Handler event-value leak; P0.3 one-shot State closure
-  cleanup was verified separately in Phase 10.5d (ADR-0036). Ordinary closure
-  parameter ownership and general partial-move, reassignment, and
-  argument-ownership work remain separate and gated.
+  cleanup was verified separately in Phase 10.5d (ADR-0036) and Phase
+  13A-impl-3 (ADR-0049). Ordinary closure parameter ownership and general
+  partial-move, reassignment, and argument-ownership work remain separate
+  and gated.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
