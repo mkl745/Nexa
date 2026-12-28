@@ -81,8 +81,24 @@ _(one entry per commit; each pairs code/docs with its report section)_
    section marked RESOLVED via PD-15…PD-19; decisions index row updated.
    13B-impl-2…5 remain unauthorized (Proposed-derived).
 3. `01239e1` — implementation (§3) + report §§3–12. Pushed.
+4. `34092d2` — report §2/§10 commit hashes recorded (docs-only). Pushed.
+5. `eef5f58` — MSRV fmt round 1: break long `register()`/`assert!` chains
+   in `tests/reactor.rs` per CI annotations. Pushed.
+6. `114e181` — MSRV fmt round 2: wrap `compile_error!` / `format!` /
+   one-line `if r == 0 { Ok(()) } else { … }` chains in `src/sys_linux.rs`
+   + `src/sys_stub.rs` per CI annotations. Pushed.
+7. `2234039` — MSRV fmt round 3: expand struct literals above rustfmt
+   `struct_lit_width` (`InterestSet::both/read/write`, register return,
+   `EpollEvent` in `Reactor::new`, `out.push`, `WakeHandle`, `Slot`),
+   multi-line let-else, join `writable:` line;
+   `unsafe_baseline.json`/`UNSAFE_INVENTORY.md` refreshed by the tooling
+   (`--emit --update` + manual `--check`/`--doc` round-trip; reactor
+   line numbers shifted by the round-2 wraps). Pushed.
+8. `2ecf8a2` — MSRV fmt round 4: `use std::io` import ordering. Pushed.
+9. `94df93c` — clippy `wrong_self_convention`: `to_epoll_events(self)`
+   (InterestSet is `Copy`). Pushed. **CI fully green at this head.**
 
-_(subsequent sections appended by later commits; see §14)_
+_(subsequent sections appended by later commits; see §10)_
 
 ## 3. Implementation summary (step 3 commit)
 
@@ -150,7 +166,7 @@ Bugs found and fixed during development (before any commit):
 | After (this head) | **97** | **37** | 79 | 1 | 4 | 12 |
 
 - New sites: **10** (1 `extern_c` + 9 `unsafe_block`), all classified
-  `justified` (6) or `bounded` (4), disposition `accepted`, with
+  `justified` (5) or `bounded` (5), disposition `accepted`, with
   per-call-site reviewer notes in `tools/security/unsafe_baseline.json`.
   **Zero `unbounded`.** Cap ≤ 12 / +1 crate (PD-18): **within cap**
   (≤ 99 sites / 37 crates); **2 sites remain** for the whole of
@@ -167,20 +183,22 @@ Bugs found and fixed during development (before any commit):
 - PD-2 wording preserved (documented C-layer exception, not a core-language
   claim); PD-11 preserved; PD-14 preserved (F-12D-04 stays Medium).
 
-PD-3 dispositions for the 10 new sites (mirrors baseline records):
+PD-3 dispositions for the 10 new sites (mirrors baseline records;
+line numbers reflect the post-fmt final tree — sites shifted when
+`src/sys_linux.rs` was wrapped for the MSRV fmt gate):
 
 | Site | Class | Disposition | JD-note (abbreviated) |
 |---|---|---|---|
-| `sys_linux.rs:54` `extern_c` | justified | accepted | mechanical uapi decls (epoll_create1/epoll_ctl/epoll_wait/eventfd/fcntl); no Rust memory crosses; `EpollEvent` packed(4) sized 12 |
-| `sys_linux.rs:71` `unsafe_block` | justified | accepted | `OwnedFd::from_raw_fd` of fresh create-call fds; unique ownership |
-| `sys_linux.rs:79` `unsafe_block` | justified | accepted | `epoll_create1(EPOLL_CLOEXEC)`; no pointer args; -1 → io error |
-| `sys_linux.rs:86` `unsafe_block` | justified | accepted | `eventfd(EFD_CLOEXEC\|EFD_NONBLOCK)`; no pointer args |
-| `sys_linux.rs:94` `unsafe_block` | bounded | accepted | `epoll_ctl(ADD)`: caller-owned packed(4) event, live fds, O_NONBLOCK preset |
-| `sys_linux.rs:100` `unsafe_block` | bounded | accepted | `epoll_ctl(MOD)`: same contract; token pre-validated by safe registry |
-| `sys_linux.rs:107` `unsafe_block` | bounded | accepted | `epoll_ctl(DEL)`: NULL event never dereferenced; slot freed regardless of kernel result |
-| `sys_linux.rs:123` `unsafe_block` | bounded | accepted | `epoll_wait`: fixed stack buffer exactly `MAX_EVENTS`×12 B; `n<0` → io error; EINTR retried by safe layer |
-| `sys_linux.rs:135` `unsafe_block` | justified | accepted | `fcntl(F_GETFL)`: no variadic arg; live fd |
-| `sys_linux.rs:142` `unsafe_block` | bounded | accepted | `fcntl(F_SETFL, flags\|O_NONBLOCK)`: variadic c_int per ABI; flag-preserving |
+| `sys_linux.rs:56` `extern_c` | justified | accepted | mechanical uapi decls (epoll_create1/epoll_ctl/epoll_wait/eventfd/fcntl); no Rust memory crosses; `EpollEvent` packed(4) sized 12 |
+| `sys_linux.rs:73` `unsafe_block` | justified | accepted | `OwnedFd::from_raw_fd` of fresh create-call fds; unique ownership |
+| `sys_linux.rs:81` `unsafe_block` | justified | accepted | `epoll_create1(EPOLL_CLOEXEC)`; no pointer args; -1 → io error |
+| `sys_linux.rs:88` `unsafe_block` | justified | accepted | `eventfd(EFD_CLOEXEC\|EFD_NONBLOCK)`; no pointer args |
+| `sys_linux.rs:96` `unsafe_block` | bounded | accepted | `epoll_ctl(ADD)`: caller-owned packed(4) event, live fds, O_NONBLOCK preset |
+| `sys_linux.rs:106` `unsafe_block` | bounded | accepted | `epoll_ctl(MOD)`: same contract; token pre-validated by safe registry |
+| `sys_linux.rs:117` `unsafe_block` | bounded | accepted | `epoll_ctl(DEL)`: NULL event never dereferenced; slot freed regardless of kernel result |
+| `sys_linux.rs:137` `unsafe_block` | bounded | accepted | `epoll_wait`: fixed stack buffer exactly `MAX_EVENTS`×12 B; `n<0` → io error; EINTR retried by safe layer |
+| `sys_linux.rs:149` `unsafe_block` | justified | accepted | `fcntl(F_GETFL)`: no variadic arg; live fd |
+| `sys_linux.rs:156` `unsafe_block` | bounded | accepted | `fcntl(F_SETFL, flags\|O_NONBLOCK)`: variadic c_int per ABI; flag-preserving |
 
 ## 5. Tests (before → after)
 
@@ -202,6 +220,8 @@ Full workspace at the impl head (doctests included; bfd recipe;
 | `CARGO_EXIT` | **0** (log: `/tmp/13b1-fullsuite3.log`) |
 | Delta vs baseline | exactly the new reactor suite; no other suite changed |
 | nexa-reactor in isolation (final tree, post-formatting) | **10/10 pass** (`cargo test -p nexa-reactor`) |
+| Full workspace `cargo test --workspace --lib --tests` under **1.97.0** (MSRV CI) | **green** at `94df93c` (3m9s) |
+| Full workspace clippy `-D warnings` under **1.97.0** and **1.100.1** (MSRV/OQ-1 CI) | **green** at `94df93c` |
 
 ## 6. Gates narrowed / removed / retained
 
@@ -280,6 +300,14 @@ needs more, STOP → BLOCKED with enumeration (PD-18).
 3. `01239e1` — `13B-impl-1: reactor core + unsafe carve-out
    (runtime/nexa-reactor)` — implementation + inventory extension + tests
    + report §§3–12. Pushed (`a6f2767..01239e1`).
+4. `34092d2` — report §2/§10 commit-hash record (docs-only). Pushed.
+5. `eef5f58` — MSRV fmt round 1 (`tests/reactor.rs`). Pushed.
+6. `114e181` — MSRV fmt round 2 (`src/sys_linux.rs`, `src/sys_stub.rs`). Pushed.
+7. `2234039` — MSRV fmt round 3 (`src/reactor.rs` struct literals / let-else)
+   + unsafe-baseline line-number refresh via tooling. Pushed.
+8. `2ecf8a2` — MSRV fmt round 4 (import ordering). Pushed.
+9. `94df93c` — clippy `wrong_self_convention` (`to_epoll_events(self)`).
+   Pushed (`2234039..94df93c`). **CI fully green at `94df93c` — see §11.**
 
 
 ## 11. Verification performed this session
@@ -317,10 +345,27 @@ needs more, STOP → BLOCKED with enumeration (PD-18).
 - **Frozen stages**: `git diff --stat` over `compiler/nexa-parser`,
   `compiler/nexa-sema`, `compiler/nexa-hir`, `compiler/nexa-mir` →
   **empty**.
-- **CI**: not observed yet at the impl head at report-writing time.
-  MSRV 1.97.0 evidence at this head must come from
-  `msrv-floor-1-97` (local PyPI has no 1.97.0 wheel). Push required to
-  trigger it; results to be recorded by the owner/CI, not claimed here.
+- **CI at the final head `94df93c` — all jobs green** (queried via
+  `gh pr checks 49` + commit check-runs API):
+  - `MSRV floor (1.97.0)` — **pass** 3m9s (fmt scoped gate, workspace
+    `clippy --all-targets -D warnings`, `cargo test --workspace --lib
+    --tests`);
+  - `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` — **pass** 2m28s;
+  - `Docs, Links & Phase 1-2 Spikes` — **pass** 15–17s (after the
+    `unsafe_inventory.py --check` line-number refresh in `2234039`;
+    an intermediate failure of exactly that gate was root-caused to the
+    round-2 `sys_linux.rs` wraps and fixed by tooling);
+  - `Supply chain (cargo audit + cargo deny)` — **pass** 4m1s;
+  - `Reproducibility (two clean builds, hash compare)` — **pass** 2m26s;
+  - `Sanitizers` — **pass** 1m30s; `SBOM + checksum manifest` — **pass**;
+  - Android jobs — **pass** (API 26/30/31/35 Canvas/text, UI build,
+    debug APK); `Workflow supply-chain hygiene` — **pass** 6s;
+    `Interop example` — **pass**; `OQ-3` — skipping (manual/opt-in,
+    expected).
+  fmt/clippy regressions between `34092d2` and `94df93c` were fixed in
+  rounds 1–4 + the clippy signature change (§2); no test was weakened or
+  deleted; the full-suite count in §5 remains the `01239e1` measurement,
+  and the post-fmt tree is CI-verified on 1.97.0 and 1.100.1.
 
 ## 12. Exact unsafe-site accounting against the cap (PD-18)
 
