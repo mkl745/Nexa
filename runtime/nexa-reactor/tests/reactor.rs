@@ -20,7 +20,9 @@ fn stream_pair() -> (UnixStream, UnixStream) {
 fn register_reports_readable_when_data_arrives() {
     let (a, mut b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let id = reactor.register(a.as_raw_fd(), InterestSet::read()).expect("register");
+    let id = reactor
+        .register(a.as_raw_fd(), InterestSet::read())
+        .expect("register");
 
     // No data yet: wait times out with no events.
     let events = reactor.wait(Some(Duration::from_millis(50))).expect("wait");
@@ -50,7 +52,9 @@ fn register_reports_readable_when_data_arrives() {
 fn register_reports_writable() {
     let (a, _b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let id = reactor.register(a.as_raw_fd(), InterestSet::write()).expect("register");
+    let id = reactor
+        .register(a.as_raw_fd(), InterestSet::write())
+        .expect("register");
     let events = reactor.wait(Some(Duration::from_secs(2))).expect("wait");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, id);
@@ -61,7 +65,9 @@ fn register_reports_writable() {
 fn modify_changes_reported_direction() {
     let (a, _b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let id = reactor.register(a.as_raw_fd(), InterestSet::read()).expect("register");
+    let id = reactor
+        .register(a.as_raw_fd(), InterestSet::read())
+        .expect("register");
     let events = reactor.wait(Some(Duration::from_millis(50))).expect("wait");
     assert!(events.is_empty());
     reactor.modify(id, InterestSet::write()).expect("modify");
@@ -74,7 +80,9 @@ fn modify_changes_reported_direction() {
 fn empty_interest_is_rejected() {
     let (a, _b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let err = reactor.register(a.as_raw_fd(), InterestSet::default()).unwrap_err();
+    let err = reactor
+        .register(a.as_raw_fd(), InterestSet::default())
+        .unwrap_err();
     assert!(matches!(err, ReactorError::EmptyInterest));
 }
 
@@ -82,14 +90,18 @@ fn empty_interest_is_rejected() {
 fn deregister_frees_slot_and_invalidates_token() {
     let (a, mut b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let id = reactor.register(a.as_raw_fd(), InterestSet::read()).expect("register");
+    let id = reactor
+        .register(a.as_raw_fd(), InterestSet::read())
+        .expect("register");
     reactor.deregister(id).expect("deregister");
     let err = reactor.modify(id, InterestSet::read()).unwrap_err();
     assert!(matches!(err, ReactorError::StaleInterest));
     let err = reactor.deregister(id).unwrap_err();
     assert!(matches!(err, ReactorError::StaleInterest));
     // Re-register reuses the slot with a bumped generation.
-    let id2 = reactor.register(a.as_raw_fd(), InterestSet::read()).expect("re-register");
+    let id2 = reactor
+        .register(a.as_raw_fd(), InterestSet::read())
+        .expect("re-register");
     assert_ne!(id, id2);
     b.write_all(b"x").unwrap();
     let events = reactor.wait(Some(Duration::from_secs(2))).expect("wait");
@@ -101,7 +113,9 @@ fn deregister_frees_slot_and_invalidates_token() {
 fn hangup_is_reported_when_peer_closes() {
     let (a, b) = stream_pair();
     let mut reactor = Reactor::new().expect("reactor");
-    let _id = reactor.register(a.as_raw_fd(), InterestSet::read()).expect("register");
+    let _id = reactor
+        .register(a.as_raw_fd(), InterestSet::read())
+        .expect("register");
     drop(b); // peer closes its side
     let events = reactor.wait(Some(Duration::from_secs(2))).expect("wait");
     assert_eq!(events.len(), 1);
@@ -118,8 +132,14 @@ fn posted_wake_unblocks_wait_and_sentinel_never_surfaces() {
     reactor.wake().expect("wake");
     let start = Instant::now();
     let events = reactor.wait(Some(Duration::from_secs(5))).expect("wait");
-    assert!(events.is_empty(), "wake sentinel must not surface as an interest event");
-    assert!(start.elapsed() < Duration::from_secs(2), "posted wake must unblock wait promptly");
+    assert!(
+        events.is_empty(),
+        "wake sentinel must not surface as an interest event"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "posted wake must unblock wait promptly"
+    );
 }
 
 #[test]
