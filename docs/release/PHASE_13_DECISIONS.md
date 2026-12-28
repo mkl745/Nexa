@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-19)
+# Phase 13 Owner Decisions (PD-15 … PD-20)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28.
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -131,3 +131,51 @@ commissions a "default transport" decision with benchmark artifacts.
 - `SECURITY_REVIEW.md` boundary-table update remains a 13B-impl-5
   (impl-time) gate; this record does not edit it.
 - Frozen parser/sema/HIR: zero touches.
+
+## PD-20 — 13B-impl-2 (TLS termination) unsafe cap: **0 new sites** (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** The 13B-impl-2 commission
+(TLS termination in `runtime/nexa-http`, system OpenSSL) is approved to
+proceed with **zero new unsafe sites**. The inventory must remain at
+**97 sites / 37 crates** (the 13B-impl-1 post-carve-out level; PD-18's
+ceiling of ≤ 12 sites / 37 crates — i.e. ≤ 99/37 — is **not** widened).
+Requirements, all binding:
+
+1. `nexa-http` stays `#![forbid(unsafe_code)]`. No new `unsafe` block,
+   `unsafe fn`, `unsafe impl`, or `extern "C"` declaration is permitted
+   anywhere in this slice. The entire FFI surface used is nexa-tls's
+   pre-existing boundary (48 sites: 42 `unsafe_block` + 2 `extern_c` +
+   1 `unsafe_fn` + 3 `unsafe_impl`; all `justified`/`bounded`, all
+   `accepted`, zero `unbounded`, per `tools/security/unsafe_baseline.json`).
+2. The `TlsServerConfig` type and the `with_tls` wiring are safe Rust
+   only: certificate loading happens inside `TlsAcceptor::new` at
+   `ServerBuilder::build` (fail-closed), and the handshake runs on a
+   blocking worker.
+3. `unsafe_inventory.py --check` must stay green at **exactly** 97/37
+   with zero reclassification. If implementation discovers a genuine
+   need for even one new unsafe site: **STOP → BLOCKED** with the exact
+   enumeration and an owner question — the cap is never widened silently.
+4. Zero `unbounded`; no blanket lift; PD-3 disposition per pre-existing
+   site unchanged; PD-2/PD-11/PD-14 preserved (no frozen-stage touch,
+   no new PD-14 trigger).
+5. `SECURITY_REVIEW.md` remains untouched in this step; the boundary
+   table row update is the 13B-impl-5 closure gate (design §4.2).
+
+**Rationale.** The design already selected system OpenSSL with nexa-tls as
+the *only* TLS stack; the bindings exist, are inventoried, and are
+covered by ADR-0006/PD-16. Wiring them into the HTTP server is safe
+Rust. Asking for new carve-out capacity would be audit theater; the
+conservative cap is the truthful one.
+
+**Revisit criteria.** Any new unsafe site in this slice ⇒ PD-20 review;
+any proposal to vendor a TLS stack ⇒ PD-16/PD-7, not this PD.
+
+## Non-effects of this record (PD-20)
+
+- No OPEN OQ is resolved. No existing PD is amended (PD-2/PD-11/PD-14/PD-18
+  wording preserved verbatim). `v0.1.0-rc.1` (`9d9814b`) untouched.
+- 13B-impl-3 (HTTP reactor transport), 13B-impl-4 (WebSocket), and
+  13B-impl-5 (closure) remain unauthorized by this record.
+- The design's "13B-impl-3" (TLS termination) is commissioned as this
+  session's "13B-impl-2" — order-independent per design §8; recorded,
+  not silently renumbered in the design document.
