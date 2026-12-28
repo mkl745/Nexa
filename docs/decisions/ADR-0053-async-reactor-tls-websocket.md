@@ -1,6 +1,6 @@
-# ADR-0053: Async reactor + TLS termination + WebSocket — supersedes ADR-0018 §1 / ADR-0019 (Phase 13, 13B design, Proposed)
+# ADR-0053: Async reactor + TLS termination + WebSocket — supersedes ADR-0018 §1 / ADR-0019 (Phase 13, 13B)
 
-- **Status:** **Proposed** — recorded 2026-12-27 (design recorded; acceptance pending a user/owner decision at a future impl commission; this session does **not** accept it). **Do not implement against this ADR until it is Accepted.**
+- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
 - **Date:** 2026-12-28
 - **Related:** [ADR-0006](ADR-0006-runtime-profile-architecture.md) (profiles), [ADR-0011](ADR-0011-concurrency-model.md) (language async contract — unchanged), [ADR-0016](ADR-0016-phase-08-implementation-deviations.md) §1 (no reactor in Phase 08), [ADR-0017](ADR-0017-toolchain-policy.md) (pinned toolchain), [ADR-0018](ADR-0018-performance-and-concurrency.md) (§1 only — server model; §2 methodology stands), [ADR-0019](ADR-0019-async-io-policy.md) (superseded in full for the I/O model), [ADR-0020](ADR-0020-erased-escaping-closures.md) (stale-handle pattern reused for reactor interests), [ADR-0024](ADR-0024-render-tree-and-hybrid-presentation.md) (n/a), [ADR-0010](ADR-0010-query-based-incremental-compilation.md) (H-4 note, §7 below), [PHASE_13_PLAN.md](../architecture/PHASE_13_PLAN.md) §5.13B (normative scope).
 - **Design document:** `docs/architecture/PHASE_13_13B_DESIGN.md`.
@@ -220,21 +220,15 @@ to origin before reset — see report §0):
   inventory (planned: `allow` with this ADR as justification); the 16
   pre-existing unlint-gated crates remain Deferred, separately tracked.
 
-## Open questions (owner sign-off needed BEFORE impl)
+## Open questions — RESOLVED 2026-12-28 by PD-15 … PD-19
 
-1. **`libc` vs raw `extern "C"`** — plan default is raw; say the word to
-   switch to `libc` (PD-7).
-2. **TLS stack** — plan says system OpenSSL (this ADR's proposal). If the
-   owner prefers vendored pure-Rust (rustls + ring), 13B-impl-3 is redesigned
-   with a rustls vendoring proposal + PD-7 decisions; the rest of 13B is
-   unaffected.
-3. **TLS-on-reactor** (deferred) — after 13B, is reactor-resident TLS in
-   scope for 13H-era hardening? (Out of scope here either way.)
-4. **kqueue** — in-sandbox verification is impossible (no macOS); should 13B
-   accept Linux-only closure with kqueue as `BLOCKED-resource`/design-only,
-   or is a macOS runner budgeted?
-5. **Default-flip economics** — after 13B-impl-5 parity evidence, who flips
-   `reactor` to default and when (owner decision; not 13B)?
+Recorded in `docs/release/PHASE_13_DECISIONS.md`: (1) raw `extern "C"`, no
+`libc` (PD-15); (2) system OpenSSL stays, rustls+ring rejected for 13B
+(PD-16); (3) Linux-only closure, kqueue design-only/unverified (PD-17);
+(4) carve-out cap ≤ 12 sites / +1 crate **approved** with binding
+conditions (PD-18); (5) reactor stays opt-in; thread-per-connection
+remains default; flip needs a later owner ADR + parity evidence (PD-19).
+TLS-on-reactor remains **open and out of scope for 13B closure**.
 
 ## Consequences
 
