@@ -275,7 +275,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 54,
+      "line": 56,
       "kind": "extern_c",
       "class": "justified",
       "disposition": "accepted",
@@ -283,7 +283,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 71,
+      "line": 73,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -291,23 +291,23 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 79,
+      "line": 81,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`epoll_create1(EPOLL_CLOEXEC)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+      "note": "`epoll_create1(EPOLL_CLOEXEC)` \u2014 no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 86,
+      "line": 88,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`eventfd(0, EFD_CLOEXEC|EFD_NONBLOCK)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+      "note": "`eventfd(0, EFD_CLOEXEC|EFD_NONBLOCK)` \u2014 no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 94,
+      "line": 96,
       "kind": "unsafe_block",
       "class": "bounded",
       "disposition": "accepted",
@@ -315,7 +315,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 100,
+      "line": 106,
       "kind": "unsafe_block",
       "class": "bounded",
       "disposition": "accepted",
@@ -323,7 +323,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 107,
+      "line": 117,
       "kind": "unsafe_block",
       "class": "bounded",
       "disposition": "accepted",
@@ -331,7 +331,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 123,
+      "line": 137,
       "kind": "unsafe_block",
       "class": "bounded",
       "disposition": "accepted",
@@ -339,7 +339,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 135,
+      "line": 149,
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
@@ -347,7 +347,7 @@
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
-      "line": 142,
+      "line": 156,
       "kind": "unsafe_block",
       "class": "bounded",
       "disposition": "accepted",

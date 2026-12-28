@@ -66,17 +66,26 @@ pub struct InterestSet {
 impl InterestSet {
     /// Both directions (common for sockets).
     pub fn both() -> Self {
-        Self { readable: true, writable: true }
+        Self {
+            readable: true,
+            writable: true,
+        }
     }
 
     /// Read side only.
     pub fn read() -> Self {
-        Self { readable: true, writable: false }
+        Self {
+            readable: true,
+            writable: false,
+        }
     }
 
     /// Write side only.
     pub fn write() -> Self {
-        Self { readable: false, writable: true }
+        Self {
+            readable: false,
+            writable: true,
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -217,7 +226,10 @@ impl Reactor {
             free: Vec::new(),
             _not_sync: PhantomData,
         };
-        let mut ev = sys::EpollEvent { events: sys::EPOLLIN, data: WAKE_SENTINEL };
+        let mut ev = sys::EpollEvent {
+            events: sys::EPOLLIN,
+            data: WAKE_SENTINEL,
+        };
         sys::ctl_add(reactor.epfd.as_raw_fd(), reactor.wake.as_raw_fd(), &mut ev)?;
         Ok(reactor)
     }
@@ -243,7 +255,10 @@ impl Reactor {
             return Err(ReactorError::Io(e));
         }
         self.slots[slot].fd = Some(fd);
-        Ok(InterestId { slot: slot as u32, generation })
+        Ok(InterestId {
+            slot: slot as u32,
+            generation,
+        })
     }
 
     /// Changes the readiness set of an existing interest.
@@ -302,7 +317,9 @@ impl Reactor {
                 continue;
             }
             let (slot, generation) = InterestSet::decode(ev.data);
-            let Some(s) = self.slots.get(slot) else { continue };
+            let Some(s) = self.slots.get(slot) else {
+                continue;
+            };
             if s.fd.is_none() || s.generation != generation {
                 continue; // stale event: raced with deregister; drop it
             }
@@ -310,12 +327,17 @@ impl Reactor {
                 readable: ev.events
                     & (sys::EPOLLIN | sys::EPOLLRDHUP | sys::EPOLLHUP | sys::EPOLLERR)
                     != 0,
-                writable: ev.events & (sys::EPOLLOUT | sys::EPOLLHUP | sys::EPOLLERR)
-                    != 0,
+                writable: ev.events & (sys::EPOLLOUT | sys::EPOLLHUP | sys::EPOLLERR) != 0,
                 hangup: ev.events & (sys::EPOLLRDHUP | sys::EPOLLHUP) != 0,
                 error: ev.events & sys::EPOLLERR != 0,
             };
-            out.push((InterestId { slot: slot as u32, generation }, readiness));
+            out.push((
+                InterestId {
+                    slot: slot as u32,
+                    generation,
+                },
+                readiness,
+            ));
         }
         Ok(out)
     }
@@ -332,7 +354,9 @@ impl Reactor {
     /// wake the reactor from any other thread (the normal server pattern:
     /// the shutdown path rouses the reactor thread).
     pub fn wake_handle(&self) -> io::Result<WakeHandle> {
-        Ok(WakeHandle { file: self.wake.try_clone()? })
+        Ok(WakeHandle {
+            file: self.wake.try_clone()?,
+        })
     }
 
     fn drain_wake(&mut self) -> Result<(), ReactorError> {
@@ -362,7 +386,10 @@ impl Reactor {
                 "reactor interest table is full",
             )));
         }
-        self.slots.push(Slot { generation: 1, fd: None });
+        self.slots.push(Slot {
+            generation: 1,
+            fd: None,
+        });
         Ok(self.slots.len() - 1)
     }
 
