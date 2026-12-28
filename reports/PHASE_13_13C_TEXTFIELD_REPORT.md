@@ -301,11 +301,16 @@ recipe (292 md, 0 broken).
 
 ## 11. Observed CI at the report head
 
-*(filled after push — see §7 of the commit message chain / this section in
-the pushed commit; the honest statement at report-write time is: CI at
-`3a7759d` was red on the three jobs root-caused in §6c; the fixes ride in
-this commit; post-push observation is recorded below or, if unobserved,
-left as not-yet-observed with the merge-gate reminder intact.)*
+`gh pr checks 49` at `94beb9a` (the report head, pushed 2026-12-26):
+**all checks pass** — MSRV 1.97.0 (fmt, clippy -D warnings, unit+integration
+tests) 3m12s; OQ-1 Rust Toolchain Gate (1.100.1) 2m24s; Docs, Links &
+Phase 1-2 Spikes 18s; API 26/30/31/35 text-shaping legs, Canvas API 31/35,
+Android API-35 build (both), Reproducibility, SBOM, Sanitizers, Supply
+chain, Workflow hygiene, Interop — all pass; OQ-3 self-skips by design
+(manual/opt-in). PR #49 remains **OPEN**; merge is the owner's action.
+CI at `3a7759d` (pre-report-commit) was red on MSRV-fmt / OQ-1 / Docs —
+root-caused in §6c, fixed in `94beb9a`, and green at `94beb9a` as recorded
+here.
 
 ## 12. Bottom line
 
