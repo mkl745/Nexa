@@ -920,9 +920,7 @@ fn worker_loop(shared: Arc<Shared>) {
             },
         };
         #[cfg(not(feature = "tls"))]
-        let transport: Box<dyn Transport> = match job {
-            ConnectionJob::Plain(transport) => transport,
-        };
+        let ConnectionJob::Plain(transport) = job;
         shared.counters.in_flight.fetch_add(1, Ordering::AcqRel);
         handle_connection(&shared, transport);
         shared.counters.in_flight.fetch_sub(1, Ordering::AcqRel);
