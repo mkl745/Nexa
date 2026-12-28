@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-20)
+# Phase 13 Owner Decisions (PD-15 … PD-24)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -179,3 +179,111 @@ any proposal to vendor a TLS stack ⇒ PD-16/PD-7, not this PD.
 - The design's "13B-impl-3" (TLS termination) is commissioned as this
   session's "13B-impl-2" — order-independent per design §8; recorded,
   not silently renumbered in the design document.
+
+---
+
+## PD-21 — CI feature-enablement deferred to 13B-impl-5 (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** TLS and WebSocket feature
+flags are **not** enabled in CI in 13B-impl-3 (or 13B-impl-4). Both
+feature-enabled CI runs (with parity/stress coverage) land in
+**13B-impl-5** (the parity/verification slice), because that is the
+session where thread-per-connection vs reactor can be compared with the
+same features enabled. 13B-impl-5 will propose the exact CI workflow
+change (likely a new feature-enabled job or an existing job's opt-in
+flags) for owner sign-off at that session's start. Record and hold:
+
+- Local TLS verification stays as 13B-impl-2 established (feature-enabled
+  local runs with system OpenSSL; CI does not enable `nexa-http/tls`).
+- Local WebSocket verification is in 13B-impl-3's scope the same way.
+- No workflow file gains feature flags in 13B-impl-3/4; an edit that does
+  so in those sessions is out of commission.
+
+**Revisit criteria.** 13B-impl-5's start-of-session proposal, owner
+sign-off required before any workflow changes land.
+
+## PD-22 — 13B-impl-3 (WebSocket) unsafe cap: **0 new sites expected** (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** The 13B-impl-3 commission
+(WebSocket, RFC 6455 minimal, opt-in) proceeds with **zero new unsafe
+sites expected**. The inventory must remain at **97 sites / 37 crates**
+unless the owner explicitly decides otherwise (see the open question
+below). Requirements, all binding:
+
+1. `nexa-http` stays `#![forbid(unsafe_code)]`. WS framing (RFC 6455
+   parsing, masking, fragmentation, ping/pong, close frames, subprotocol
+   negotiation) is implemented as **pure Rust** over the existing
+   socket/TLS abstraction.
+2. If implementation discovers a new unsafe site is required:
+   **STOP → BLOCKED** with the exact enumeration and an owner question —
+   it is never added silently.
+3. If the existing unsafe carve-out can be reused without new sites
+   (e.g., reusing nexa-tls/nexa-net primitives), proceed within cap
+   97/37.
+4. `unsafe_inventory.py --check` must stay green at **exactly** 97/37
+   with zero reclassification (or at the owner-authorized new level if
+   the open question is decided in favour of new sites).
+5. PD-3 disposition per site unchanged; PD-2/PD-11/PD-14 preserved; PD-18's
+   ≤ 99/37 ceiling is **not** widened by this decision.
+6. SECURITY_REVIEW.md untouched in this slice (impl-5 gate).
+
+**Open question (blocks implementation):** ADR-0053 decision 7 /
+design §5.2 mandate the `Sec-WebSocket-Accept` key as
+`base64(sha1(key + GUID))` computed with **system OpenSSL**
+(`EVP_sha1` + one-shot digest via the `nexa-tls::sys` boundary) —
+"no in-tree SHA-1, no new vendored dependency … ≤ 2 bounded extern
+sites under the same carve-out." `runtime/nexa-tls/src/sys.rs` declares
+no SHA-1/EVP symbols today, so the conformant implementation requires
+new bounded `extern "C"` sites (and one calling `unsafe` block). That
+conflicts with this PD's zero-new-site cap, and adding any such site is
+exactly the STOP → BLOCKED case. Options for the owner:
+
+- **(i)** Authorize the ≤ 2 bounded `extern_c` sites (`EVP_sha1`,
+  `EVP_Digest`) plus one `unsafe_block` call site in `nexa-tls` per
+  ADR-0053 as written; inventory 97 → ~100/37 (consumes and likely
+  exceeds the PD-18 ≤ 99/37 ceiling — owner must also re-affirm or
+  re-baseline PD-18).
+- **(ii)** Authorize a minimal in-tree safe-Rust SHA-1 in
+  `runtime/nexa-http` (zero unsafe, zero deps; FIPS 180-1 vectors in
+  tests) via an ADR-0053 decision-7 amendment recording the vehicle
+  change; inventory unchanged at 97/37; “no in-tree SHA-1” wording is
+  amended.
+- **(iii)** Defer the WebSocket slice until the owner provides a
+  different resolution.
+
+**Revisit criteria.** Owner decision on the open question above.
+
+## PD-23 — WebSocket feature naming follows the design (`ws`) (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** No new owner decision beyond
+the design: the WebSocket feature is named **`ws`**, exactly as
+`docs/architecture/PHASE_13_13B_DESIGN.md` §8 specifies ("WebSocket
+minimal server behind `ws` feature"; allowlist `runtime/nexa-http`
+(+`ws` feature)). It is orthogonal to the `tls` feature:
+`--features ws` for plain WebSocket, `--features tls,ws` for WSS-style
+composition (WS over the TLS path on the same port); no combined alias,
+no other name invented. If the design were silent on naming this PD
+would be that proposal; it is not — the design is followed verbatim.
+
+## PD-24 — mTLS enforcement from 13B-impl-2 stays as fixed (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** The impl-2 fix —
+server-side `SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`
+(cert-less clients abort the handshake) — remains the contract for
+impl-3 and later. It is **not** re-opened and **not** re-verified in
+impl-3. If any WebSocket work touches TLS paths and any regression in
+mTLS behavior is observed: **STOP → BLOCKED** with the exact
+reproduction. WS-specific verification (accept-key, handshake matrix,
+frame vectors) is new coverage; the mTLS contract is owned by ADR-0054 /
+the impl-2 report and is out of scope for re-audit here.
+
+## Non-effects of this record (PD-21 … PD-24)
+
+- No OPEN OQ is resolved (none expected). No existing PD is amended
+  (PD-2/PD-11/PD-14/PD-18 wording preserved verbatim).
+- `v0.1.0-rc.1` (`9d9814b`) untouched; `SECURITY_REVIEW.md` untouched
+  (impl-5 gate); frozen parser/sema/HIR untouched.
+- 13B-impl-4 (HTTP reactor transport, per the commission's numbering) and
+  13B-impl-5 (closure) remain unauthorized.
+- PD-22's zero-new-site cap does **not** authorize any new unsafe site;
+  it forecloses adding them without an owner decision.
