@@ -92,7 +92,7 @@ impl InterestSet {
         !self.readable && !self.writable
     }
 
-    fn to_epoll_events(&self) -> u32 {
+    fn to_epoll_events(self) -> u32 {
         let mut ev = sys::EPOLLERR | sys::EPOLLHUP | sys::EPOLLRDHUP;
         if self.readable {
             ev |= sys::EPOLLIN;
