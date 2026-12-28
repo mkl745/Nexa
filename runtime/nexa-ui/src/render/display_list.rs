@@ -294,9 +294,11 @@ pub fn emit_route_transition(
     exiting_below: bool,
 ) -> Result<DisplayList, crate::render::scene::SceneError> {
     if exiting.viewport != entering.viewport {
-        return Err(crate::render::scene::SceneError::TransitionViewportMismatch {
-            reason: "route scene viewports differ (width/height/dir/metrics_id)".to_string(),
-        });
+        return Err(
+            crate::render::scene::SceneError::TransitionViewportMismatch {
+                reason: "route scene viewports differ (width/height/dir/metrics_id)".to_string(),
+            },
+        );
     }
 
     let mut commands = Vec::new();

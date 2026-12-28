@@ -22,10 +22,10 @@ use nexa_ui::nav::{
 };
 use nexa_ui::render::display_list::DisplayListViewport;
 use nexa_ui::render::input::{HitOutcome, hit_test};
+use nexa_ui::render::scene::{Scene, SceneNode};
 use nexa_ui::render::{
     Command, DisplayList, build_scene, emit_display_list, emit_route_transition,
 };
-use nexa_ui::render::scene::{Scene, SceneNode};
 use nexa_ui::text::{FontScale, TextPipeline};
 use nexa_ui::{Context, Key, Node, PropValue, UiRuntime};
 
