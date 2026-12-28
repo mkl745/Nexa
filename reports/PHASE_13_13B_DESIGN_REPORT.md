@@ -219,8 +219,8 @@ harness method. PD-12 preserved (no performance claims).
 
 ## 14. Commit record (this session)
 
-- Commit A (single step: docs + report in one commit): ADR-0053 (Proposed) +
-  `PHASE_13_13B_DESIGN.md` + `docs/decisions/README.md` index row + this
-  report. Pushed to `arena/7debe82d-nexa` (push status recorded at end of
-  session). No other files changed; frozen crates untouched; `/tmp` artifacts
-  are volatile and not committed.
+- Commit `2384104` (single step: docs + report in one commit): ADR-0053
+  (Proposed) + `PHASE_13_13B_DESIGN.md` + `docs/decisions/README.md` index
+  row + this report. **Pushed** to `arena/7debe82d-nexa`
+  (`7852482..2384104`). No other files changed; frozen crates untouched;
+  `/tmp` artifacts are volatile and not committed.
