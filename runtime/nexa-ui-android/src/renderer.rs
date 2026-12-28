@@ -546,7 +546,11 @@ impl Renderer for AndroidCanvasRenderer<'_> {
                     slot_kind,
                     rect,
                 } => {
-                    let translated = translate_rect(*rect, self.scoped_offset_x, self.scoped_offset_y);
+                    let translated = translate_rect(
+                        *rect,
+                        self.scoped_offset_x,
+                        self.scoped_offset_y,
+                    );
                     self.native_slot(node, *slot_kind, translated)?
                 }
                 Command::PushTransform {
@@ -724,8 +728,11 @@ fn translate_rect(rect: Rect, dx_lu: i64, dy_lu: i64) -> Rect {
 
 /// Exact integer LU→px conversion for a translation offset.
 fn dx_to_px(offset_lu: i32, density: DensityRatio) -> i32 {
-    i32::try_from(lu_to_px(Lu::from_raw(offset_lu), density))
-        .unwrap_or(if offset_lu >= 0 { i32::MAX } else { i32::MIN })
+    i32::try_from(lu_to_px(Lu::from_raw(offset_lu), density)).unwrap_or(if offset_lu >= 0 {
+        i32::MAX
+    } else {
+        i32::MIN
+    })
 }
 
 /// Reconstructs the raster size from 9E's exact measured line height and the
@@ -891,7 +898,10 @@ fn write_op_json(out: &mut String, op: &CanvasOp) {
             write_json_string(out, node);
             out.push('}');
         }
-        CanvasOp::PushOpacity { node, opacity_permille } => {
+        CanvasOp::PushOpacity {
+            node,
+            opacity_permille,
+        } => {
             out.push_str("{\"op\":\"push_opacity\",\"node\":");
             write_json_string(out, node);
             let _ = write!(out, ",\"opacity_permille\":{opacity_permille}}}");

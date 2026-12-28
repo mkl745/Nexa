@@ -468,16 +468,14 @@ impl Renderer for SvgRenderer {
                     self.open_groups = self.open_groups.saturating_sub(1);
                 }
                 Command::PushOpacity {
-                    opacity_permille,
-                    ..
+                    opacity_permille, ..
                 } => {
                     let opacity = *opacity_permille as f64 / 1000.0;
                     self.body.push_str(&format!(
                         "<!-- transition: opacity {opacity_permille} permille (static approximation) -->\n"
                     ));
-                    self.body.push_str(&format!(
-                        "<g opacity=\"{opacity:.3}\">\n"
-                    ));
+                    self.body
+                        .push_str(&format!("<g opacity=\"{opacity:.3}\">\n"));
                     self.open_groups += 1;
                 }
                 Command::PopOpacity { .. } => {

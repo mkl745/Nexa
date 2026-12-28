@@ -47,7 +47,9 @@ pub fn render_frame_annotated(
         }
     }
     if let Some(annotation) = transition {
-        lines.push(format!("[transition: {annotation} (static projection, not animated)]"));
+        lines.push(format!(
+            "[transition: {annotation} (static projection, not animated)]"
+        ));
     }
     // Clip to the viewport; pad so the frame shape is stable.
     lines.truncate(height);
