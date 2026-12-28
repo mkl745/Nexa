@@ -1,6 +1,6 @@
 # ADR-0053: Async reactor + TLS termination + WebSocket — supersedes ADR-0018 §1 / ADR-0019 (Phase 13, 13B)
 
-- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **Amended 2026-12-28 by [ADR-0054](ADR-0054-tls-termination-impl2.md) / PD-20 for the TLS-termination slice only (13B-impl-2); amended 2026-12-28 by PD-22…PD-24 (13B-impl-3 session brief) for the WebSocket slice only (the commission's 13B-impl-3): the WS portion of this ADR (decision 7; `docs/architecture/PHASE_13_13B_DESIGN.md` §5) is accepted for 13B-impl-3 scope only — see PD-22 for the open `Sec-WebSocket-Accept` SHA-1 vehicle question (i/ii/iii) that blocks the implementation step. 13B-impl-4 (HTTP reactor transport) and 13B-impl-5 (closure) remain unauthorized.** **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
+- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **Amended 2026-12-28 by [ADR-0054](ADR-0054-tls-termination-impl2.md) / PD-20 for the TLS-termination slice only (13B-impl-2); amended 2026-12-28 by PD-22…PD-24 (13B-impl-3 session brief) and 2026-12-28 by PD-25 (13B-impl-3 continuation, option (ii)) for the WebSocket slice only (the commission's 13B-impl-3): the WS portion of this ADR (decision 7; `docs/architecture/PHASE_13_13B_DESIGN.md` §5) is accepted for 13B-impl-3 scope only. The `Sec-WebSocket-Accept` SHA-1 vehicle question is resolved by PD-25: minimal in-tree safe-Rust SHA-1 (FIPS 180-4 vectors), scoped to the WS handshake only, inventory unchanged at 97/37. 13B-impl-4 (HTTP reactor transport) and 13B-impl-5 (closure) remain unauthorized.** **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
 - **Date:** 2026-12-28
 - **Related:** [ADR-0006](ADR-0006-runtime-profile-architecture.md) (profiles), [ADR-0011](ADR-0011-concurrency-model.md) (language async contract — unchanged), [ADR-0016](ADR-0016-phase-08-implementation-deviations.md) §1 (no reactor in Phase 08), [ADR-0017](ADR-0017-toolchain-policy.md) (pinned toolchain), [ADR-0018](ADR-0018-performance-and-concurrency.md) (§1 only — server model; §2 methodology stands), [ADR-0019](ADR-0019-async-io-policy.md) (superseded in full for the I/O model), [ADR-0020](ADR-0020-erased-escaping-closures.md) (stale-handle pattern reused for reactor interests), [ADR-0024](ADR-0024-render-tree-and-hybrid-presentation.md) (n/a), [ADR-0010](ADR-0010-query-based-incremental-compilation.md) (H-4 note, §7 below), [PHASE_13_PLAN.md](../architecture/PHASE_13_PLAN.md) §5.13B (normative scope).
 - **Design document:** `docs/architecture/PHASE_13_13B_DESIGN.md`.
@@ -164,10 +164,18 @@ to origin before reset — see report §0):
    negotiation** (static configured list only; absent config ⇒ omit header;
    a route requiring a subprotocol fails closed with `400`); Origin checking
    fail-closed by default (`Origin` required to match configured allow-list;
-   `*` explicit). SHA-1 for `Sec-WebSocket-Accept` reuses **system OpenSSL**
-   (`EVP`/`SHA1` via the `nexa-tls` `sys` boundary; no in-tree SHA-1, no new
-   vendored dependency) — this adds ≤ 2 bounded extern sites under the same
-   carve-out.
+   `*` explicit). SHA-1 for `Sec-WebSocket-Accept` is **in-tree safe Rust**
+   (amended 2026-12-28 by PD-25, 13B-impl-3 continuation: the `nexa-tls::sys`
+   boundary carries no SHA-1/EVP symbols, so the previously mandated
+   system-OpenSSL vehicle would have required new bounded extern sites and
+   exceeded the impl-3 zero-new-unsafe cap). Scope of the amendment, verbatim:
+   *SHA-1 for WS handshake `Sec-WebSocket-Accept` per RFC 6455 is in-tree safe
+   Rust (PD-25, 13B-impl-3); no other in-tree crypto unless separately
+   authorized by a future ADR. Rationale: TLS is opt-in; WS over plain TCP
+   must not require OpenSSL; SHA-1 here is a nonce mixer, not a security
+   primitive.* The in-tree implementation lives behind the `ws` feature and is
+   used only for the accept computation (FIPS 180-4 vectors in tests); no
+   further in-tree cryptography is authorized by this decision.
 8. **Thread-per-connection fallback is preserved**, default unchanged,
    selectable by config (`ServerBuilder`), reactor opt-in; both transports
    must pass the same `tests/reliability.rs` suite and a bounded-thread soak
