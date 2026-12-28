@@ -216,8 +216,8 @@ removed wholesale. No fence is lifted.
 | `be72409` | 13A-impl-4: accept ADR-0050 (P0.2) for this item only (docs-only) |
 | `c9ceb89` | 13A-impl-4: ADR-0050 dispatch-site registry (lowerer-only) + matrix hardening (`lower.rs`, `native_tests.rs`) |
 | `2b24002` | 13A-impl-4: docs — dispatch-site registry ownership contract (RUNTIME_API/STATE_MODEL §14.1, KLM P0.2) |
-| (this commit) | 13A-impl-4: report (`reports/PHASE_13_13A_IMPL_4_REPORT.md`) |
-| (docs-only, if required) | observed CI at the 13A-impl-4 head (recorded per §11) |
+| `6a4ca54` | 13A-impl-4: report (`reports/PHASE_13_13A_IMPL_4_REPORT.md`) |
+| (this commit) | 13A-impl-4: record observed CI at `6a4ca54` (green; `gh pr checks 49` exit 0) |
 
 Pushed to `origin/arena/7debe82d-nexa` only; never force-pushed; no tag; no
 release action; no history rewrite; PR #49 stays OPEN; merge is an owner
@@ -298,12 +298,23 @@ inherit:
 
 ## 11. Observed CI (check-runs API, per head)
 
-Recorded after push; see commit table (§7). At the time of writing, this
-report commit is the head under observation; CI status for `be72409`..`2b24002`
-is listed below and will be re-checked and recorded (docs-only commit) when
-the checks settle. Implementation heads CI and the `gh pr checks 49` verdict
-are quoted in the final push record; any non-green check at the final head
-blocks sign-off per the session brief (owner adjudication).
+Observed after pushing `6a4ca54` (the report head). Check-runs API at
+`6a4ca54` (`repos/mkl745/Nexa/commits/6a4ca547f9b5e857f59eceee82ac720c2f1a5189/check-runs`,
+all runs): **26 runs, both event groups, all `success`; `OQ-3` `skipped` ×2
+(by design, manual/opt-in); zero non-success conclusions other than those two
+by-design skips.** Per-event group:
+
+- push: Docs/Links `52238306814`; `Nexa Release Gates` `52238306860`;
+  `Nexa CI` `52238312272` — every gate `success` (MSRV floor 1.97.0,
+  OQ-1 1.100.1, Reproducibility, Sanitizers, Supply chain, SBOM, Workflow
+  hygiene, Interop, Docs, Android 9G build/APK + Canvas + shaped-text jobs).
+- pull_request: Android 9G Integration `52238312312` (API 26/30/31/35,
+  NDK r28+, debug APK), `Nexa CI` `52238312361` — all `success`; OQ-3 `skipped`.
+
+`gh pr checks 49` at `6a4ca54`: **exit 0 — 15 `pass` + 1 `skipping` (OQ-3)**
+(the Android integration jobs appear under the pull_request event group and
+are counted in the 26 check-runs above). PR #49 stays OPEN; merge is an
+owner action; no release action was taken.
 
 ## 12. Non-claims (preserved)
 
