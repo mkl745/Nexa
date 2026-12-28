@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-24)
+# Phase 13 Owner Decisions (PD-15 … PD-25)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -287,3 +287,68 @@ the impl-2 report and is out of scope for re-audit here.
   13B-impl-5 (closure) remain unauthorized.
 - PD-22's zero-new-site cap does **not** authorize any new unsafe site;
   it forecloses adding them without an owner decision.
+
+---
+
+## PD-25 — WebSocket handshake SHA-1: minimal in-tree safe-Rust (option (ii) chosen) (APPROVED)
+
+**Decision (owner-approved, 2026-12-28).** The PD-22 open question is
+resolved: the WebSocket handshake's `Sec-WebSocket-Accept` key
+(`base64(sha1(key + GUID))` per RFC 6455) is computed with a **minimal
+in-tree safe-Rust SHA-1** (FIPS 180-4 test vectors), used **only** for
+the RFC 6455 nonce-accept computation. This is the owner-chosen
+resolution of the STOP → BLOCKED raised in the 13B-impl-3 session
+(ADR-0053 decision 7's “no in-tree SHA-1” is amended accordingly —
+see the ADR-0053 status line; the amendment text is quoted verbatim
+there).
+
+**Rationale (owner-stated).**
+
+1. **Architectural separation.** TLS is opt-in (`--features tls`).
+   WS over plain TCP must work without OpenSSL being linked. Coupling
+   the WS handshake to `nexa-tls::sys` would create an unwanted TLS
+   dependency for plain WS, violating Contract §6 (modular optional
+   capabilities).
+2. **Zero new unsafe sites.** The inventory stays at **97 sites /
+   37 crates**; PD-22 (zero new for impl-3) and PD-18 (≤ 99/37) are
+   both satisfied without a cap raise.
+3. **SHA-1 here is a nonce mixer, not a security primitive.** Collision
+   resistance is irrelevant in the RFC 6455 accept computation; WS
+   security comes from TLS or from handshake design (masking, framing).
+   Implementing SHA-1 with FIPS 180-4 test vectors is complete for this
+   use.
+4. **Fact correction, not a crypto-policy change.** ADR-0053 decision
+   7's “no in-tree SHA-1” was written assuming OpenSSL SHA-1 was
+   already declared in `nexa-tls::sys`; it is not — the boundary has no
+   SHA-1/EVP symbols. This exception is **scoped to SHA-1 for the WS
+   handshake only**. Any future in-tree cryptography (SHA-256, HMAC,
+   etc.) requires a separate ADR and owner sign-off.
+
+**Requirements, all binding.**
+
+1. The in-tree SHA-1 lives behind the `ws` feature; `nexa-http` stays
+   `#![forbid(unsafe_code)]`. SHA-1 is used **only** for the RFC 6455
+   accept computation; no other in-tree crypto is authorized by this PD.
+2. PD-22's zero-new-site cap stands; `unsafe_inventory.py --check` must
+   remain green at exactly 97/37.
+3. No new `crates.io` dependency (PD-7); `Cargo.lock` unchanged.
+4. ADR-0053 decision 7 wording is amended as specified by the owner
+   (see ADR-0053 status/decision 7); PD-25 + that amendment are the
+   complete authorization. The SECURITY_REVIEW.md boundary table remains
+   the impl-5 gate (untouched).
+5. If implementation discovers any need beyond this scope (e.g., a new
+   unsafe site, a need for SHA-256/HMAC/other crypto, or coupling WS to
+   the TLS boundary): **STOP → BLOCKED** with exact enumeration + owner
+   question.
+
+**Revisit criteria.** Any use of in-tree crypto outside the WS
+handshake accept computation; any new unsafe site; any new crate.
+
+## Non-effects of this record (PD-25)
+
+- No OPEN OQ is resolved. No existing PD is amended (PD-2/PD-11/PD-14/
+  PD-18 wording preserved verbatim). `v0.1.0-rc.1` (`9d9814b`) untouched.
+- 13B-impl-4 (HTTP reactor transport, per the commission's numbering) and
+  13B-impl-5 (closure) remain unauthorized.
+- PD-21 (CI feature-enablement deferred to impl-5) unchanged: WS feature
+  flags are **not** enabled in CI in impl-3; local WS verification only.
