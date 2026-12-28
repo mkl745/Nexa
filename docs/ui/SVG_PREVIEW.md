@@ -168,3 +168,12 @@ of the committed UI state (identical evaluation to `nexa preview`, identical
   invalid target, compile error, unknown component, projection failure),
   `0` success (including error-boundary evaluations whose placeholder
   document + diagnostics are the documented error visualization).
+
+## Static approximations of v2 transition scopes (ADR-0052, 2026-12-26)
+
+v2 `PushTransform`/`PopTransform` project to `<g transform="translate(dx, dy)">`
+and `PushOpacity`/`PopOpacity` to `<g opacity="p/1000">`, each preceded by an
+XML comment `transition: transform …` / `transition: opacity …` so the static
+approximation is explicit in the document. Scopes nest in list order; v1
+lists are byte-identical. The projection has no animation playback and makes
+no motion or timing claim — it shows one composed frame.

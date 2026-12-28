@@ -254,5 +254,5 @@ Animation {
 | **OQ-NAV-06** | Is there a maximum navigation stack depth or memory cap for retained covered routes? | Memory-constrained Android devices | 9F + 9G |
 | **OQ-ANI-01** | Should `EaseOutCubic` use a precomputed lookup table (1001 entries) or a closed-form integer polynomial? | Exact rounding agreement across hosts | 9F-impl |
 | **OQ-ANI-02** | Are interrupted/reversed transitions (e.g. `pop` mid-`push`) in MVP 4 scope, or do they snap to target before starting the next transition? | Gesture-back smoothness | 9F-impl / 9G |
-| **OQ-ANI-03** | Should the 9D `DisplayList` add `PushTransform`/`PopTransform` and `PushOpacity`/`PopOpacity` commands as an additive `list_version` bump (v2)? | Display-list composition for transitions | 9D + 9F |
+| **OQ-ANI-03** | **RESOLVED 2026-12-26 (ADR-0052, this session only).** The 9D `DisplayList` adds `PushTransform`/`PopTransform` and `PushOpacity`/`PopOpacity` as an additive `list_version` v2 bump.  v1 emission is unchanged and byte-identical. | Display-list composition for transitions | 9D + 9F |
 | **OQ-ANI-04** | Should reduced-motion accessibility preference (`prefers-reduced-motion`) force `duration_ms = 0` in MVP 4? | A11Y parity for motion-sensitive users | 9E + 9F |

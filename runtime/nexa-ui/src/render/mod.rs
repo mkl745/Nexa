@@ -24,7 +24,10 @@ pub mod input;
 pub mod renderer;
 pub mod scene;
 
-pub use display_list::{Command, DisplayList, LIST_VERSION, emit_display_list};
+pub use display_list::{
+    Command, DisplayList, LIST_VERSION, LIST_VERSION_V2, emit_display_list,
+    emit_route_transition,
+};
 pub use input::{
     DispatchOutcome, HitOutcome, NormalizedInput, dispatch_input, hit_test, hit_test_px,
 };

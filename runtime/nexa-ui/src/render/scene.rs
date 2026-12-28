@@ -177,6 +177,12 @@ pub enum SceneError {
         /// Specific reason for the mismatch.
         reason: String,
     },
+    /// Transition composition attempted on route scenes whose viewports
+    /// disagree (ADR-0052); no v2 list is emitted on mismatch.
+    TransitionViewportMismatch {
+        /// Specific reason for the mismatch.
+        reason: String,
+    },
     /// Committed element kind outside the UI-2027 §4.7 set.
     UnknownKind {
         /// Node identity.
@@ -191,6 +197,9 @@ impl fmt::Display for SceneError {
         match self {
             Self::InputMismatch { reason } => {
                 write!(f, "scene input mismatch (stale Layout IR): {reason}")
+            }
+            Self::TransitionViewportMismatch { reason } => {
+                write!(f, "transition route scene viewports differ: {reason}")
             }
             Self::UnknownKind { node, kind } => {
                 write!(f, "unknown element kind `{kind}` at {node:?}")

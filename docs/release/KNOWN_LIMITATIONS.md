@@ -716,7 +716,10 @@ never `ui::run` (PREVIEW_ARCHITECTURE §7). Known boundaries:
   no remote/attached-debugger transport.
 - **TUI v1 async, navigation, and animation are empty** in the subset
   manifest; hitting them yields `UnsupportedInPreview` + a placeholder rather
-  than invented behavior.
+  than invented behavior. (13C-animations, 2026-12-26: additive DisplayList
+  v2 transform/opacity commands landed under ADR-0052 — the subset manifest
+  itself is unchanged; `render_frame_annotated` only appends a labelled
+  `[transition: …]` footer when the caller opts in.)
 - **Mock clock is a logical counter and mock randomness is a seeded LCG** by
   design (determinism §6); wall-clock and system entropy never enter outputs.
 - **Event payload dialect** is the preview's v1 JSON record codec; typed event
@@ -751,7 +754,9 @@ The SVG preview (`tools/nexa-preview/src/svg.rs`, `nexa preview … --device/
   placeholders rather than disappearing.
 - **10B limitation preserved:** keyed `view for` remains unlowerable
   (E0913, frozen MIR-lowering gap) — the SVG pipeline does not work around
-  it; lists render through the documented fixed-children route.
+  it; lists render through the documented fixed-children route. Static
+  nested `<g>` projections of v2 transition scopes are available since
+  ADR-0052 (13C-animations); no animation playback is claimed.
 
 ## Phase 10 10D screenshot command (Workstream 4)
 

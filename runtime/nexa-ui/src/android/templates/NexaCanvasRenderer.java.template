@@ -149,6 +149,8 @@ final class NexaCanvasRenderer {
         int glyphs;
         int focusRings;
         int nativeSlots;
+        int transformOps;
+        int opacityOps;
         boolean textSupported = true;
         final List<String> diagnostics = new ArrayList<>();
     }
@@ -179,6 +181,8 @@ final class NexaCanvasRenderer {
         DrawResult result = new DrawResult();
         JSONArray operations = packet.getJSONArray("ops");
         ArrayDeque<Clip> clips = new ArrayDeque<>();
+        ArrayDeque<Clip> transforms = new ArrayDeque<>();
+        ArrayDeque<Clip> opacities = new ArrayDeque<>();
         canvas.drawColor(clearArgb, PorterDuff.Mode.SRC);
         for (int index = 0; index < operations.length(); index++) {
             JSONObject operation = operations.getJSONObject(index);
@@ -196,6 +200,44 @@ final class NexaCanvasRenderer {
                     clips.push(new Clip(node, saveCount));
                     canvas.clipRect(rectPx(operation.getJSONArray("rect_px")));
                     result.clipOps++;
+                    break;
+                }
+                case "push_transform": {
+                    int saveCount = canvas.save();
+                    String node = operation.getString("node");
+                    transforms.push(new Clip(node, saveCount));
+                    canvas.translate(operation.getInt("dx_px"), operation.getInt("dy_px"));
+                    result.transformOps++;
+                    break;
+                }
+                case "pop_transform": {
+                    String node = operation.getString("node");
+                    if (transforms.isEmpty() || !transforms.peek().node.equals(node)) {
+                        throw new JSONException("unbalanced or mismatched Canvas PopTransform for " + node);
+                    }
+                    canvas.restoreToCount(transforms.pop().saveCount);
+                    result.transformOps++;
+                    break;
+                }
+                case "push_opacity": {
+                    String node = operation.getString("node");
+                    int permille = operation.getInt("opacity_permille");
+                    if (permille < 0 || permille > 1000) {
+                        throw new JSONException("opacity permille out of range: " + permille);
+                    }
+                    int alpha = (int) (((long) permille * 255 + 500) / 1000);
+                    int saveCount = canvas.saveLayerAlpha(null, alpha, Canvas.ALL_SAVE_FLAG);
+                    opacities.push(new Clip(node, saveCount));
+                    result.opacityOps++;
+                    break;
+                }
+                case "pop_opacity": {
+                    String node = operation.getString("node");
+                    if (opacities.isEmpty() || !opacities.peek().node.equals(node)) {
+                        throw new JSONException("unbalanced or mismatched Canvas PopOpacity for " + node);
+                    }
+                    canvas.restoreToCount(opacities.pop().saveCount);
+                    result.opacityOps++;
                     break;
                 }
                 case "pop_clip": {
@@ -289,6 +331,12 @@ final class NexaCanvasRenderer {
         if (!clips.isEmpty()) {
             throw new JSONException("unclosed Canvas clip stack at frame end");
         }
+        if (!transforms.isEmpty()) {
+            throw new JSONException("unclosed Canvas transform stack at frame end");
+        }
+        if (!opacities.isEmpty()) {
+            throw new JSONException("unclosed Canvas opacity stack at frame end");
+        }
         JSONArray packetDiagnostics = packet.optJSONArray("diagnostics");
         if (packetDiagnostics != null) {
             for (int i = 0; i < packetDiagnostics.length(); i++) {
@@ -304,6 +352,12 @@ final class NexaCanvasRenderer {
         }
         if (!"source-over".equals(packet.getJSONObject("theme").getString("composite"))) {
             throw new JSONException("unsupported Android Canvas compositing mode");
+        }
+        if (packet.has("list_version")) {
+            int listVersion = packet.getInt("list_version");
+            if (listVersion != 1 && listVersion != 2) {
+                throw new JSONException("unsupported DisplayList version: " + listVersion);
+            }
         }
         JSONObject viewport = packet.getJSONObject("viewport");
         if (viewport.getInt("width_px") <= 0 || viewport.getInt("height_px") <= 0) {
@@ -328,7 +382,9 @@ final class NexaCanvasRenderer {
                 || expected.getInt("glyph_runs") != result.glyphRuns
                 || expected.getInt("glyphs") != result.glyphs
                 || expected.getInt("focus_rings") != result.focusRings
-                || expected.getInt("native_slots") != result.nativeSlots) {
+                || expected.getInt("native_slots") != result.nativeSlots
+                || expected.optInt("transform_ops", 0) != result.transformOps
+                || expected.optInt("opacity_ops", 0) != result.opacityOps) {
             throw new JSONException("Android Canvas operation counts differ from validated Rust packet");
         }
     }

@@ -5,7 +5,7 @@
 //! exclusively through [`UiRuntime::event_dispatch`] (RND-R-07).
 
 use crate::layout::{Lu, NodeId, Rect};
-use crate::render::display_list::DisplayList;
+use crate::render::display_list::{Command, DisplayList};
 use crate::render::renderer::{DensityRatio, px_to_lu};
 use crate::render::scene::{Scene, SceneNode};
 use crate::{Context, Event, Key, UiRuntime};
@@ -103,8 +103,15 @@ pub fn hit_test_px(
 /// hit where they are painted.
 #[must_use]
 pub fn hit_test(display_list: &DisplayList, scene: &Scene, x: Lu, y: Lu) -> HitOutcome {
-    for cmd in display_list.commands.iter().rev() {
+    for (index, cmd) in display_list.commands.iter().enumerate().rev() {
         let id = cmd.node();
+        // v2 (ADR-0052): inverse-map the cumulative translation scopes that
+        // enclose this command so a node translated by a route-transition
+        // PushTransform is hit at its painted position. v1 lists carry no
+        // scope commands, so this is a no-op there.
+        let (vx, vy) = inverse_offset(display_list, index);
+        let x = Lu::from_raw(x.raw().saturating_sub(vx));
+        let y = Lu::from_raw(y.raw().saturating_sub(vy));
         let Some(node) = scene.find(id) else {
             continue;
         };
@@ -125,6 +132,42 @@ pub fn hit_test(display_list: &DisplayList, scene: &Scene, x: Lu, y: Lu) -> HitO
         return HitOutcome::Target(node.id.clone());
     }
     HitOutcome::None
+}
+
+/// Cumulative translation offset (in LU) enclosing command `index`.
+///
+/// Paint order is canonical, so the enclosing scope of command `i` is the
+/// matching `PushTransform`s before `i` minus any closed by a `PopTransform`
+/// before `i` (LIFO). Nested scopes saturate-add. Opacity scopes are
+/// hit-transparent and do not affect this mapping.
+fn inverse_offset(display_list: &DisplayList, index: usize) -> (i32, i32) {
+    let mut stack: Vec<(i32, i32)> = Vec::new();
+    for cmd in display_list.commands.iter().take(index + 1) {
+        match cmd {
+            Command::PushTransform {
+                offset_x_lu,
+                offset_y_lu,
+                ..
+            } => stack.push((*offset_x_lu, *offset_y_lu)),
+            Command::PopTransform { .. } => {
+                let _ = stack.pop();
+            }
+            _ => {}
+        }
+    }
+    // The scope enclosing command `index` is the set of still-open scopes
+    // at that point, i.e. `stack` minus the scope opened by `index` itself
+    // when `index` is a PopTransform (it is popped already above).
+    let mut x: i64 = 0;
+    let mut y: i64 = 0;
+    for (sx, sy) in stack {
+        x = x.saturating_add(i64::from(sx));
+        y = y.saturating_add(i64::from(sy));
+    }
+    (
+        x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    )
 }
 
 /// Reconstruct a [`Context`] from a committed [`NodeId`].

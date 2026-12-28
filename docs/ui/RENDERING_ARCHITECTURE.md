@@ -378,7 +378,7 @@ targets.
 emit_display_list(scene, focus: Option<NodeId>) -> DisplayList
 
 DisplayList {
-  list_version: u32,            // 1; owned by 9D
+  list_version: u32,            // 1 (v2 = 2, additive ADR-0052); owned by 9D
   viewport:     { w, h in LU, dir, metrics_id },
   commands:     [Command],      // canonical order, see §6.2
   diagnostics:  [SceneDiagnostic],
@@ -407,6 +407,21 @@ changes the a11y/paint correspondence that Phase 10's golden diffs rely on.
 
 Adding a command is an **additive, versioned** change to `list_version`; it is not a
 Layout IR change and does not require repeating the 9C ownership question.
+
+### 6.2a Command set (v2, additive — ADR-0052, 13C-animations)
+
+Lists with **zero** of the commands below MUST carry `list_version: 1` and are
+byte-identical to v1 emission. A list with **≥1** below MUST carry `list_version: 2`.
+
+| Command | Fields | Notes |
+|---|---|---|
+| `PushTransform` / `PopTransform` | `node`, `offset_x_lu: i32`, `offset_y_lu: i32` | Translation scope for the subtree. `offset_y_lu` is always `0` in MVP 4 emitters. Nested scopes saturate-add. Applies to all commands in scope, including clips (uniform translation). Balanced LIFO; consumers fail closed on mismatch (`android_transform_balance`). |
+| `PushOpacity` / `PopOpacity` | `node`, `opacity_permille: u32 ∈ [0, 1000]` | Opacity scope. Nested scopes multiply in permille: `floor(parent × child / 1000)`. `1000` = identity. Balanced LIFO; consumers fail closed on mismatch (`android_opacity_balance`). Hit testing ignores opacity. |
+
+Composition rules (route transitions; `NAVIGATION_ANIMATION.md` §5.2): push paints
+exiting under entering (`exiting_below = true`), pop paints entering under exiting.
+The transform/opacity scopes root at the route scene root's node id (`offset_y_lu = 0`).
+Input hit testing inverse-maps enclosing translation scopes (`p − Σ(scope offsets)`).
 
 ### 6.3 Emission rules
 

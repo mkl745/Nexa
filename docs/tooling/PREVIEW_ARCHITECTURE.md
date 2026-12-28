@@ -537,3 +537,14 @@ per LAYOUT_ENGINE §4.3).
 
 MVP 4 gate (golden TUI & SVG snapshots headless in CI; fixture swap updates
 rendered state identically in TUI/SVG/Web) is enabled by §6 with W7's tests.
+
+## Transition projection annotation (ADR-0052, 2026-12-26)
+
+Previews rendering composed transition frames: the SVG preview projects v2
+`PushTransform`/`PushOpacity` as nested `<g>` elements with visible
+`transition:` XML-comment markers; the TUI preview appends one labelled
+`[transition: …]` footer line when the caller opts in
+(`render_frame_annotated`). Neither previews animation timing, easing
+playback, or motion; both remain static snapshots and carry no timing or
+interpolation claim. The web viewer/perf tooling still consume v1 lists only;
+v2 lists handed to v1-only consumers fail closed.

@@ -158,3 +158,32 @@ The renderer may be developed in parallel with Core-debt work because it consume
 ## 10. Acceptance state
 
 **Accepted for Phase 10.5i only under ADR-0035; no renderer implementation or Android compatibility verification was performed in Phase 10.5a.** MVP 4 pixel verification remains unimplemented until the selected API-floor strategy is built and exercised on the claimed Android versions, all required visible commands are rendered or explicitly excluded, and deterministic capture tests pass.
+
+## 10. Additive DisplayList v2 consumption (ADR-0052, 2026-12-26)
+
+The additive v2 (`list_version == 2`) extends §3 with four commands only; the
+first-implementation exclusions above still hold.
+
+| DisplayList v2 command | Android Canvas packet (additive) | Java dispatcher behavior |
+|---|---|---|
+| `PushTransform { node, offset_x_lu, offset_y_lu }` | `push_transform { node, dx_px, dy_px }` | `canvas.save()` + `translate(dx_px, dy_px)`; innermost-`node` LIFO balanced |
+| `PopTransform { node }` | `pop_transform { node }` | `restoreToCount(saved)` with matching node |
+| `PushOpacity { node, opacity_permille }` | `push_opacity { node, opacity_permille }` | `saveLayerAlpha(null, round(permille·255/1000), ALL_SAVE_FLAG)`; permille must be `≤ 1000` |
+| `PopOpacity { node }` | `pop_opacity { node }` | `restoreToCount(saved)` with matching node |
+
+Composition rules (NA §5.2; paint order pass): push paints the exiting layer
+first, pop paints the entering layer first. Opacity scopes multiply in
+permille (`floor(parent×child/1000)`). Transforms apply to everything in
+scope, including clips. `PresentNativeLeaf` rect is translated by the Rust
+backend before the `native_slot` op is emitted (native views are not
+canvas-translated); the slot remains host-positioned, never resized.
+
+Capsule counts in the packet gain `transform_ops`/`opacity_ops` and a
+`list_version` field; legacy keys are unchanged and `schema` stays
+`nexa.android.canvas-frame/1`. A `list_version` other than `1` or `2` fails
+closed (`android_display_list_version`). End-of-frame balance is asserted for
+all three stacks (clip / transform / opacity). The Java dispatcher validates
+additive counts when present (`expected.optInt("transform_ops", 0)`), keeping
+the parity check additive; v1 packets (counts absent or `0`) validate
+unchanged. Animated transition Choreographer frame pump is NOT wired by this
+change (host pump). iOS is not claimed.

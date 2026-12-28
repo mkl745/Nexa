@@ -449,6 +449,41 @@ impl Renderer for SvgRenderer {
                     };
                     self.placeholder(rect, "native-slot", label);
                 }
+                Command::PushTransform {
+                    offset_x_lu,
+                    offset_y_lu,
+                    ..
+                } => {
+                    // Documented approximation: static transform, no playback.
+                    self.body.push_str(&format!(
+                        "<!-- transition: transform dx={offset_x_lu} LU dy={offset_y_lu} LU (static approximation) -->\n"
+                    ));
+                    self.body.push_str(&format!(
+                        "<g transform=\"translate({offset_x_lu},{offset_y_lu})\">\n"
+                    ));
+                    self.open_groups += 1;
+                }
+                Command::PopTransform { .. } => {
+                    self.body.push_str("</g>\n");
+                    self.open_groups = self.open_groups.saturating_sub(1);
+                }
+                Command::PushOpacity {
+                    opacity_permille,
+                    ..
+                } => {
+                    let opacity = *opacity_permille as f64 / 1000.0;
+                    self.body.push_str(&format!(
+                        "<!-- transition: opacity {opacity_permille} permille (static approximation) -->\n"
+                    ));
+                    self.body.push_str(&format!(
+                        "<g opacity=\"{opacity:.3}\">\n"
+                    ));
+                    self.open_groups += 1;
+                }
+                Command::PopOpacity { .. } => {
+                    self.body.push_str("</g>\n");
+                    self.open_groups = self.open_groups.saturating_sub(1);
+                }
                 Command::FocusIndicator { rect, paint, .. } => {
                     let c = self.resolve_paint(paint);
                     self.body.push_str(&format!(

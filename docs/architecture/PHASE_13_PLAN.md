@@ -271,6 +271,14 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   OQ-A11Y-02 (`disabled`) remains DECIDED not-MVP-4. Items (1), (3), (4)
   remain pending 13B / `OQ-ANI-03` / X-29 respectively. 13C itself is
   **not** closed — remaining items keep their commission requirements.
+- **13C-animations status (2026-12-26, this session).** Item (3) OQ-ANI-03 is
+  **resolved**: additive `list_version` v2 with `PushTransform`/
+  `PopTransform`/`PushOpacity`/`PopOpacity` (ADR-0052; accepted for this item
+  only). v1 lists are byte-identical; v2 composition paints in NA §5.2 order
+  and inverse-maps translation scopes for hit testing. Host-frame-tick
+  Choreographer wiring was NOT added (host pump, out of scope); iOS not
+  claimed. Evidence: `reports/PHASE_13_13C_ANIMATIONS_REPORT.md`.
+  Items (1) and (4) remain pending 13B / X-29 respectively.
 - **Dependencies.** 13A (claim and fence state), 13B (runtime async I/O),
   owner confirmation of the DisplayList v2 bump.
 - **Exit gates.** Pending-future e2e (spawn timer → `await` → state);
