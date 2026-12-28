@@ -163,7 +163,10 @@ fn route_transition_composition_order_and_version_fade() {
             Command::PopOpacity { .. } => o_depth -= 1,
             _ => {}
         }
-        assert!(t_depth >= 0 && o_depth >= 0, "scope balance violated mid-list");
+        assert!(
+            t_depth >= 0 && o_depth >= 0,
+            "scope balance violated mid-list"
+        );
     }
     assert_eq!((t_depth, o_depth), (0, 0));
     // fade midpoint p = 500 ⇒ exiting 500, entering 500 opacity permille
@@ -202,7 +205,10 @@ fn route_transition_pop_reverses_paint_order_slide() {
         Direction::Rtl,
         AnimationClock { now_ms: 125 },
     );
-    assert_ne!(rtl.entering.offset_x_lu.raw(), tfs.entering.offset_x_lu.raw());
+    assert_ne!(
+        rtl.entering.offset_x_lu.raw(),
+        tfs.entering.offset_x_lu.raw()
+    );
 }
 
 #[test]
@@ -271,15 +277,28 @@ fn hit_test_inverts_translation_scope() {
     let interactive_btn = find_first_interactive(&scene, &btn_id);
     let interactive_node = scene.find(&interactive_btn).expect("button in scene");
     let (x, y) = (
-        Lu::from_raw(interactive_node.frame.x.raw().saturating_add(
-            interactive_node.frame.width.raw() / 2,
-        )),
-        Lu::from_raw(interactive_node.frame.y.raw().saturating_add(
-            interactive_node.frame.height.raw() / 2,
-        )),
+        Lu::from_raw(
+            interactive_node
+                .frame
+                .x
+                .raw()
+                .saturating_add(interactive_node.frame.width.raw() / 2),
+        ),
+        Lu::from_raw(
+            interactive_node
+                .frame
+                .y
+                .raw()
+                .saturating_add(interactive_node.frame.height.raw() / 2),
+        ),
     );
     // Painted position: shifted right by `shift` LU.
-    let hit_shifted = hit_test(&list, &scene, Lu::from_raw(x.raw().saturating_add(shift)), y);
+    let hit_shifted = hit_test(
+        &list,
+        &scene,
+        Lu::from_raw(x.raw().saturating_add(shift)),
+        y,
+    );
     assert!(
         matches!(hit_shifted, HitOutcome::Target(ref id) if *id == interactive_btn),
         "shifted point must hit the translated button, got {hit_shifted:?}"
@@ -329,5 +348,3 @@ fn find_first_interactive(scene: &Scene, _hint: &NodeId) -> NodeId {
     interactive_nodes(scene, &mut out);
     out.into_iter().next().expect("one interactive node")
 }
-
-
