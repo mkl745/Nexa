@@ -386,7 +386,9 @@ struct Resources {
 
 fn sample_resources() -> Resources {
     let fds = fs::read_dir("/proc/self/fd").ok().map(|d| d.count() as u64);
-    let tasks = fs::read_dir("/proc/self/task").ok().map(|d| d.count() as u64);
+    let tasks = fs::read_dir("/proc/self/task")
+        .ok()
+        .map(|d| d.count() as u64);
     let rss_bytes = fs::read_to_string("/proc/self/statm").ok().and_then(|s| {
         s.split_whitespace()
             .nth(1)
@@ -404,8 +406,12 @@ fn fmt_resources(r: Resources) -> String {
     format!(
         "fds={} tasks={} rss_mib={}",
         r.fds.map(|v| v.to_string()).unwrap_or_else(|| "n/a".into()),
-        r.tasks.map(|v| v.to_string()).unwrap_or_else(|| "n/a".into()),
-        r.rss_bytes.map(|v| (v / (1024 * 1024)).to_string()).unwrap_or_else(|| "n/a".into()),
+        r.tasks
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "n/a".into()),
+        r.rss_bytes
+            .map(|v| (v / (1024 * 1024)).to_string())
+            .unwrap_or_else(|| "n/a".into()),
     )
 }
 
@@ -555,12 +561,20 @@ fn fixed_workload_parity_blocking_vs_reactor() {
     let reactor = run_fixed_workload(TransportKind::Reactor, &certs);
     println!(
         "impl5 parity blocking: http_ok={} http_err={} tls_ok={} tls_err={} ws_ok={} ws_err={}",
-        blocking.http_ok, blocking.http_err, blocking.tls_ok, blocking.tls_err, blocking.ws_ok,
+        blocking.http_ok,
+        blocking.http_err,
+        blocking.tls_ok,
+        blocking.tls_err,
+        blocking.ws_ok,
         blocking.ws_err
     );
     println!(
         "impl5 parity reactor : http_ok={} http_err={} tls_ok={} tls_err={} ws_ok={} ws_err={}",
-        reactor.http_ok, reactor.http_err, reactor.tls_ok, reactor.tls_err, reactor.ws_ok,
+        reactor.http_ok,
+        reactor.http_err,
+        reactor.tls_ok,
+        reactor.tls_err,
+        reactor.ws_ok,
         reactor.ws_err
     );
     assert_eq!(blocking.http_err, 0, "blocking transport errors");
@@ -569,7 +583,10 @@ fn fixed_workload_parity_blocking_vs_reactor() {
     assert_eq!(reactor.tls_err, 0, "reactor tls errors");
     assert_eq!(blocking.ws_err, 0, "blocking ws errors");
     assert_eq!(reactor.ws_err, 0, "reactor ws errors");
-    assert_eq!(blocking.http_ok, reactor.http_ok, "HTTP ok counts must match");
+    assert_eq!(
+        blocking.http_ok, reactor.http_ok,
+        "HTTP ok counts must match"
+    );
     assert_eq!(blocking.tls_ok, reactor.tls_ok, "TLS ok counts must match");
     assert_eq!(blocking.ws_ok, reactor.ws_ok, "WS ok counts must match");
     assert_eq!(blocking.http_ok, 300, "fixed workload is 2×150 requests");
