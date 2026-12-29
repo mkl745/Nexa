@@ -315,7 +315,20 @@ fn reactor_soak_parity_matches_blocking_transport() {
             }
         }
         assert_eq!(failures, 0, "failures under {transport} transport");
-        let stats = server.stats();
+        // `stats()` read immediately after the client's last response can
+        // observe the server mid-bookkeeping (one completion still
+        // in-flight) — an observed 399 vs 400 flake in impl-5 CI. Poll until
+        // the server has recorded every completion (or a deadline) instead;
+        // the comparison stays exact.
+        let expected = (CONNECTIONS * requests_per_connection) as u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stats = loop {
+            let current = server.stats();
+            if current.completed >= expected || Instant::now() >= deadline {
+                break current;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         server.shutdown();
         stats
     }
