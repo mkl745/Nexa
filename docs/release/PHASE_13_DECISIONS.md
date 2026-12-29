@@ -505,3 +505,113 @@ recorded, not erased).
   untouched; frozen parser/sema/HIR untouched.
 - The 13B closure audit report is a separate, next owner-commissioned
   session and is **not** authorized or produced here.
+
+## PD-29 — Narrow PD-11 lift: E0801 for `nxr_async::sleep` under `provides_ui()` (13C-pending-future-impl-1)
+
+**Decision (owner-approved, 2026-12-29).** The `E0801` rejection is
+removed **solely** for the `nxr_async::sleep` builtin call path, only
+when the build profile satisfies `provides_ui()` (i.e. the `nxr-async` /
+`nxr-ui` profile used by UI applications). The exact authorized change
+is recorded in ADR-0055 as accepted for impl-1 scope only: MIR maps
+`nxr_async::sleep(duration)` to the new `RuntimeOp::Timer`, codegen-C
+emits the timer-future frame, and the UI pump advances deadlines at the
+head of each task turn. Everything else in the E0801 family is
+preserved verbatim: `nxr-core` (or any profile without `provides_ui()`)
+still rejects the call; every other `nxr_async::*` symbol (channels and
+all others) keeps `RuntimeOp::UnsupportedProfile`/E0801; async blocks,
+async handlers (those are impl-2 / PD-30), `Suspend` outside a frame,
+and every non-async unsupported construct keep E0801 unchanged.
+
+**Scope.** MIR/codegen/runtime only. **Not** a parser/sema/HIR lift
+(frozen allowlist NONE, confirmed). **Not** a blanket PD-11 lift;
+PD-11 default preserved for everything not named in this record.
+
+**Revisit criteria.** Any scope extension (new symbols, new profiles,
+the reactor path, I/O readiness futures) requires its own ADR and PD;
+any parser/sema/HIR edit requires the freeze-lift framework; impl-1
+evidence that suspension is not suspendable correctly → STOP → new
+narrow ADR or BLOCKED.
+
+## Non-effects of this record (PD-29)
+
+- PD-2/PD-11/PD-14/PD-18…PD-28 wording preserved verbatim; PD-11 lifted
+  only for the exact scope named above. `v0.1.0-rc.1` (`9d9814b`)
+  untouched; no OPEN OQ is resolved; no new dependency; no new unsafe.
+- ADR-0055 acceptance is recorded in its own file (impl-1 scope only).
+
+## PD-30 — Narrow PD-11 lift recorded now, applied in impl-2: E0801 for rule-H handler frames (13C-pending-future-impl-2)
+
+**Decision (owner-approved, 2026-12-29; RECORDED NOW, NOT APPLIED in
+impl-1).** The `E0801` rejection for the rule-H async handler path —
+closures/assoc calls routed to `Handler::new_async` whose body frame is
+constructed from the closure capture set — is lifted for `provides_ui()`
+profiles only, effective when ADR-0056 is accepted at impl-2. Scope,
+when applied: MIR constructs `async_frame` for closure expr functions
+whose return type is `Ty::Future(_)`; codegen-C emits frames via the
+existing `emit_async_fn` path; event dispatch spawns the handler frame
+on the owning instance's task scope; `Provides_ui()` profiles only.
+`nxr-core` E0801 is preserved verbatim; standalone async-block values
+remain rejected; `Handler::new` unchanged; sync dispatch unchanged.
+
+**Scope.** MIR/codegen/runtime; frozen allowlist NONE (any HIR/sema/
+parser discovery during impl-2 ⇒ STOP → new narrow ADR; PD-30 does NOT
+authorize it).
+
+**Revisit criteria.** Impl-2 findings contradicting the frame design;
+acceptance failure of ADR-0056; any widening beyond rule-H handler
+frames.
+
+## Non-effects of this record (PD-30)
+
+- Nothing is applied by this record. ADR-0056 remains **Proposed** until
+  impl-2's acceptance step. PD-2/PD-11/PD-14/PD-18…PD-29 preserved
+  verbatim. `v0.1.0-rc.1` (`9d9814b`) untouched.
+
+## PD-31 — 13C scope ratification: Option A Send scope, OQ-UI-20 deferral, impl-3 deferred, timer semantics, closure separation (13C-pending-future)
+
+**Decision (owner-approved, 2026-12-29).** Four scope points for the
+13C-pending-future cycle, ratifying the design report §5 list:
+
+1. **Send = Option A (extended).** Single-threaded UI-executor confinement
+   for all futures/closures in this milestone (timer frames, `ui::spawn`,
+   `Handler::new_async` frames); no `Send` bound added anywhere; E0603
+   keeps its meaning, code and enforcement unchanged; `State<T>` /
+   `Handler<E>` / `ui::Context` captures remain legal exactly as in sync
+   handlers; **X-29 remains OPEN/BLOCKED and unchanged**; full Core
+   `Send` classification is post-13C; Option C (closure-to-spawn handoff
+   predicate) is designed in ADR-0057 companion material and stays
+   **unscheduled** (no handoff builtin exists). ADR-0057 is accepted as
+   docs-only ratification (no code change).
+2. **OQ-UI-20 = DEFERRED (unresolved).** First-class async state is not
+   in v0.1; enum-backed `State<T>` (`Loading`/`Ready(T)`/`Failed(E)`)
+   plus `ui::spawn` remains the only supported async-state pattern;
+   `Future<T>` stays unnameable (E0101); no `async state` syntax,
+   initializer, or payload contract may be added by any implementation in
+   this milestone. Revisit criteria: (a) MVP sample evidence that the
+   enum pattern fails a real requirement; (b) a Compact/Pro grammar
+   proposal with its own freeze-lift ADRs (UI_LANGUAGE §2/§3,
+   STATE_MODEL §9); (c) cancellation/error/`ui::run` semantics specified.
+3. **impl-3 (reactor-bridged I/O readiness futures) = DEFERRED.** Not
+   part of 13C this cycle; timer-only first ship preserved; any future
+   I/O-ready work requires a separate owner commission and, if builtins
+   are added, their own ADR + PD-7 analysis. impl-1 touches no reactor.
+4. **Timer semantics (approved as designed).** Deadlines advance at the
+   head of each UI task turn (pump-turn advancement);
+   `CLOCK_MONOTONIC`; a `sleep(d)` await returns READY **never before**
+   the first tick whose start ≥ armed deadline; `sleep(0)` returns READY
+   on the current tick; no sub-tick precision is promised; suspended
+   frames are drained exactly once with the instance scope on unmount.
+   Handler re-entrancy semantics (second event ⇒ second task; no
+   superseding) are **deferred to impl-2**. Closure audit is a separate
+   owner-commissioned session (not bundled into any impl session).
+
+**Revisit criteria.** Any implementation deviating from the timer
+semantics above; any new OQ forced by impl evidence; any attempt to
+resolve OQ-UI-20 or X-29 without a dedicated commission.
+
+## Non-effects of this record (PD-31)
+
+- No OPEN OQ is resolved. No CODE changes from this record (docs-only).
+  PD-2/PD-11/PD-14/PD-17/PD-19/PD-25/PD-27/PD-29/PD-30 wording
+  preserved verbatim. `v0.1.0-rc.1` (`9d9814b`) untouched; frozen
+  parser/sema/HIR untouched.
