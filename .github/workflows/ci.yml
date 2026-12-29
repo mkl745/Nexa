@@ -262,6 +262,35 @@ jobs:
       - name: Feature suite — tls,ws,reactor (1.100.1)
         run: cargo test -p nexa-http --features tls,ws,reactor
 
+  # PD-38 (Phase 13, 13D-impl-1, D2): standalone probe that the pinned
+  # 1.100.1 toolchain can provision the wasm32-unknown-unknown std via
+  # rustup (the PyPI rustc-bin wheels carry no wasm std; CI is the
+  # authority for this leg — docs/architecture/PHASE_13_13D_WEB_RENDERER_DESIGN.md
+  # §2.4/§10.4). Standalone on purpose: needs no repository code, so this
+  # job observes the provisioning question in isolation. The full wasm
+  # build of runtime/nxr-web lands with the 13D-impl-1 code (Leg A/pixel
+  # jobs ride along there).
+  web-wasm-probe:
+    name: "13D wasm32 toolchain probe (rustup target on 1.100.1)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: Add wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Probe wasm32 std with a hello-world build
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cd "$tmp"
+          cargo new wasm_probe --vcs none
+          cd wasm_probe
+          cargo build --release --target wasm32-unknown-unknown
+          ls -la target/wasm32-unknown-unknown/release/wasm_probe.wasm
+          file target/wasm32-unknown-unknown/release/wasm_probe.wasm || true
+
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
     name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)
