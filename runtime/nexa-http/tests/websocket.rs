@@ -29,7 +29,11 @@ fn echo_handler(message: WsMessage, ws: &mut WsSession<'_>) -> Result<(), WsErro
 
 fn ws_router() -> Router {
     let mut router = Router::new();
-    router.get_ws("/echo", WsConfig::new().with_allow_origins(["*"]), echo_handler);
+    router.get_ws(
+        "/echo",
+        WsConfig::new().with_allow_origins(["*"]),
+        echo_handler,
+    );
     // Fail-closed: no origins configured at all.
     router.get_ws("/locked", WsConfig::new(), echo_handler);
     router.get_ws(
@@ -189,18 +193,31 @@ fn handshake_101_with_rfc_accept_then_echo_roundtrip_and_close() {
     let mut stream = ws_connect(addr, "/echo", RFC_KEY, &[("origin", "https://example.com")]);
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 101, "{head}");
-    assert!(head.to_ascii_lowercase().contains("upgrade: websocket"), "{head}");
-    assert!(head.to_ascii_lowercase().contains("connection: upgrade"), "{head}");
-    assert!(head.contains(&format!("Sec-WebSocket-Accept: {RFC_ACCEPT}")), "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("upgrade: websocket"),
+        "{head}"
+    );
+    assert!(
+        head.to_ascii_lowercase().contains("connection: upgrade"),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!("Sec-WebSocket-Accept: {RFC_ACCEPT}")),
+        "{head}"
+    );
 
     // Text echo.
-    stream.write_all(&frame(true, 0x1, b"hello ws")).expect("write");
+    stream
+        .write_all(&frame(true, 0x1, b"hello ws"))
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0x1);
     assert_eq!(payload, b"hello ws");
 
     // Binary echo.
-    stream.write_all(&frame(true, 0x2, &[0x00, 0x9f, 0xff])).expect("write");
+    stream
+        .write_all(&frame(true, 0x2, &[0x00, 0x9f, 0xff]))
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0x2);
     assert_eq!(payload, [0x00, 0x9f, 0xff]);
@@ -215,18 +232,26 @@ fn handshake_101_with_rfc_accept_then_echo_roundtrip_and_close() {
     assert_eq!(payload, b"Hello, websocket");
 
     // Ping → pong with the same payload.
-    stream.write_all(&frame(true, 0x9, b"heartbeat")).expect("write");
+    stream
+        .write_all(&frame(true, 0x9, b"heartbeat"))
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0xA);
     assert_eq!(payload, b"heartbeat");
 
     // Close → echo with the same code → TCP close.
-    stream.write_all(&frame(true, 0x8, &close_payload(1000))).expect("write");
+    stream
+        .write_all(&frame(true, 0x8, &close_payload(1000)))
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0x8);
     assert_eq!(payload, close_payload(1000));
     let mut byte = [0u8; 1];
-    assert_eq!(stream.read(&mut byte).unwrap_or(0), 0, "server closed the TCP connection");
+    assert_eq!(
+        stream.read(&mut byte).unwrap_or(0),
+        0,
+        "server closed the TCP connection"
+    );
 
     let report = server.shutdown();
     assert!(report.is_clean(), "{report:?}");
@@ -257,7 +282,10 @@ fn malformed_handshake_is_400() {
     let mut stream = ws_connect(addr, "/echo", "!!!not-base64!!!", &[]);
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 400, "{head}");
-    assert!(head.to_ascii_lowercase().contains("connection: close"), "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("connection: close"),
+        "{head}"
+    );
 
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream
@@ -279,17 +307,32 @@ fn origin_is_fail_closed() {
     let addr = server.local_addr();
 
     // /locked: valid upgrade, but no origins are configured → 403.
-    let mut stream = ws_connect(addr, "/locked", RFC_KEY, &[("origin", "https://example.com")]);
+    let mut stream = ws_connect(
+        addr,
+        "/locked",
+        RFC_KEY,
+        &[("origin", "https://example.com")],
+    );
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 403, "{head}");
 
     // /origin: mismatching Origin → 403.
-    let mut stream = ws_connect(addr, "/origin", RFC_KEY, &[("origin", "https://evil.example")]);
+    let mut stream = ws_connect(
+        addr,
+        "/origin",
+        RFC_KEY,
+        &[("origin", "https://evil.example")],
+    );
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 403, "{head}");
 
     // /origin: matching Origin → 101.
-    let mut stream = ws_connect(addr, "/origin", RFC_KEY, &[("origin", "https://allowed.example")]);
+    let mut stream = ws_connect(
+        addr,
+        "/origin",
+        RFC_KEY,
+        &[("origin", "https://allowed.example")],
+    );
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 101, "{head}");
 
@@ -327,7 +370,10 @@ fn subprotocol_negotiation_is_static_intersect_only() {
         );
         let head = read_head(&mut stream);
         assert_eq!(status_of(&head), 101, "{head}");
-        assert!(!head.to_ascii_lowercase().contains("sec-websocket-protocol"), "{head}");
+        assert!(
+            !head.to_ascii_lowercase().contains("sec-websocket-protocol"),
+            "{head}"
+        );
     }
 
     // /proto requires a match → 400.
@@ -368,7 +414,9 @@ fn unmasked_client_frame_is_closed_with_1002() {
     assert_eq!(status_of(&head), 101, "{head}");
 
     // Unmasked text frame.
-    stream.write_all(&[0x81, 0x05, b'h', b'e', b'l', b'l', b'o']).expect("write");
+    stream
+        .write_all(&[0x81, 0x05, b'h', b'e', b'l', b'l', b'o'])
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0x8);
     assert_eq!(payload[..2], close_payload(1002)[..]);
@@ -407,7 +455,9 @@ fn invalid_utf8_text_is_closed_with_1007() {
     let head = read_head(&mut stream);
     assert_eq!(status_of(&head), 101, "{head}");
 
-    stream.write_all(&frame(true, 0x1, &[0xff, 0xfe])).expect("write");
+    stream
+        .write_all(&frame(true, 0x1, &[0xff, 0xfe]))
+        .expect("write");
     let (opcode, payload) = server_frame(&mut stream);
     assert_eq!(opcode, 0x8);
     assert_eq!(payload[..2], close_payload(1007)[..]);

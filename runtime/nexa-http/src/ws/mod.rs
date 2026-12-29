@@ -556,7 +556,9 @@ impl<'a> WsSession<'a> {
         // Plain-TCP transports honor read deadlines: poll so that shutdown
         // drain can send `1001` within ~READ_POLL. Transports that ignore
         // deadlines (e.g. TlsStream) observe shutdown on the next frame.
-        reader.get_ref().set_timeouts(Some(READ_POLL), Some(write_timeout));
+        reader
+            .get_ref()
+            .set_timeouts(Some(READ_POLL), Some(write_timeout));
         WsSession {
             reader,
             max_message_bytes: config.max_message_bytes,
@@ -765,7 +767,11 @@ impl<'a> WsSession<'a> {
             *byte ^= mask[index % 4];
         }
 
-        Ok(Frame { fin, opcode, payload })
+        Ok(Frame {
+            fin,
+            opcode,
+            payload,
+        })
     }
 
     fn read_exact_poll(&mut self, buf: &mut [u8]) -> Result<(), FrameFailure> {
@@ -1077,7 +1083,9 @@ mod tests {
         // Deterministic pseudo-random inputs across all pad alignments.
         let mut state = 0x243f6a8885a308d3u64; // pi digits, arbitrary seed
         let mut next = || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (state >> 33) as u8
         };
         for len in 0..=256usize {
@@ -1238,7 +1246,11 @@ mod tests {
             request.headers.set("origin", "https://example.com");
             let result = validate_upgrade(&request, &ok_config());
             assert!(result.is_err(), "case {index} must fail");
-            assert_eq!(result.unwrap_err().status, Status::BAD_REQUEST, "case {index}");
+            assert_eq!(
+                result.unwrap_err().status,
+                Status::BAD_REQUEST,
+                "case {index}"
+            );
         }
     }
 
@@ -1266,7 +1278,9 @@ mod tests {
     fn extension_header_is_ignored() {
         let mut request = upgrade_request(&valid_headers());
         request.headers.set("origin", "https://example.com");
-        request.headers.set("sec-websocket-extensions", "permessage-deflate");
+        request
+            .headers
+            .set("sec-websocket-extensions", "permessage-deflate");
         assert!(validate_upgrade(&request, &ok_config()).is_ok());
     }
 
@@ -1276,14 +1290,18 @@ mod tests {
             .with_allow_origins(["*"])
             .with_protocols(["chat", "other"]);
         let mut request = upgrade_request(&valid_headers());
-        request.headers.set("sec-websocket-protocol", "unknown, chat");
+        request
+            .headers
+            .set("sec-websocket-protocol", "unknown, chat");
         let plan = validate_upgrade(&request, &config).expect("valid upgrade");
         assert_eq!(plan.protocol.as_deref(), Some("chat"));
     }
 
     #[test]
     fn subprotocol_no_match_omits_header_but_succeeds() {
-        let config = WsConfig::new().with_allow_origins(["*"]).with_protocols(["chat"]);
+        let config = WsConfig::new()
+            .with_allow_origins(["*"])
+            .with_protocols(["chat"]);
         let mut request = upgrade_request(&valid_headers());
         request.headers.set("sec-websocket-protocol", "unknown");
         let plan = validate_upgrade(&request, &config).expect("valid upgrade");
@@ -1318,7 +1336,9 @@ mod tests {
             .with_allow_origins(["*"])
             .with_protocols(["chat"]);
         let mut request = upgrade_request(&valid_headers());
-        request.headers.set("sec-websocket-protocol", "chat, bad token with spaces, x");
+        request
+            .headers
+            .set("sec-websocket-protocol", "chat, bad token with spaces, x");
         let plan = validate_upgrade(&request, &config).expect("valid upgrade");
         assert_eq!(plan.protocol.as_deref(), Some("chat"));
     }
@@ -1342,9 +1362,9 @@ mod tests {
 mod session_tests {
     use super::*;
     use std::io::Cursor;
-    use std::sync::Mutex;
     use std::net::SocketAddr;
     use std::sync::Arc;
+    use std::sync::Mutex;
 
     struct MockTransport {
         incoming: Cursor<Vec<u8>>,
@@ -1426,8 +1446,13 @@ mod session_tests {
         let stopping = AtomicBool::new(false);
         let counters = Counters::default();
         let result = {
-            let mut session =
-                WsSession::new(&mut reader, &config, &stopping, Duration::from_secs(5), &counters);
+            let mut session = WsSession::new(
+                &mut reader,
+                &config,
+                &stopping,
+                Duration::from_secs(5),
+                &counters,
+            );
             session.recv()
         };
         SessionFixture { written, result }
@@ -1445,7 +1470,10 @@ mod session_tests {
     fn ping_is_answered_with_pong_echoing_payload() {
         let fixture = run_recv(frame(true, OP_PING, b"hi", true), WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(*fixture.written.lock().expect("written"), frame(true, OP_PONG, b"hi", false));
+        assert_eq!(
+            *fixture.written.lock().expect("written"),
+            frame(true, OP_PONG, b"hi", false)
+        );
     }
 
     #[test]
@@ -1474,7 +1502,10 @@ mod session_tests {
     fn unmasked_client_frame_is_rejected_with_1002() {
         let fixture = run_recv(frame(true, OP_TEXT, b"x", false), WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
@@ -1493,7 +1524,10 @@ mod session_tests {
         incoming.extend_from_slice(&frame(true, OP_CONTINUATION, b"lo", true));
         let fixture = run_recv(incoming, WsConfig::default());
         assert!(matches!(fixture.result, Ok(Some(WsMessage::Text(ref t))) if t == "Hello"));
-        assert_eq!(*fixture.written.lock().expect("written"), frame(true, OP_PONG, b"ping", false));
+        assert_eq!(
+            *fixture.written.lock().expect("written"),
+            frame(true, OP_PONG, b"ping", false)
+        );
     }
 
     #[test]
@@ -1502,20 +1536,32 @@ mod session_tests {
         incoming.extend_from_slice(&frame(true, OP_TEXT, b"world", true));
         let fixture = run_recv(incoming, WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn continuation_without_open_message_is_1002() {
-        let fixture = run_recv(frame(true, OP_CONTINUATION, b"x", true), WsConfig::default());
+        let fixture = run_recv(
+            frame(true, OP_CONTINUATION, b"x", true),
+            WsConfig::default(),
+        );
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn unknown_opcode_is_1002() {
         let fixture = run_recv(frame(true, 0x3, b"", true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
@@ -1523,20 +1569,32 @@ mod session_tests {
         let mut raw = frame(true, OP_TEXT, b"x", true);
         raw[0] |= 0x40; // RSV1
         let fixture = run_recv(raw, WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn invalid_utf8_text_is_1007() {
-        let fixture = run_recv(frame(true, OP_TEXT, &[0xff, 0xfe], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1007));
+        let fixture = run_recv(
+            frame(true, OP_TEXT, &[0xff, 0xfe], true),
+            WsConfig::default(),
+        );
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1007)
+        );
     }
 
     #[test]
     fn oversized_frame_is_1009() {
         let config = WsConfig::default().with_max_frame_bytes(4);
         let fixture = run_recv(frame(true, OP_BINARY, b"12345", true), config);
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1009));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1009)
+        );
     }
 
     #[test]
@@ -1547,76 +1605,112 @@ mod session_tests {
         let mut incoming = frame(false, OP_TEXT, b"12345", true);
         incoming.extend_from_slice(&frame(true, OP_CONTINUATION, b"67890", true));
         let fixture = run_recv(incoming, config);
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1009));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1009)
+        );
     }
 
     #[test]
     fn single_frame_over_message_cap_is_1009() {
         let config = WsConfig::default().with_max_message_bytes(4);
         let fixture = run_recv(frame(true, OP_TEXT, b"12345", true), config);
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1009));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1009)
+        );
     }
 
     #[test]
     fn close_handshake_echoes_code_and_reason() {
         let fixture = run_recv(close_frame(1000, b"bye", true), WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(*fixture.written.lock().expect("written"), close_frame(1000, b"bye", false));
+        assert_eq!(
+            *fixture.written.lock().expect("written"),
+            close_frame(1000, b"bye", false)
+        );
     }
 
     #[test]
     fn close_with_no_payload_echoes_1000() {
         let fixture = run_recv(frame(true, OP_CLOSE, b"", true), WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(*fixture.written.lock().expect("written"), close_frame(1000, &[], false));
+        assert_eq!(
+            *fixture.written.lock().expect("written"),
+            close_frame(1000, &[], false)
+        );
     }
 
     #[test]
     fn reserved_peer_close_code_is_1002() {
         let fixture = run_recv(close_frame(1006, &[], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn close_code_1015_is_1002() {
         let fixture = run_recv(close_frame(1015, &[], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn unassigned_protocol_range_close_code_is_1002() {
         let fixture = run_recv(close_frame(2000, &[], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn application_range_close_code_is_echoed() {
         let fixture = run_recv(close_frame(4000, b"app", true), WsConfig::default());
         assert!(matches!(fixture.result, Ok(None)));
-        assert_eq!(*fixture.written.lock().expect("written"), close_frame(4000, b"app", false));
+        assert_eq!(
+            *fixture.written.lock().expect("written"),
+            close_frame(4000, b"app", false)
+        );
     }
 
     #[test]
     fn one_byte_close_payload_is_1002() {
         let fixture = run_recv(frame(true, OP_CLOSE, &[0x03], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn invalid_utf8_close_reason_is_1007() {
         let fixture = run_recv(close_frame(1000, &[0xff], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1007));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1007)
+        );
     }
 
     #[test]
     fn oversized_control_payload_is_1002() {
         let fixture = run_recv(frame(true, OP_PING, &[0u8; 126], true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 
     #[test]
     fn fragmented_control_frame_is_1002() {
         let fixture = run_recv(frame(false, OP_PING, b"x", true), WsConfig::default());
-        assert_eq!(close_code_from_frame(&fixture.written.lock().expect("written")), Some(1002));
+        assert_eq!(
+            close_code_from_frame(&fixture.written.lock().expect("written")),
+            Some(1002)
+        );
     }
 }
