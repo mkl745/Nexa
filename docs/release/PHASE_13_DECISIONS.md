@@ -352,3 +352,54 @@ handshake accept computation; any new unsafe site; any new crate.
   13B-impl-5 (closure) remain unauthorized.
 - PD-21 (CI feature-enablement deferred to impl-5) unchanged: WS feature
   flags are **not** enabled in CI in impl-3; local WS verification only.
+---
+
+## PD-26 — Design §5.2 magic-GUID erratum ratified (APPROVED)
+
+**Decision (owner-approved, 2026-12-29).** `PHASE_13_13B_DESIGN.md`
+§5.2 printed the WebSocket handshake accept formula as
+
+```
+Sec-WebSocket-Accept: base64(sha1(key + "258EAFA5-E914-47DA-95CA-5AB5A6C58437"))
+```
+
+That GUID is misprinted. **RFC 6455 §1.3 defines
+`258EAFA5-E914-47DA-95CA-C5AB0DC85B11`**, and only that value reproduces
+the RFC's worked example (`Sec-WebSocket-Key:
+dGhlIHNhbXBsZSBub25jZQ==` → `Sec-WebSocket-Accept:
+s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`). Verified in the 13B-impl-3 session
+against two independent implementations (`printf … | sha1sum`, python3
+`hashlib`/`base64`): the RFC value reproduces the worked accept key
+exactly; the design value reproduces neither.
+
+1. **impl-3 implemented the RFC 6455 formula** (the behaviorally correct
+   reading, consistent with the design's own §5.6 gates and with
+   "RFC 6455 handshake" as the stated scope). The 134-test WS suite
+   (conformance vectors, RFC worked accept key) is green against the
+   RFC value. This is a **documentation-only erratum**: no constant or
+   formula in code was wrong, and no behavior changed under this PD.
+2. `docs/architecture/PHASE_13_13B_DESIGN.md` §5.2 is **amended in the
+   same commit as this PD** with the corrected GUID and a pointer to
+   this decision; the superseded SHA-1 vehicle sentence in §5.2
+   ("system OpenSSL … ≤ 2 new bounded extern sites") is marked as
+   superseded by PD-25 / the ADR-0053 decision-7 amendment, in the same
+   commit. The design document is otherwise untouched.
+3. The `Sec-WebSocket-Accept` computation remains pinned by the RFC
+   worked-example vector in the WS feature suite and by
+   `runtime/nexa-http/src/ws/mod.rs`'s `WS_ACCEPT_GUID` constant; no
+   other consumer of the GUID exists.
+
+**Revisit criteria.** A future design revision re-deriving the
+handshake from the design text rather than the RFC would silently
+re-introduce the misprint; any change to `WS_ACCEPT_GUID` or to the
+§5.6 conformance expectations re-opens this PD.
+
+## Non-effects of this record (PD-26)
+
+- No OPEN OQ is resolved. No existing PD is amended (PD-2/PD-11/PD-14/
+  PD-18…PD-25 wording preserved verbatim).
+- `v0.1.0-rc.1` (`9d9814b`) untouched; frozen parser/sema/HIR untouched.
+- 13B-impl-4 (HTTP reactor transport) and 13B-impl-5 (closure) proceed
+  per their own commissions; PD-21 (CI feature-enablement deferred to
+  impl-5) is unchanged — the `ws` feature suite remains local evidence
+  only.

@@ -268,11 +268,20 @@ Request must satisfy, else **400** with `problem+json` (no detail leaked):
 - `Host` required (HTTP/1.1).
 
 Response on success: **101**, `Upgrade: websocket`, `Connection: Upgrade`,
-`Sec-WebSocket-Accept: base64(sha1(key + "258EAFA5-E914-47DA-95CA-5AB5A6C58437"))`.
+`Sec-WebSocket-Accept: base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))`.
 
-`Sec-Accept` uses system OpenSSL's SHA-1 via the `nexa-tls::sys` boundary
-(≤ 2 new bounded extern sites, same carve-out as §3; SHA-1 here is the
-RFC-mandated handshake hash, not a security primitive for data).
+*(Amended 2026-12-29 per PD-26 — the GUID above was misprinted in the
+original text as `258EAFA5-E914-47DA-95CA-5AB5A6C58437`; RFC 6455 §1.3
+defines `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`, the only value consistent
+with the RFC's worked example. The behavior was always correct; see the
+13B-impl-3 report §0 and PD-26.)*
+
+`Sec-Accept` uses a minimal in-tree safe-Rust SHA-1 (`ws` feature scope,
+FIPS 180-4 vectors), per PD-25 / the ADR-0053 decision-7 amendment — the
+original sentence here ("system OpenSSL's SHA-1 via the `nexa-tls::sys`
+boundary, ≤ 2 new bounded extern sites") is superseded and is kept only
+as history. SHA-1 here is the RFC-mandated handshake hash, not a security
+primitive for data.
 
 ### 5.3 Frame codec (minimal, strict)
 
