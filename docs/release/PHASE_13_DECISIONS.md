@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-28)
+# Phase 13 Owner Decisions (PD-15 … PD-39)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28); 13D-impl-1 session brief, 2026-12-29 (PD-36…PD-39).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -757,3 +757,158 @@ preservation contract:
   language (13H deferred); no release or marketing claim; PR #49 and
   the tag unchanged; no recovery-branch access; no weakened or deleted
   tests.
+
+
+## PD-36 — 13D scope ratification and ADR acceptance for 13D-impl-1 scope only (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-29, 13D-impl-1 commission).** 13D-impl-1
+is authorized exactly as scoped in
+`docs/architecture/PHASE_13_13D_WEB_RENDERER_DESIGN.md` §12 ("impl-1"):
+new crate `runtime/nxr-web` (safe Rust, `cdylib`+`rlib`, workspace member,
+`rust-version` 1.97); pull (command-buffer) boundary per ADR-0058 —
+wasm exports only, JS painter, zero new crates.io deps (PD-7), zero new
+`unsafe` sites (workspace `unsafe_code = "forbid"` inherited; cap stays
+97/37, Δ0 expected); additive DisplayList §6.5 glyph-payload serialization
+inside `nexa-ui::render::display_list` (non-frozen); Leg-A node
+recording-shim goldens + Leg-B host unit tests; golden fixtures for
+FillRect/Clip/FocusIndicator/TextPlaceholder/native-slot-fail-closed/v2
+transform+opacity balance; deterministic serialization; **no pixel claim in
+this environment** (Leg-C disposition is PD-38); no DOM native-leaf
+proxy, no input path, no text port, no a11y projection — those are
+13D-impl-3/impl-2/impl-4 respectively and are NOT started by this
+commission.
+
+**ADR acceptance.** ADR-0058, ADR-0059 and ADR-0060 are accepted **for
+13D-impl-1 scope only**. Acceptance authorizes impl-1's slice (boundary,
+artifact, painter fail-closed behavior, additive payload, CI jobs) and
+nothing beyond it: later slices require their own acceptance in their own
+sessions (13B/13C precedent); in particular ADR-0060's per-cluster
+`fillText` text port is **not** implemented by impl-1 — impl-1's JS
+painter renders `draw_text` fail-closed as a visible labelled placeholder
+plus an exported counter (RND-INV-11), and the text port lands in
+13D-impl-2 under that slice's own commission.
+
+**Companion decisions (folded here per the brief):**
+
+- (D4) `docs/ui/WEB_RENDERER.md` is **not** created in impl-1; normative
+  docs move to `docs/ui/WEB_RENDERER.md` at impl closure (owner decision,
+  2026-12-29); the design document remains the design rationale.
+- (D5) verify-page/golden fixtures live under `tests/web/fixtures/`
+  (accepted as designed); the Android verify-app does not silently switch
+  to them in this slice (optional follow-up, owner-gated).
+- (D7) the ≤8 MiB artifact budget is **informational** for impl-1 (the
+  impl-1 report records the measured `.wasm` size); it is not a gate; no
+  font subsetting in v0.1 (accepted as designed).
+- (D8) **13C impl-3 (reactor-bridged I/O) and impl-4 (Send
+  codification/docs) remain DEFERRED/NOT STARTED** (PD-31); 13D touches
+  neither.
+- (D9) **Leg-A structural verification is sufficient for impl-1
+  sign-off**; pixel verification is CI-authoritative (PD-38); full
+  structural + pixel evidence belongs to impl closure.
+- Unsafe cap 97/37; Δ0 expected or STOP→BLOCKED with exact enumeration.
+  Frozen allowlist **NONE** (no parser/sema/HIR edits); PD-2/PD-11/PD-14
+  preserved; tag `v0.1.0-rc.1` (`9d9814b`) unmoved; PR #49 merge stays
+  owner-only; `recovery/13c-animations-096042d-drifted` untouched; no
+  weakening/deleting tests; no release/marketing/comparative claims;
+  13H remains deferred (no benchmark fired); no new in-tree crypto
+  beyond PD-25.
+
+**Non-effects of this record (PD-36).** No ADR is accepted beyond
+impl-1's slice; no implementation of 13D-impl-2..5; no OQ is resolved
+(OQ-UI-20 stays DEFERRED; OQ-RND-* untouched); no gate is removed; no
+baseline is waived; PR #49 unchanged.
+
+## PD-37 — Web text port subset and fail-closed placeholder rule ratified as the binding contract (ADR-0060)
+
+**Decision (owner-approved, 2026-12-29, 13D-impl-1 commission).** The
+ADR-0060 contract is binding for the web text path: Canvas 2D
+per-cluster `fillText` limited to the closed Latin/Greek/Cyrillic LTR
+codepoint subset at **engine-computed** integer LU positions (never
+`measureText` for geometry); the full cluster string is drawn (ligatures
+included); any run outside the subset — or failing admission — renders as
+the display list's `TextPlaceholder` (reason `"web-unsupported-script"`),
+a visibly distinct placeholder plus a counted diagnostic (RND-INV-11 /
+TXT-R-08); **never** a substitute glyph, never tofu, never an empty box;
+`metrics_id` mismatch refuses the frame
+(`RenderError::MetricsIdMismatch`); OQ-TXT-03 (emoji/CJK) stays out of
+scope; TXT-R-03 (no re-shaping) is preserved; no cross-boundary kerning
+claim; no font fallback beyond the bundled stack.
+
+**Scope note.** This record ratifies the *rules* plus the additive
+§6.5 `DrawText` glyph payload (engine-side, additive, `list_version`
+unchanged) that impl-1 carries. Implementing the port (subset
+classifier, FontFace loading, painter path, ligature fixtures) is
+**13D-impl-2**, gated on that session's own commission; nothing in this
+record starts it. Impl-1's painter fail-closes `draw_text` as a
+labelled placeholder + counter until impl-2 lands, by design.
+
+**Non-effects of this record (PD-37).** No font changes; no metrics
+identity change; no TXT-R change; no claim about cross-engine drift; no
+OQ resolution.
+
+## PD-38 — CI web job shape and Leg-C (pixel) disposition: CI-authoritative, Playwright + headless Chromium (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-29, 13D-impl-1 commission).** Two CI
+additions are committed **docs-first** (this record) ahead of the
+implementation:
+
+1. **Wasm leg (D2).** The pinned 1.100.1 CI job (or a dedicated web job)
+   installs the `wasm32-unknown-unknown` std via `rustup target add` and
+   runs `cargo check`/`cargo build --release --target
+   wasm32-unknown-unknown -p nxr-web --locked`. The 1.100.1 PyPI wheels
+   carry no wasm std; CI (with network) is the authority for the 1.100.1
+   wasm leg. The local 1.97.0 wheel (which does ship the std) remains the
+   local verification posture; `rust-toolchain.toml` unchanged; OQ-1
+   untouched.
+2. **Pixel leg (D3).** A CI job builds the wasm artifact, assembles the
+   verify page, installs pinned `playwright` + headless Chromium in CI
+   (GitHub-hosted runners have network; this sandbox does not) and runs
+   deterministic pixel assertions at chosen integer-pixel coordinates
+   (FillRect/clip/opacity paths only — **no font rasterization
+   assertions** in v0.1) plus a screenshot artifact. **CI is the
+   authoritative observer of the pixel gate**, exactly as the Android
+   emulator legs are observed in CI. No local pixel claim is made:
+   node-canvas does not install here (prebuild/header TLS unreachable,
+   observed 2026-12-29); jsdom rasterizes nothing; no browser exists in
+   the sandbox.
+3. **Recording-shim leg (Leg A).** A zero-dependency `node --test` job
+   (new `13D web (recording-shim)` job) replays committed fixture
+   artifacts through the painter against a hand-written recording canvas
+   and asserts the recorded op stream — sufficient for impl-1 sign-off
+   per PD-36 (D9).
+
+**If the Playwright/Chromium job cannot provision in CI** (network,
+missing system deps, or pin drift): the job is **not** weakened, not
+`continue-on-error`'d, and no pixel evidence is fabricated — the failure
+is recorded honestly and the pixel gate is reported **UNMET**
+(`PASSED_WITH_DOCUMENTED_LIMITATIONS`) with the owner re-deciding. No
+local run substitutes.
+
+`tests/web/package.json` may pin `playwright` as a devDependency
+(CI-side only); package-lock committed if resolvable; PD-7 and the
+byte-identical `Cargo.lock` are preserved by this record (npm devDeps are
+not crates.io deps).
+
+**Non-effects of this record (PD-38).** No release/packaging of the
+wasm artifact (PD-6/PD-1); no claim of pixel parity anywhere; no change
+to existing CI jobs' semantics except the additive wasm target install;
+no weakening of existing gates.
+
+## PD-39 — Plan §5.13D "node-canvas or a DOM-shim" clause satisfied by Leg A for v0.1 (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-29, 13D-impl-1 commission).** The
+plan §5.13D "headless smoke in CI (node-canvas or a DOM-shim —
+availability checked in the first step; absence is `BLOCKED-resource`,
+not a stub)" clause is satisfied for v0.1 by **Leg A** (the recording
+shim, PD-38 §3) together with the **PD-38 §2** disposition of the pixel
+leg (CI-observed Playwright/Chromium or honestly-UNMET). **No jsdom /
+DOM-shim leg is proposed or required for v0.1**: it would add no
+measurable signal beyond Leg A goldens and the PD-38 pixel leg, and the
+DOM native-leaf overlay is exercised fail-closed in Leg A (unknown
+proxy ⇒ hard diagnostic/placeholder counter) until the impl-3 DOM
+embedding lands. A future DOM-structure leg requires its own owner
+commission and PD record.
+
+**Non-effects of this record (PD-39).** The plan's pixel exit gate is
+unaffected (PD-38 rules); the recording-shim leg does not waive any
+existing test or gate; no OQ is resolved; this is not a parity claim.
