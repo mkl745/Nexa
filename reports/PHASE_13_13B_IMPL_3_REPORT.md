@@ -304,11 +304,37 @@ exists precisely so the WS slice fits the cap). PD-18's ≤ 99/37 untouched.
 
 ## 10. CI at this head
 
-CI at `da35526` (implementation head): triggered by the push. Status is
-**not claimed in this section until observed** — see the follow-up
-commit recording it (same protocol as impl-2/impl-3). PD-21: no feature
-flag is enabled in any workflow, so CI's default-feature signal remains
-the operative gate; the `ws` suite is local evidence only until impl-5.
+CI at `8bfcb57` (fmt close-out round 5; `da35526` plus six fmt/report
+commits `3257b87`, `8fa6ca0`, `185253b`, `fc69630`, `3242f57`,
+`8bfcb57`): **green** on both the push and the pull_request runs for
+that head.
+
+- `Nexa CI` — push `52439895398`, pull_request `52439900436` (3m13s /
+  3m18s): `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)` **success**
+  (fmt scoped gate, clippy, build/test); `MSRV floor (1.97.0)`
+  **success** — fmt, clippy `-D warnings`, unit+integration tests on
+  1.97.0 (no local 1.97.0 wheel; the MSRV job is the evidence);
+  `Docs, Links & Phase 1-2 Spikes` **success**; `Interop example
+  (C, Python, Node)` **success**; `OQ-3 Android NDK r30 Experiment 9A`
+  skipped (manual / opt-in).
+- `Nexa Release Gates` — push `52439895417`, pull_request
+  `52439900347`: **success** (build reproducibility, supply chain,
+  sanitizers, SBOM).
+- `Android 9G Integration` — pull_request `52439900378`: **success**.
+
+Six fmt rounds were needed after the implementation head (`8fa6ca0`,
+`185253b`, `fc69630`, `3242f57`, `8bfcb57`); CI fmt annotations were
+applied verbatim each round. Round 4 collapsed onto one line what
+round 3 had expanded by hand; round 5 split the argument chain
+vertically after the round-4 one-liner (92 col) still tripped
+`chain_width`. Net lesson for the close-out log: the CI tail-window
+annotation is authoritative and shifts down the file as earlier hunks
+land — intermediate absence from the window proves nothing.
+
+PD-21: no feature flag is enabled in any workflow, so CI's
+default-feature signal remains the operative gate; the `ws` suite is
+**local evidence only until impl-5** — the 134 `--features ws` tests
+recorded in §9 are not exercised by CI.
 
 ## 11. Commit record
 
@@ -317,8 +343,22 @@ the operative gate; the `ws` suite is local evidence only until impl-5.
 3. `1699bd4` — ADR-0053 decision 7 amended per PD-25. Pushed.
 4. `da35526` — WS implementation + tests (code/tests; **no report
    section** — this file carries it). Pushed.
-5. This report. Pushed.
-6. (Follow-up, if green: record green CI at the report head.)
+5. `3257b87` — this report (full rewrite; BLOCKED phase preserved at
+   `2f54bca`). Pushed.
+6. `8fa6ca0` — fmt close-out round 1 (overlong lines, ws module + WS
+   e2e). Pushed.
+7. `185253b` — fmt close-out round 2 (CI annotation hunks). Pushed.
+8. `fc69630` — fmt close-out round 3 (vertical tuple-variant args,
+   u32 array literal, closure-block collapse, blank-line removal,
+   `patterns.extend` first attempt). Pushed.
+9. `3242f57` — fmt close-out round 4 (one-line collapses: `server.rs`
+   middleware.run, `patterns.extend` one-liner, `B64_ALPHABET`, block
+   arm for the Sec-WebSocket-Key error, two-line `is_some_and` chain).
+   Pushed.
+10. `8bfcb57` — fmt close-out round 5 (`patterns.extend` argument
+    chain split vertically per `chain_width`). Pushed. **CI green at
+    this head (§10).**
+11. This follow-up commit — records green CI (§10). Pushed.
 
 ## 12. Handoff to 13B-impl-4 — and the open owner items
 
