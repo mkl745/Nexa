@@ -318,6 +318,28 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   13C-pending-future-impl-1..4 + closure; owner decisions required
   (design §13). No code exists; nothing is accepted; items (1) and (4)
   remain open. (Additive pointer; no technical change to this section.)
+- **13C-pending-future status (2026-12-29, 13C-pending-future closure
+  session).** The 13C-pending-future sub-phase is **COMPLETE** for its
+  commissioned scope (impl-1 + impl-2) at head `6230ded`; CI green at the
+  PR head **observed** (Nexa CI `52589358065`, Android 9G `52589358076`,
+  Nexa Release Gates `52589358078` — all `success` at
+  `6230deda17da2f1226cadb00028ec7ba22925222`; MSRV floor 1.97.0 and OQ-1
+  1.100.1 `pass`; OQ-3 skipped by design). Local re-verification at
+  `6230ded`: workspace `cargo test --workspace` (1.100.1) = **1376 / 0**
+  across **176** groups (0 ignored); feature suites reactor 84/0,
+  ws 134/0, tls 89/0, tls+ws+reactor 158/0; `unsafe_inventory.py
+  --check` = **97 sites / 37 crates** (Δ0); zero frozen parser/sema/HIR
+  diff vs `82a9086`; `Cargo.lock` unchanged. Closure audit report:
+  `reports/PHASE_13_13C_REPORT.md`. Primary status per Contract §15:
+  **PASSED_WITH_DOCUMENTED_LIMITATIONS** for the sub-phase only.
+  **impl-3 (reactor I/O readiness futures) remains DEFERRED (PD-31);
+  impl-4 (Send codification; STATE_MODEL §18 CONFIRMING edit;
+  UI_CAPABILITY_INVENTORY) NOT STARTED — separate commission(s); X-29
+  OPEN/BLOCKED; E0603 unchanged; OQ-UI-20 DEFERRED; the UI-docs gate
+  of plan §5.13C is therefore NOT marked met.** Phase 13 is **not**
+  closed. Next sub-milestone per the assumed order: **13D (Web
+  renderer)** — not started; owner commission required. (Additive
+  status pointer; no technical change to this section.)
 - **Dependencies.** 13A (claim and fence state), 13B (runtime async I/O),
   owner confirmation of the DisplayList v2 bump.
 - **Exit gates.** Pending-future e2e (spawn timer → `await` → state);
