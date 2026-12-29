@@ -334,19 +334,28 @@ fn ws_session(stream: TcpStream, path_addr: &str) -> std::io::Result<()> {
     }
     let head = String::from_utf8_lossy(&head).into_owned();
     if !head.starts_with("HTTP/1.1 101") {
-        return Err(std::io::Error::new(std::io::ErrorKind::Other, "ws upgrade failed"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "ws upgrade failed",
+        ));
     }
     for round in 0..8u8 {
         let message = format!("impl5-soak-{round}");
         stream.write_all(&ws_frame(true, 0x1, message.as_bytes()))?;
         let frame_head = read_exact(&mut stream, 2)?;
         if frame_head[0] & 0x0F != 0x1 {
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, "not a text frame"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "not a text frame",
+            ));
         }
         let len = (frame_head[1] & 0x7F) as usize;
         let payload = read_exact(&mut stream, len)?;
         if payload != message.as_bytes() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, "echo mismatch"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "echo mismatch",
+            ));
         }
     }
     stream.write_all(&ws_frame(true, 0x8, &[0x03, 0xE8]))?;
