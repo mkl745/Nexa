@@ -23,12 +23,12 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexa_ast::Surface;
-use nexa_diag::Diagnostics;
 use nexa_codegen::{
     ArtifactKind, BuildProfile, CodegenOptions, OverflowMode, RuntimeProfile, TargetSpec,
     discover_toolchain,
 };
 use nexa_codegen_c::emit_c11;
+use nexa_diag::Diagnostics;
 use nexa_hir::{lower_to_hir, verify_hir};
 use nexa_mir::{OptLevel, compile_hir_to_verified_mir};
 use nexa_parser::parse;
@@ -599,7 +599,14 @@ fn async_handler_capture_state_ok() {
         RuntimeProfile::Server,
         Surface::Mixed,
     );
-    let steps = vec![("go", false), ("", true), ("", true), ("", true), ("", true), ("", true)];
+    let steps = vec![
+        ("go", false),
+        ("", true),
+        ("", true),
+        ("", true),
+        ("", true),
+        ("", true),
+    ];
     let src = timer_driver(&c, &steps, CARD_ROOT);
     let stdout = run_ok("capture_state", &src);
     assert!(stdout.contains("Ready"), "{stdout}");
@@ -645,8 +652,14 @@ fn second_event_while_pending_spawns_second_task() {
     let src = timer_driver(&c, &steps, CARD_ROOT);
     let stdout = run_ok("second_task_single", &src);
     let last = tree_text(&frames(&stdout)[frames(&stdout).len() - 1]);
-    assert!(last.contains("One"), "single click must advance exactly one step:\n{stdout}");
-    assert!(!last.contains("Two"), "single click must not advance twice:\n{stdout}");
+    assert!(
+        last.contains("One"),
+        "single click must advance exactly one step:\n{stdout}"
+    );
+    assert!(
+        !last.contains("Two"),
+        "single click must not advance twice:\n{stdout}"
+    );
 }
 
 #[test]
@@ -813,7 +826,14 @@ pub component Card() {
 fn async_handler_compact_and_pro_traces_are_equivalent() {
     // STATE_MODEL §12: the Pro twin of the async-handler sample produces the
     // same observable trace as the Compact source.
-    let steps = vec![("go", false), ("", true), ("", true), ("", true), ("", true), ("", true)];
+    let steps = vec![
+        ("go", false),
+        ("", true),
+        ("", true),
+        ("", true),
+        ("", true),
+        ("", true),
+    ];
     let cc = compile_ok(
         "twin_compact",
         READY_AFTER_CLICK,

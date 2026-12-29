@@ -1111,10 +1111,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let f = &mono.program.functions[fn_id.0 as usize];
         let locals = f.locals.clone();
         let is_async = f.is_async;
-        let is_future_ret = matches!(
-            mono.program.types.get(f.locals[0].ty),
-            MirTy::Future(_)
-        );
+        let is_future_ret = matches!(mono.program.types.get(f.locals[0].ty), MirTy::Future(_));
         let mut init_state = vec![LocalInit::Uninit; locals.len()];
         for slot in init_state.iter_mut().take(f.arg_count + 1).skip(1) {
             *slot = LocalInit::Init;
@@ -1598,7 +1595,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         for cap in captures {
             if let Some(place) = self.hir_to_mir.get(&cap.local).cloned() {
                 let outer_ty = self.compute_place_ty(&place);
-                if is_move || cap.by_move || (self.mono.program.types.is_copy(outer_ty) && !cap.mutable) {
+                if is_move
+                    || cap.by_move
+                    || (self.mono.program.types.is_copy(outer_ty) && !cap.mutable)
+                {
                     cap_ops.push(self.read_place(place, outer_ty, span));
                     cap_infos.push((cap.clone(), outer_ty));
                 } else {
@@ -1632,7 +1632,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
 
         let call_fn = MirFnId(self.mono.program.functions.len() as u32);
-        let mangled = self.mono.alloc_mangled(format!("nx_async_block_{}", call_fn.0));
+        let mangled = self
+            .mono
+            .alloc_mangled(format!("nx_async_block_{}", call_fn.0));
         let mut fn_locals = Vec::new();
         fn_locals.push(
             self.mono
@@ -3423,9 +3425,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     // `is_async` expr function and its `Future<()>` value is
                     // produced by a direct call to that function. Everywhere
                     // else the gate below is preserved verbatim.
-                    self.lower_async_block_expr(
-                        body, captures, *is_move, mty, expr.ty, span,
-                    )
+                    self.lower_async_block_expr(body, captures, *is_move, mty, expr.ty, span)
                 } else {
                     let out = self.emit_rt_call(
                         RuntimeOp::UnsupportedProfile {
