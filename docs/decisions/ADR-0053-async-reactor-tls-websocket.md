@@ -1,6 +1,6 @@
 # ADR-0053: Async reactor + TLS termination + WebSocket — supersedes ADR-0018 §1 / ADR-0019 (Phase 13, 13B)
 
-- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **Amended 2026-12-28 by [ADR-0054](ADR-0054-tls-termination-impl2.md) / PD-20 for the TLS-termination slice only (13B-impl-2); amended 2026-12-28 by PD-22…PD-24 (13B-impl-3 session brief) and 2026-12-28 by PD-25 (13B-impl-3 continuation, option (ii)) for the WebSocket slice only (the commission's 13B-impl-3): the WS portion of this ADR (decision 7; `docs/architecture/PHASE_13_13B_DESIGN.md` §5) is accepted for 13B-impl-3 scope only. The `Sec-WebSocket-Accept` SHA-1 vehicle question is resolved by PD-25: minimal in-tree safe-Rust SHA-1 (FIPS 180-4 vectors), scoped to the WS handshake only, inventory unchanged at 97/37. ** Amended 2026-12-29 (13B-impl-4 session brief): the HTTP reactor transport slice (decision 2's `reactor` feature in `nexa-http`; `TransportKind::{Blocking (default), Reactor}`; `ServerBuilder::with_transport`; accept→reactor→wake→worker path; §7 fallback parity) is accepted for 13B-impl-4 scope only; PD-26 (design §5.2 GUID erratum) is recorded in the same session. 13B-impl-5 (closure) remains unauthorized.** **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
+- **Status:** **Accepted — full 13B scope (2026-12-30, recorded via PD-28 / 13B-impl-5).** This ADR is the umbrella for the Phase 13B reactor + TLS + WebSocket slices; acceptance covers exactly: the `runtime/nexa-reactor` crate (13B-impl-1: Linux epoll, ≤12-site carve-out / +1 crate, inventory 97/37), the TLS-termination slice (13B-impl-2: `tls` feature, system OpenSSL, mTLS contract fixed per PD-24), the WebSocket slice (13B-impl-3: RFC 6455 minimal, PD-25 in-tree SHA-1 scoped to the handshake), the HTTP reactor-transport slice (13B-impl-4: `TransportKind`, `with_transport`, accept→reactor→wake→worker, §7 fallback parity), and the 13B-impl-5 closure work (supersession recording in ADR-0018 §1 / ADR-0019, this status line, `SECURITY_REVIEW.md` boundary table refresh, CI feature-enablement per PD-27, ≥10-minute bounded soak + parity evidence). Piecewise acceptance history: impl-1 (2026-12-28), impl-2 via ADR-0054/PD-20 (2026-12-28), impl-3 via PD-22…PD-25 (2026-12-28), impl-4 via PD-26 amendment (2026-12-29). **Remaining recorded limitations:** kqueue design-only / unverified (PD-17; closure is Linux-only); no data-plane reactor and no TLS on the reactor (TLS handshakes stay on blocking workers; impl-4 note); no throughput-superiority claim without the 13H method (§10 of the design); PD-25 in-tree SHA-1 scoped to the WS handshake only. **Acceptance does NOT extend beyond 13B** — no 13C/13D, no post-closure work, no default flip (PD-19 unchanged; thread-per-connection remains the default), TLS-on-reactor remains open and out of scope for 13B closure. PD-26 (design §5.2 GUID erratum) recorded 2026-12-29. **The acceptance covers exactly the 13B slices above; nothing else is authorized.**
 - **Date:** 2026-12-28
 - **Related:** [ADR-0006](ADR-0006-runtime-profile-architecture.md) (profiles), [ADR-0011](ADR-0011-concurrency-model.md) (language async contract — unchanged), [ADR-0016](ADR-0016-phase-08-implementation-deviations.md) §1 (no reactor in Phase 08), [ADR-0017](ADR-0017-toolchain-policy.md) (pinned toolchain), [ADR-0018](ADR-0018-performance-and-concurrency.md) (§1 only — server model; §2 methodology stands), [ADR-0019](ADR-0019-async-io-policy.md) (superseded in full for the I/O model), [ADR-0020](ADR-0020-erased-escaping-closures.md) (stale-handle pattern reused for reactor interests), [ADR-0024](ADR-0024-render-tree-and-hybrid-presentation.md) (n/a), [ADR-0010](ADR-0010-query-based-incremental-compilation.md) (H-4 note, §7 below), [PHASE_13_PLAN.md](../architecture/PHASE_13_PLAN.md) §5.13B (normative scope).
 - **Design document:** `docs/architecture/PHASE_13_13B_DESIGN.md`.
@@ -299,6 +299,37 @@ created. Binding conditions, all carried into the 13B-impl-4 report:
 recorded in `docs/release/PHASE_13_DECISIONS.md` and amended in the
 design document in the same commit. This amendment does not touch the
 WS slice's acceptance (13B-impl-3 scope).
+
+## Amendment 2026-12-30 — 13B closure finalization (PD-28)
+
+Per the 13B-impl-5 session brief (owner-commissioned), acceptance of
+this ADR's 13B scope is made final in this session:
+
+1. ADR-0019 is **superseded in full** by this ADR (status line
+   updated in the same commit; the document is retained).
+2. ADR-0018 **§1 only** is superseded by this ADR (status line updated
+   in the same commit; §2 measurement methodology and every other
+   section unchanged).
+3. This ADR's status is **Accepted — full 13B scope** (see the status
+   line). The 13B slice set, the recorded limitations, and the
+   explicit exclusion of anything beyond 13B are restated there.
+4. `SECURITY_REVIEW.md` boundary table refreshed in the same session
+   (boundary rows for unsafe inventory 97/37, TLS via system OpenSSL,
+   WS RFC 6455 minimal with PD-25 SHA-1, reactor opt-in, PD-3
+   dispositions preserved verbatim).
+5. CI feature-enablement landed per PD-27: new opt-in
+   `feature-enabled-13b` job (1.100.1) running the reactor / ws / tls /
+   tls+ws+reactor suites; default jobs unchanged; feature-enabled
+   failures are real. CI observation is recorded in the impl-5 report.
+6. ≥10-minute bounded-thread soak on both transports (with TLS
+   connections and WS round-trips in the workload) executed in this
+   session; results in the impl-5 report. Bounded parity (fixed
+   workload, identical counters) verified.
+7. Benchmark vs thread-per-connection (throughput/latency deltas)
+   is **deferred to 13H** per PHASE_13_PLAN.md §5.13H — no
+   performance claim is made by this ADR or by the impl-5 report.
+
+No other ADR status is touched by this amendment.
 
 ## Consequences
 

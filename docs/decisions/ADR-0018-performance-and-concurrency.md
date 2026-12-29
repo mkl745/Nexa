@@ -1,6 +1,6 @@
 # ADR-0018: Performance measurement methodology and the concurrency model
 
-- **Status:** Accepted
+- **Status:** Accepted — **§1 (thread-per-connection as the only server model) is superseded by [ADR-0053](ADR-0053-async-reactor-tls-websocket.md) (13B; 2026-12-30, recorded via PD-28 / 13B-impl-5).** All other sections of this ADR stand unchanged, in particular §2 (measurement methodology). Thread-per-connection remains the default transport (PD-11/PD-19); ADR-0053 permits an opt-in reactor alongside it.
 - **Date:** 2026-12-17
 - **Related:** ADR-0011 (concurrency model), ADR-0012 (backend MVP),
   ADR-0016 (Phase 08 deviations, §1), ADR-0017 (toolchain policy),
