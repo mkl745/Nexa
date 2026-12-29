@@ -378,7 +378,11 @@ fn tree_text(frame: &[String]) -> String {
 fn timer_driver(c: &str, steps: &[(&'static str, bool)], root_render: &str) -> String {
     let mut step_lines = String::new();
     for (label, noop) in steps {
-        step_lines.push_str(&format!("    {{ \"{}\", {} }},\n", label, if *noop { 1 } else { 0 }));
+        step_lines.push_str(&format!(
+            "    {{ \"{}\", {} }},\n",
+            label,
+            if *noop { 1 } else { 0 }
+        ));
     }
     let mut out = String::from(c);
     out.push_str(PUMP_15MS);

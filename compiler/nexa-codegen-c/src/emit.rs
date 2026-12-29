@@ -4404,9 +4404,16 @@ impl<'a> CEmitter<'a> {
             RuntimeOp::DurationFromMillis => {
                 if let Some((v, _)) = args.first() {
                     let rct = self.c_ty(dest_ty);
-                    let _ = writeln!(self.out, "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});");
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});"
+                    );
                 } else {
-                    self.err(E_CODEGEN, span, "Duration::from_millis expects one u64 argument");
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "Duration::from_millis expects one u64 argument",
+                    );
                 }
             }
             RuntimeOp::Timer => {
@@ -4415,14 +4422,27 @@ impl<'a> CEmitter<'a> {
                 // fills in frame/out. The cast to task_poll_fn is an ABI cast:
                 // both are `int (*)(void *, bool)` in the C ABI.
                 if args.len() != 1 {
-                    self.err(E_CODEGEN, span, "timer await child expects exactly one Duration argument");
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "timer await child expects exactly one Duration argument",
+                    );
                 } else {
                     let d = &args[0].0;
-                    let _ = writeln!(self.out, "    {dst}.poll = (nx_ui_task_poll_fn)nx_ui_timer_poll;");
-                    let _ = writeln!(self.out, "    {dst}.drop = (nx_ui_erased_drop)nx_ui_timer_drop;");
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst}.poll = (nx_ui_task_poll_fn)nx_ui_timer_poll;"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst}.drop = (nx_ui_erased_drop)nx_ui_timer_drop;"
+                    );
                     let _ = writeln!(self.out, "    {dst}.frame = NULL;");
                     let _ = writeln!(self.out, "    {dst}.out = NULL;");
-                    let _ = writeln!(self.out, "    nx_ui_timer_frame_create((uint64_t){d}.f0, &{dst}.frame, &{dst}.out);");
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_timer_frame_create((uint64_t){d}.f0, &{dst}.frame, &{dst}.out);"
+                    );
                     let _ = writeln!(self.out, "    {dst}.size = 0;");
                 }
             }
