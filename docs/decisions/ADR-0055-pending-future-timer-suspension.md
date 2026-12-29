@@ -1,6 +1,6 @@
 # ADR-0055: Nexa-level pending future via timer-backed suspension (Phase 13C-pending-future, impl-1)
 
-- **Status:** **Proposed** (not accepted; do not implement)
+- **Status:** **Accepted — for impl-1 scope only** (2026-12-29, owner commission; see PHASE_13_DECISIONS.md PD-29). Impl-1 is authorized for exactly the timer suspension scope below; anything beyond it needs a new ADR + PD.
 - **Date:** 2026-12-29 (UTC)
 - **Related:** PHASE_13_13C_PENDING_FUTURE_DESIGN.md (§3, §4, §8); STATE_MODEL §7.1, §9, §12, §13; UI_LANGUAGE §7.4.1–§7.4.5; ADR-0022 (async fn lowering); ADR-0011 (structured concurrency); ADR-0004 (E0420); ADR-0053 (13B reactor; opt-in only)
 - **Resolves:** the 9B.6b gap — "every Nexa-source `await` completes on first poll" — for timer/I/O-bound futures, by making `nxr_async::sleep(Duration).await` a suspending primitive

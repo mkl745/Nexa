@@ -1,6 +1,6 @@
 # ADR-0057: `Send` classification scope — single-threaded UI task scope for this milestone; X-29 remains OPEN (Phase 13C-pending-future)
 
-- **Status:** **Proposed** (not accepted; do not implement code)
+- **Status:** **Accepted — docs-only ratification** (2026-12-29, owner commission; see PHASE_13_DECISIONS.md PD-31). Scope decision only; authorizes no code. impl-1 applies no Send classification (X-29 remains OPEN; Option A confinement).
 - **Date:** 2026-12-29 (UTC)
 - **Related:** PHASE_13_13C_PENDING_FUTURE_DESIGN.md (§5); STATE_MODEL §18 (X-29/E0603), §19 (OQ rows); UI_LANGUAGE §7.4.3; CONCURRENCY_MODEL §2; ADR-0020 (erased closures); ADR-0056 (handler frames); ADR-0053 (13B); owner decision #4 (13C-pending-future commission)
 - **Resolves (proposed):** the scope question — *whether 13C-pending-future adds `Send` checking at UI-executor boundaries* — answer: no; it codifies confinement instead

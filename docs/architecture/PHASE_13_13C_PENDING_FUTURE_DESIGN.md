@@ -1,11 +1,13 @@
 # Phase 13C-pending-future Design — Pending future + Send scope + Handler::new_async
 
 **Date:** 2026-12-29 (UTC)
-**Status:** **Design only. No implementation, no ADR acceptance, no baseline
-edits, no gate removal, no frozen-crate edit is performed or authorized by this
-document.** ADR-0055, ADR-0056 and ADR-0057 are **Proposed**. Implementation
-requires the owner's acceptance of the relevant ADR plus a commissioned
-13C-pending-future-impl session per slice.
+**Status:** **Design document.** As of the 13C-pending-future-impl-1 commission
+(2026-12-29): ADR-0055 is **Accepted for impl-1 scope only** (PD-29);
+ADR-0057 is **Accepted (docs-only ratification, PD-31)**; ADR-0056 remains
+**Proposed** (impl-2; PD-30 recorded now, applied at impl-2). The acceptance
+pursues only the exact scopes named in those ADRs — everything else in this
+document remains proposed-only until its own acceptance step. Frozen stages
+are untouched.
 **Branch:** `arena/7debe82d-nexa` @ `82a9086` (HEAD at time of writing).
 **Scope authority:** `docs/architecture/PHASE_13_PLAN.md` §5.13C items (1)
 and (4) only ("Nexa-level pending future via real async I/O" and "Async UI
