@@ -123,6 +123,8 @@ Per the assumed order (owner decision, 2026-12-26, recorded in plan §3): next i
 | (this report) | closure audit report (docs-only) |
 | (plan edit) | additive 13C-pending-future Complete status line in `docs/architecture/PHASE_13_PLAN.md` |
 
+Post-push observation for the docs head `ba0b566` (this file's own commit): Nexa CI (push `52592592773`; PR `52592600667`) **success** at `ba0b56634ed639d6418a4582dc9a30a0aa8c280a` — `MSRV floor (1.97.0)` pass, `OQ-1 (1.100.1)` pass, `Feature-enabled 13B` pass, `Interop` pass, `Docs, Links` pass; Release Gates (push `52592592801`; PR `52592600805`) **success** (Reproducibility, SBOM, Sanitizers, Supply chain, hygiene); Android 9G Integration (PR `52592600717`) **success**; push-event `push-rg`/`Android` counterparts green as observed in the session log; `gh pr checks 49` at `ba0b566`: all jobs pass except `OQ-3` (workflow_dispatch-only, as designed). Recorded so the report never leaves a head unobserved.
+
 **CI at `6230ded`: green (observed; run ids §3).** PR #49 remains open and owner-only.
 
 **STOP.** 13D and every later sub-milestone are not started by this report.
