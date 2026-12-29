@@ -303,6 +303,21 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   **X-29**). Not started; owner commission required. Fences hold until
   their item closes. (Additive pointer; no technical change to this
   section.)
+- **13C-pending-future design (2026-12-29, 13C-pending-future-design
+  session).** `docs/architecture/PHASE_13_13C_PENDING_FUTURE_DESIGN.md`
+  records the design for items (1) and (4) only: pending future as a
+  runtime-produced, unnameable await child (timer-pump suspension, impl-1;
+  optional reactor-bridged I/O readiness, impl-3 if separately
+  commissioned); `Handler::new_async` enablement for rule-H closures with
+  a frame-construction fix in MIR/codegen only (no frozen-stage edit
+  required, impl-2); `Send` scope decision = single-threaded UI task
+  scope (X-29 unchanged, E0603 unchanged; Option C designed, unscheduled);
+  OQ-UI-20 **deferred** (documented limitation; first-class async state
+  NOT in v0.1; exact wording in design §6, ratification pending owner).
+  ADR-0055/ADR-0056/ADR-0057 are **Proposed**; execution order
+  13C-pending-future-impl-1..4 + closure; owner decisions required
+  (design §13). No code exists; nothing is accepted; items (1) and (4)
+  remain open. (Additive pointer; no technical change to this section.)
 - **Dependencies.** 13A (claim and fence state), 13B (runtime async I/O),
   owner confirmation of the DisplayList v2 bump.
 - **Exit gates.** Pending-future e2e (spawn timer → `await` → state);
