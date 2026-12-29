@@ -615,3 +615,145 @@ resolve OQ-UI-20 or X-29 without a dedicated commission.
   PD-2/PD-11/PD-14/PD-17/PD-19/PD-25/PD-27/PD-29/PD-30 wording
   preserved verbatim. `v0.1.0-rc.1` (`9d9814b`) untouched; frozen
   parser/sema/HIR untouched.
+
+## PD-32 — ADR-0056 accepted for impl-2 scope only: E0801 lifted for rule-H handler frames (13C-pending-future-impl-2)
+
+**Decision (owner-approved, 2026-12-29).** ADR-0056 is **Accepted for the
+impl-2 scope only** and PD-30 is **applied now**. The `E0801` rejection
+is removed **solely** for the `Handler::new_async` path — closures routed
+by HIR rule H to `Handler::new_async` (closures whose return type is
+`Future(_)`, and the `async move { … }` block that is their body) — only
+when the build profile satisfies `provides_ui()`. Concretely: MIR
+constructs `async_frame` for the async-block expr function produced under
+such a closure; codegen-C emits the frame via the existing
+`emit_async_fn` path; event dispatch spawns the frame on the owning
+instance's task scope. **`nxr-core` E0801 is preserved verbatim** (any
+profile without `provides_ui()`, including the async-handler path;
+`native_tests.rs` L663-class pins stay green untargeted). **Async
+blocks reached outside the impl-2 vehicle set remain E0801** (PD-34).
+`Handler::new` unchanged; sync dispatch byte-identical by construction.
+
+**Scope.** MIR/codegen/runtime only. Frozen allowlist NONE — no
+parser/sema/HIR edit is authorized by this record; any discovery that
+one is required ⇒ STOP → new narrow ADR. PD-30's narrow-lift default is
+preserved for everything not named here.
+
+**Revisit criteria.** Any widening beyond handler frames/vehicles; any
+change under `nxr-core`; any acceptance failure of the impl-2 evidence.
+
+## Non-effects of this record (PD-32)
+
+- Nothing else is lifted. `v0.1.0-rc.1` (`9d9814b`) untouched. No OPEN
+  OQ is resolved. X-29 stays OPEN/BLOCKED (PD-31; ADR-0057 unchanged).
+  No new dependency; no new unsafe (PD-35).
+
+## PD-33 — Handler re-entrancy, ordering and cancellation ratified as designed (13C-pending-future-impl-2)
+
+**Decision (owner-approved, 2026-12-29).** The handler semantics in
+PHASE_13_13C_PENDING_FUTURE_DESIGN.md §4/§4.2/§5, ADR-0056 Decision 4 and
+STATE_MODEL §9/§7.4 are ratified **as written** for impl-2:
+
+1. **Invocation is by spawn, not inline call.** On event fire, an
+   async-labeled erased handler entry **spawns** its frame on the owning
+   component instance's task scope; the frame is polled on the next
+   task turn, never inline inside the dispatch. Synchronous handlers
+   (`Handler::new`) are unchanged.
+2. **Re-entrancy: second event ⇒ second task; no superseding.** If the
+   handler is fired while a previous invocation's task is pending, a
+   **second** task is spawned. Cancellation of the earlier task by the
+   later one does not happen and is not authorized; staleness
+   management is the author's generation-counter idiom (STATE_MODEL
+   §7.4.5/§9). Handler tasks of one instance are not serialized.
+3. **Ordering vs sync handlers.** A click dispatched in a frame invokes
+   synchronous handlers inline during dispatch (as today); an async
+   handler body runs no earlier than the next task turn. State writes
+   from the async handler are accepted immediately (UI-executor rule)
+   and become visible at the next re-render; no new ordering guarantee
+   beyond "run-to-completion per task, per STATE_MODEL §7.4.3" is
+   added.
+4. **Cancellation on component unmount.** When the instance disappears
+   from the committed tree, its scope is cancelled before `on unmount`
+   runs (STATE_MODEL §7.4.2); handler frames spawned on that scope are
+   cancelled exactly like `ui::spawn` frames — the cancelled poll
+   returns READY without running the body, and the frame is dropped
+   **exactly once**. A detached instance's pending handler does not
+   write visible state and does not leak (ASan/LSan clean).
+5. **UI-executor confinement.** Handler frames poll and drop on the UI
+   executor only; no worker thread ever polls, drops or schedules one;
+   no `Send` bound is added anywhere; captures that are `!Send`
+   (`State<T>`, `Handler<E>`, `ui::Context`) remain legal exactly as in
+   synchronous handlers (ADR-0057 / PD-31 Option A extended; E0603
+   unchanged; X-29 OPEN/BLOCKED).
+
+**Non-effects of this record (PD-33).** No semantics beyond the design
+is invented, narrowed or strengthened; no new diagnostics; no Ser
+Send-checking anywhere; no change to `ui::spawn` (works today, unchanged).
+
+## PD-34 — Async blocks scope boundary ratified: handler path and `ui::spawn` lowering vehicles only (13C-pending-future-impl-2)
+
+**Decision (owner-approved, 2026-12-29).** impl-2 enables **general**
+async blocks **not at all**. The only async-block lowering vehicle
+unlocked by this milestone is:
+
+1. the async-block body of a rule-H handler closure (a closure whose
+   return type is `Future(_)`, created under `Handler::new_async`), and
+2. an async-block passed **directly as the argument** of
+   `ui::spawn(async move { … })` / `ui::__spawn(__ctx, <async block>)`.
+
+Concretely: MIR lowers `HirExprKind::AsyncBlock` to an async-block expr
+function with `async_frame` only in those two vehicle contexts;
+`Handler::new_async` lowers to the new `RuntimeOp::UiHandlerNewAsync`
+instead of `UnsupportedProfile`. **Everything else stays E0801**,
+including: async blocks bound to ordinary `let` bindings, async blocks
+inside named `async fn` bodies, async blocks passed to user functions,
+async closures in non-vehicle positions, and every construct rejected
+today. `Suspend` outside a frame is still rejected (the
+`Suspend`-outside-frame check is retained verbatim). Standalone
+async-block values remain impossible to name (`Future<T>` unnameable,
+E0101 preserved). This boundary is a documented limitation for a future
+impl slice, not a defect; impl-3 remains deferred (PD-31).
+
+**Revisit criteria.** Any widening of the vehicle set requires its own
+commission and ADR; this record does not authorize one.
+
+## Non-effects of this record (PD-34)
+
+- OQ-UI-20 remains DEFERRED (PD-31); no async-state syntax, initializer
+  or payload contract is introduced. `Future<T>` stays unnameable. No
+  parser/sema/HIR edit.
+
+## PD-35 — Impl-2 verification posture and preserved registers (13C-pending-future-impl-2)
+
+**Decision (owner-approved, 2026-12-29).** The impl-2 verification and
+preservation contract:
+
+- **Baselines re-verified before implementation** (2026-12-29, on
+  `arena/7debe82d-nexa` @ `8c2c754`): workspace `cargo test --workspace`
+  (1.100.1) = **1365 passed / 0 failed**; feature-enabled 13B suites
+  unchanged: reactor 84/0, ws 134/0, tls 89/0, tls+ws+reactor 158/0;
+  `unsafe_inventory.py --check` = **97 sites / 37 crates OK**. Local
+  toolchain posture: 1.100.1 from PyPI wheels (`rustc-bin`, per
+  docs/tooling/SANDBOX_RUST_SETUP.md); MSRV 1.97.0 remains
+  CI-authoritative (owner-accepted posture, unchanged).
+- **Unsafe cap 97/37** — expected delta **zero new sites**; the impl-1
+  frame primitives (`nx_ui_timer_*`) and the audited `nexa-ui` C surface
+  are reused, not extended in `unsafe` Rust. Any new unsafe ⇒ STOP.
+- **No new crates.io dependencies** (PD-7; lockfile untouched); no new
+  in-tree crypto beyond PD-25; PD-16/PD-17/PD-19/PD-27/PD-28 preserved.
+- **No parser/sema/HIR edits** (frozen allowlist NONE); PD-2/PD-14
+  (F-12D-04) preserved; PD-9 preserved (`A-12G-07` untouched; PR #49
+  open, owner-only merge; `v0.1.0-rc.1` at `9d9814b` untouched).
+- **13B items and impl-1 timer semantics are not reopened**; impl-3
+  (I/O readiness futures) remains deferred (PD-31); Send classification
+  untouched (X-29 OPEN/BLOCKED; ADR-0057; PD-31 Option A extended).
+- **KNOWN_LIMITATIONS** reworded in place only after the impl lands
+  (as at impl-1); **no OQ rows are resolved**; OQ-UI-20 deferral stays.
+- **The 13C-pending-future closure audit is a separate
+  owner-commissioned session and is not started here.**
+
+## Non-effects of this record (PD-35)
+
+- No claim beyond the impl-2 evidence; no benchmark or performance
+  language (13H deferred); no release or marketing claim; PR #49 and
+  the tag unchanged; no recovery-branch access; no weakened or deleted
+  tests.
