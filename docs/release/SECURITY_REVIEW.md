@@ -1,4 +1,5 @@
 # Security Review — Phase 12 (WS6/12D register lifted, PD-3 signed)
+# Boundary table refreshed at the 13B closure (2026-12-30, 13B-impl-5)
 
 > **Document status:** Created for Phase 12H (2026-12-26), lifting the Phase
 > 12D findings register (`reports/PHASE_12_12D_REPORT.md` §9), the Phase
@@ -12,6 +13,16 @@
 > `tools/verify/sanitizer_evidence.py --check` (CI),
 > `tools/security/nesting_depth_probe.py` (CI),
 > `tools/security/UNSAFE_INVENTORY.md` (generated, CI-enforced).
+> **Phase 13B refresh (2026-12-30, 13B-impl-5).** §5 boundary table updated
+> to the 13B state: unsafe inventory **97 sites / 37 crates** (12A's
+> textual 87/36 overcount reconciled at impl-1 and extended by the
+> `nexa-reactor` carve-out; **zero new sites** from the TLS, WS and
+> HTTP-reactor slices); new boundary rows for the reactor transport and
+> WebSocket; the HTTP/net/TLS row extended with the 13B TLS-termination
+> facts. No finding status changed; all PD-3 dispositions from
+> Phase 12/13B impls are preserved verbatim; **no new dispositions were
+> required in impl-5** (docs/soak/parity only). This refresh does not
+> re-audit Phase 12 findings and is not a certification.
 > **Headline:** **zero Critical findings.** Two High findings exist in the
 > lifetime of the project and both are **Fixed** (see §3). **No Critical or
 > High finding stands as "Accepted residual risk"**, so no
@@ -232,15 +243,17 @@ met after 12E–12G.
 
 | Boundary | Verdict (evidence) |
 |---|---|
-| FFI (`unsafe` inventory) | 70 `unsafe {` blocks + 1 `unsafe fn` + 1 `unsafe fn`-pointer type + 4 `unsafe impl` + 11 `extern "C"` items across 36 crates (comments/strings blanked first; 12A's 87/28 textual count was an overcount, reconciled). 16/36 crates `forbid(unsafe_code)`; all tracked in `UNSAFE_INVENTORY.md`, gate-enforced in CI. |
-| HTTP / net / TLS | `nexa-tls` links **system** OpenSSL 3 (`libssl.so.3`, `+verbatim`); **no vendored crypto, no in-tree TLS**. No `Default` for `ClientConfig`; `verifying()`→`VerifyMode::System` (trust store + SNI hostname check); `insecure()` exists only in one test file, zero production callers; `TlsVersion::Tls12` floor is fatal-fail (no silent downgrade); missing OpenSSL → `TlsError::Unavailable`, never plaintext fallback. No ALPN/resumption/hot-reload (documented limitation). |
+| FFI (`unsafe` inventory) | **97 `unsafe {` blocks + 1 `unsafe fn` + 1 `unsafe fn`-pointer type + 4 `unsafe impl` + 12 `extern "C"` items across 37 crates** (comments/strings blanked first; 12A's 87/28 textual count was an overcount, reconciled). 16/37 crates `forbid(unsafe_code)` (incl. `nexa-http`, `nexa-net`, `nexa-async`); `nexa-reactor` carries the 13B carve-out (≤ 12 sites, PD-18; 10 landed, all `bounded`); `nexa-tls` and `nexa-db` allow-listed; `nexa-platform/src/signals.rs` allow-listed. TLS (13B-impl-2), WS (13B-impl-3), HTTP reactor transport (13B-impl-4), impl-5 (13B-impl-5): **zero new sites each**. All tracked in `UNSAFE_INVENTORY.md`, gate-enforced in CI (`unsafe_inventory.py --check`). |
+| HTTP / net / TLS | `nexa-tls` links **system** OpenSSL 3 (`libssl.so.3`, `+verbatim`); **no vendored crypto, no in-tree TLS**. No `Default` for `ClientConfig`; `verifying()`→`VerifyMode::System` (trust store + SNI hostname check); `insecure()` exists only in one test file, zero production callers; `TlsVersion::Tls12` floor is fatal-fail (no silent downgrade); missing OpenSSL → `TlsError::Unavailable`, never plaintext fallback. **13B-impl-2: TLS termination landed behind the `tls` feature (system OpenSSL via `nexa-tls`; `Server::with_tls`; fail-closed startup; SNI + hostname verification; mTLS enforcement `SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT` per impl-2/PD-24 — cert-less clients fail the handshake). Blocking handshakes on workers; no TLS on the reactor** (TLS records never traverse epoll; documented). **Hermeticity limitation: OpenSSL version varies per host; no hermetic-TLS claim (PD-16); if required → new ADR.** No ALPN/resumption/hot-reload (documented limitation). |
 | SQL / archives | Digest verification **before** extraction (`E0837`); staging-dir extraction; absolute/`..`/symlink/hardlink/device/FIFO rejection; bomb limits (64 MiB / 256 MiB / depth). `[sources]` denies all registry/git sources. `registry_conformance` 4/4, `trust_audit_revocation_security` 4/4, `manifest_security` 6/6. |
+| Reactor transport (13B) | Opt-in only: `nexa-http` `reactor` feature (off by default); `TransportKind::{Blocking (default), Reactor}` via `ServerBuilder::with_transport`; thread-per-connection remains default (PD-11/PD-19). Level-triggered epoll (`EPOLLIN|EPOLLOUT|EPOLLRDHUP` + `ERR|HUP`), 50 ms wait cap, `WakeHandle` shutdown; accepted fds restored to blocking mode; **no epoll-driven data-plane I/O** (request reads/writes stay on blocking workers). Non-Linux Unix → fail-closed (`ReactorError::UnsupportedPlatform`); Windows → `compile_error!`. kqueue design-only / **unverified** (PD-17; no macOS runner in-sandbox). Zero new unsafe (audited carve-out reused). Feature-enabled suites are local evidence for impl-2…4; CI-enforced from 13B-impl-5 via the `feature-enabled-13b` job (PD-27). |
+| WebSocket (13B) | RFC 6455 minimal, behind the `ws` feature (off by default): handshake (101/400/403 matrix), text/binary frames, ping/pong, close semantics (§7), fragment reassembly + 1 MiB message cap, control frames ≤125 B unfragmented, UTF-8 validation (1007), RSV zero + opcode allow-list (1002), **no extension negotiation** (no `permessage-deflate`), **static subprotocol allow-list only** (absent config ⇒ header omitted; route requiring subprotocol fails closed 400), Origin allow-list fail-closed. **SHA-1 for `Sec-WebSocket-Accept` is in-tree safe Rust (PD-25; FIPS 180-4 vectors; WS handshake only; no other in-tree crypto authorized — PD-25).** Client frames MUST be masked (1002). WS over TLS rides the same worker path (`tls,ws` composition). |
 | Plugin broker | Six `PLUGIN_SECURITY.md` §3.2 residual risks reviewed: implemented vs designed separated; Wasm memory isolation is the boundary; OS secondary sandbox (`OQ-PLG-02`) **absent — designed**; plugin host is reference-only, non-default, `E0846` fail-closed (PD-4). |
 | Agent API / redaction | Write-gated (`--allow-writes`) with read-only default; ADR-0009 redaction active; pre-image/rollback semantics documented; no silent write path exists. |
 | Deserialization | NIDL/generated decoders are derive-based, bounded (nesting ≤64), strict-UTF-8, duplicate-key rejection; no polymorphic construction; JSON `unknown fields` default-reject. |
 | Secrets | 12C content scan: 1,213 text files, 5 candidate matches — all synthetic fixtures; no `.env`, keystores, `id_rsa*`, workflow `secrets.*` anywhere. No standing scan job (W11-G2 gap, recorded). |
 | Vendored code | `vendor/**` byte-exact, provenance-documented, `deny.toml` governs; feeds nothing untrusted at build time. |
-| Workflows | `permissions: contents: read` ×3 workflows; 39/39 actions SHA-pinned; no `pull_request_target`; no `secrets.*`; artifact uploads are scoped (no workspace globs). |
+| Workflows | `permissions: contents: read` ×3 workflows (ci.yml gains one opt-in job `feature-enabled-13b`, PD-27; existing jobs unchanged in scope); 41/41 actions SHA-pinned; no `pull_request_target`; no `secrets.*`; artifact uploads are scoped (no workspace globs). Feature-enabled job failures are real (no `continue-on-error`); system OpenSSL 3 presence checked explicitly. |
 | Packaging/lock | `Cargo.lock`: 53 packages, zero `source =` lines; regenerated byte-identical under both toolchains (12C). PD-13: optional deps always locked (feature-invariant). |
 | Sanitizers | 21 test files run sanitizer-instrumented generated C (159 tests); 23 `ASAN_OPTIONS` sites (20 leak-checking, 3 suppressed — both suppressions are process-lifetime arena harnesses, listed exactly in `SANITIZER_EVIDENCE.md`); ASan/UBSan legs green in 12E and in the `release-gates.yml` sanitizers job. |
 
