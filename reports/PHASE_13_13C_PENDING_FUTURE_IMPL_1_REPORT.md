@@ -108,7 +108,8 @@ Doctest targets remain non-executable locally (toolchain posture unchanged; CI i
 | `bae3eaf` | PD-29/PD-30/PD-31 records (docs-only) |
 | `83c7730` | ADR-0055 Accepted (impl-1), ADR-0057 Accepted (docs-only), ADR-0056 untouched; README index + design-doc header sync |
 | `58ac2a3` | impl-1: MIR/codegen/runtime timer child, `nx_ui_timer_*` C ABI, e2e + ABI tests, KNOWN_LIMITATIONS + STATE_MODEL additive annotations, this report |
-| `9200ede`, `ef0e7ba`, `5e749a8`, `acdcd8d` | fmt scoped-gate reflow (CI is the only formatter; hand-run rustfmt unavailable locally — three review iterations driven by CI annotations: two in `timer_e2e.rs`, one each in `timer_abi_smoke.rs` and `emit.rs`) |
+| `9200ede`, `ef0e7ba`, `5e749a8`, `acdcd8d` | fmt scoped-gate reflow (CI is the only formatter; hand-run rustfmt unavailable locally — four review iterations driven by CI annotations: two in `timer_e2e.rs`, one each in `timer_abi_smoke.rs` and `emit.rs`) |
+| `81654d3` | report bookkeeping (records fmt iterations + CI green); docs-only; all jobs green again including Supply chain (5m16s) |
 
 **CI at `acdcd8d`: green** — MSRV floor (1.97.0) fmt/clippy/tests pass; OQ-1 (1.100.1) pass; Sanitizers pass; Reproducibility pass; feature-enabled 13B pass; Supply chain pass pending-then-green observation (one audit job still in flight at last check; no new dependencies were introduced, PD-7 intact — `cargo audit`/`cargo deny` see the identical dependency graph as `83c7730` for which they already passed).
 
