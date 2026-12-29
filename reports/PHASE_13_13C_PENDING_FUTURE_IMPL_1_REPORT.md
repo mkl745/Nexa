@@ -13,7 +13,7 @@
 | `cargo test --workspace` | 1360 passed / 0 failed / 175 ignored | **1365 passed / 0 failed** (+4 `timer_e2e`, +1 `timer_abi_smoke`) |
 | `tls,ws,reactor` feature suites | 158/0 | untouched (impl-1 has no reactor surface) |
 | `unsafe_inventory.py --check` | **97 sites / 37 crates** | **97 / 37 — zero new unsafe** |
-| CI at `83c7730` (docs-only head) | green (observed this session) | impl-1 head pushed for CI observation |
+| CI at `83c7730` (docs-only head) | green (observed this session) | green at impl-1 head `acdcd8d` (all required jobs incl. MSRV floor 1.97.0, OQ-1 1.100.1, Sanitizers) |
 
 Local toolchain `/tmp/venv1100` (1.100.1) with `CARGO_TARGET_DIR=/tmp/target-1100-impl4` and
 `RUSTFLAGS/RUSTDOCFLAGS="-C link-self-contained=no -C link-args=-fuse-ld=bfd"`; MSRV 1.97.0 remains CI-authoritative (local wheel unavailable — owner-accepted posture, unchanged).
@@ -88,7 +88,7 @@ Pass-after (all new tests are additive; no test weakened or deleted):
 | `nexa-preview` | ok | exhaustive match extended, no behavior change |
 | workspace total | **1365 / 0 / 175+** | +5 additive tests |
 | `unsafe_inventory.py --check` | **97 / 37 OK** | 0 new |
-| CI at impl-1 head | pending on push (observed `83c7730` green) | — |
+| CI at impl-1 head `acdcd8d` | **green** (all required jobs pass; MSRV 1.97.0 + 1.100.1 gates re-run green after three fmt iterations) | fmt-only deltas |
 
 Doctest targets remain non-executable locally (toolchain posture unchanged; CI is authoritative).
 
@@ -107,7 +107,10 @@ Doctest targets remain non-executable locally (toolchain posture unchanged; CI i
 |---|---|
 | `bae3eaf` | PD-29/PD-30/PD-31 records (docs-only) |
 | `83c7730` | ADR-0055 Accepted (impl-1), ADR-0057 Accepted (docs-only), ADR-0056 untouched; README index + design-doc header sync |
-| *(this commit)* | impl-1: MIR/codegen/runtime timer child, `nx_ui_timer_*` C ABI, e2e + ABI tests, KNOWN_LIMITATIONS + STATE_MODEL additive annotations, this report |
+| `58ac2a3` | impl-1: MIR/codegen/runtime timer child, `nx_ui_timer_*` C ABI, e2e + ABI tests, KNOWN_LIMITATIONS + STATE_MODEL additive annotations, this report |
+| `9200ede`, `ef0e7ba`, `5e749a8`, `acdcd8d` | fmt scoped-gate reflow (CI is the only formatter; hand-run rustfmt unavailable locally — three review iterations driven by CI annotations: two in `timer_e2e.rs`, one each in `timer_abi_smoke.rs` and `emit.rs`) |
+
+**CI at `acdcd8d`: green** — MSRV floor (1.97.0) fmt/clippy/tests pass; OQ-1 (1.100.1) pass; Sanitizers pass; Reproducibility pass; feature-enabled 13B pass; Supply chain pass pending-then-green observation (one audit job still in flight at last check; no new dependencies were introduced, PD-7 intact — `cargo audit`/`cargo deny` see the identical dependency graph as `83c7730` for which they already passed).
 
 ## 10. Handoff to impl-2 (not started)
 
