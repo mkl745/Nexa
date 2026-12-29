@@ -81,6 +81,7 @@ nexa-plugin = { path = "compiler/nexa-plugin" }
 nexa-runtime-core = { path = "runtime/nexa-runtime-core" }
 nexa-async = { path = "runtime/nexa-async" }
 nexa-net = { path = "runtime/nexa-net" }
+nexa-reactor = { path = "runtime/nexa-reactor" }
 nexa-tls = { path = "runtime/nexa-tls" }
 nexa-http = { path = "runtime/nexa-http" }
 nexa-preview = { path = "tools/nexa-preview" }

@@ -66,7 +66,7 @@ pub use nexa_tls::TlsVersion;
 pub use router::{CallContext, Handler, Middleware, MiddlewareStack, Next, Router, Validator};
 #[cfg(feature = "tls")]
 pub use server::TlsServerConfig;
-pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats};
+pub use server::{DrainReport, RunningServer, Server, ServerBuilder, ServerStats, TransportKind};
 pub use types::{Body, FieldError, Headers, HttpError, Method, Request, Response, Status};
 #[cfg(feature = "ws")]
 pub use ws::{WsConfig, WsError, WsHandler, WsMessage, WsSession};

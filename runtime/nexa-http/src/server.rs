@@ -4,6 +4,13 @@
 //! accepted sockets using the system OpenSSL boundary (`nexa-tls`). The
 //! handshake happens on a blocking worker (never the acceptor, never the
 //! reactor) and is bounded by the same socket deadlines as any connection.
+//!
+//! With the `reactor` feature, `ServerBuilder::with_transport(TransportKind::Reactor)`
+//! swaps the blocking accept loop for a level-triggered epoll reactor thread
+//! (`nexa-http-reactor`, Linux only) that owns listener readiness and the
+//! shutdown wake handle; accepted sockets flow through the same bounded
+//! queue and workers (`handle_connection`) as blocking mode. The default
+//! transport is unchanged (`TransportKind::Blocking`, PD-19).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -27,6 +34,31 @@ use crate::json::Value;
 use crate::log::{AccessLog, JsonLogger, Level, Logger, RequestIdLayer};
 use crate::router::{CallContext, MiddlewareStack, Router};
 use crate::types::{Body, Headers, HttpError, Method, Request, Response, Status};
+
+/// Transport used for accepted connections (Phase 13B-impl-4; ADR-0053).
+///
+/// `Blocking` (default) accepts on a dedicated accept thread and hands the
+/// socket to a worker — the pre-13B behavior, unchanged. `Reactor` (opt-in,
+/// requires the `reactor` feature) drives listener readiness from a level-
+/// triggered epoll thread and hands accepted sockets to the same bounded
+/// queue; workers are identical in both modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransportKind {
+    /// Blocking accept loop on its own thread (default; PD-19).
+    #[default]
+    Blocking,
+    /// Reactor-driven accept path (opt-in, `reactor` feature; Linux epoll).
+    Reactor,
+}
+
+impl std::fmt::Display for TransportKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TransportKind::Blocking => f.write_str("blocking"),
+            TransportKind::Reactor => f.write_str("reactor"),
+        }
+    }
+}
 
 /// Server-wide counters.
 #[derive(Debug, Default)]
@@ -521,6 +553,7 @@ pub struct Server {
     shared: Arc<Shared>,
     bind: String,
     net: NetStack,
+    transport: TransportKind,
 }
 
 impl std::fmt::Debug for Server {
@@ -601,6 +634,8 @@ pub struct ServerBuilder {
     readiness: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     register_health: bool,
     request_id: bool,
+    /// Transport selected for accepted connections (default: blocking).
+    transport: TransportKind,
     /// TLS termination settings (TLS feature only). The acceptor is built at
     /// `build`; failure aborts the build (fail-closed).
     #[cfg(feature = "tls")]
@@ -619,6 +654,7 @@ impl std::fmt::Debug for ServerBuilder {
                 .field("async_runtime", &self.runtime.is_some())
                 .field("readiness", &self.readiness.is_some())
                 .field("tls", &self.tls.is_some())
+                .field("transport", &self.transport)
                 .finish();
         }
         #[cfg(not(feature = "tls"))]
@@ -629,6 +665,7 @@ impl std::fmt::Debug for ServerBuilder {
                 .field("middleware", &self.middleware.len())
                 .field("async_runtime", &self.runtime.is_some())
                 .field("readiness", &self.readiness.is_some())
+                .field("transport", &self.transport)
                 .finish()
         }
     }
@@ -646,6 +683,7 @@ impl ServerBuilder {
             readiness: None,
             register_health: true,
             request_id: true,
+            transport: TransportKind::Blocking,
             #[cfg(feature = "tls")]
             tls: None,
         }
@@ -694,6 +732,22 @@ impl ServerBuilder {
         self
     }
 
+    /// Selects the transport for accepted connections.
+    ///
+    /// `TransportKind::Blocking` (default) keeps the current accept→worker
+    /// behavior. `TransportKind::Reactor` (opt-in, requires the `reactor`
+    /// feature) serves through a dedicated level-triggered epoll thread
+    /// (`nexa-http-reactor`): listener readiness wakes the accept loop, which
+    /// drains pending connections into the same bounded queue; workers, the
+    /// `handle_connection` path, the bounded caps, backpressure and graceful
+    /// drain are identical in both modes. Selecting `Reactor` without the
+    /// `reactor` feature fails the build (fail-closed), never a silent
+    /// fallback. Design §7 / ADR-0053 (13B-impl-4 amendment).
+    pub fn with_transport(mut self, transport: TransportKind) -> ServerBuilder {
+        self.transport = transport;
+        self
+    }
+
     /// Terminates TLS for all connections using the system OpenSSL boundary.
     ///
     /// The certificate chain and key are loaded once, when [`ServerBuilder::build`]
@@ -718,6 +772,13 @@ impl ServerBuilder {
     /// server never starts in a degraded or plaintext mode.
     pub fn build(mut self) -> Result<Server, RuntimeError> {
         self.config.validate()?;
+
+        #[cfg(not(feature = "reactor"))]
+        if self.transport == TransportKind::Reactor {
+            return Err(RuntimeError::config(
+                "reactor transport selected but the `reactor` feature is not enabled",
+            ));
+        }
 
         #[cfg(feature = "tls")]
         let tls = match self.tls.take() {
@@ -775,9 +836,11 @@ impl ServerBuilder {
                     Value::from(self.config.max_body_bytes as i64),
                 ),
                 ("workers", Value::from(self.config.workers as i64)),
+                ("transport", Value::from(self.transport.to_string())),
             ],
         );
 
+        let transport = self.transport;
         Ok(Server {
             shared: Arc::new(Shared {
                 config: self.config.clone(),
@@ -798,6 +861,7 @@ impl ServerBuilder {
                 self.config.read_timeout,
                 self.config.write_timeout,
             )),
+            transport,
         })
     }
 }
@@ -810,6 +874,13 @@ impl Server {
 
     /// Binds the listener and starts serving in background threads.
     pub fn serve(self) -> Result<RunningServer, RuntimeError> {
+        #[cfg(not(feature = "reactor"))]
+        if self.transport == TransportKind::Reactor {
+            return Err(RuntimeError::config(
+                "reactor transport selected but the `reactor` feature is not enabled",
+            ));
+        }
+
         let listener = self
             .net
             .bind(self.bind.as_str())
@@ -818,71 +889,21 @@ impl Server {
         let shared = Arc::clone(&self.shared);
 
         let acceptor_shared = Arc::clone(&shared);
-        let acceptor = std::thread::Builder::new()
-            .name("nexa-http-accept".to_string())
-            .spawn(move || {
-                loop {
-                    if acceptor_shared.stopping.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match listener.accept() {
-                        Ok(transport) => {
-                            if acceptor_shared.stopping.load(Ordering::Acquire) {
-                                break;
-                            }
-                            acceptor_shared
-                                .counters
-                                .accepted
-                                .fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "tls")]
-                            let boxed: ConnectionJob = if acceptor_shared.tls.is_some() {
-                                ConnectionJob::Tls(transport)
-                            } else {
-                                ConnectionJob::Plain(Box::new(transport))
-                            };
-                            #[cfg(not(feature = "tls"))]
-                            let boxed: ConnectionJob = ConnectionJob::Plain(Box::new(transport));
-                            if !acceptor_shared.jobs.try_push(boxed) {
-                                acceptor_shared
-                                    .counters
-                                    .rejected
-                                    .fetch_add(1, Ordering::Relaxed);
-                                acceptor_shared.logger.log(
-                                    Level::Warn,
-                                    "connection_rejected",
-                                    &[("reason", Value::from("queue_full_or_stopping"))],
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            match err.kind() {
-                                NetErrorKind::ShuttingDown => break,
-                                NetErrorKind::ResourceLimit => {
-                                    shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
-                                    continue;
-                                }
-                                _ => {
-                                    // Transient accept errors (e.g. EMFILE) must
-                                    // not kill the acceptor: back off briefly.
-                                    shared.logger.log(
-                                        Level::Warn,
-                                        "accept_error",
-                                        &[("error", Value::from(err.to_string()))],
-                                    );
-                                    std::thread::sleep(Duration::from_millis(10));
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|err| {
-                RuntimeError::new(
-                    nexa_runtime_core::ErrorKind::Io,
-                    format!("acceptor thread: {err}"),
-                )
-            })?;
+        #[cfg(feature = "reactor")]
+        let transport = self.transport;
+        #[cfg(feature = "reactor")]
+        let mut reactor_wake: Option<nexa_reactor::WakeHandle> = None;
+        #[cfg(feature = "reactor")]
+        let acceptor = match transport {
+            TransportKind::Reactor => {
+                let (handle, wake) = spawn_reactor_acceptor(acceptor_shared, listener)?;
+                reactor_wake = Some(wake);
+                handle
+            }
+            TransportKind::Blocking => spawn_blocking_acceptor(acceptor_shared, listener)?,
+        };
+        #[cfg(not(feature = "reactor"))]
+        let acceptor = spawn_blocking_acceptor(acceptor_shared, listener)?;
 
         let mut workers = Vec::with_capacity(self.shared.config.workers);
         for index in 0..self.shared.config.workers {
@@ -905,8 +926,199 @@ impl Server {
             acceptor: Mutex::new(Some(acceptor)),
             workers: Mutex::new(workers),
             net: self.net,
+            #[cfg(feature = "reactor")]
+            reactor_wake,
         })
     }
+}
+
+/// Hands an accepted socket to the worker pool: the TLS-or-plain job
+/// construction, the bounded queue (`try_push`) and the rejection accounting
+/// are shared by the blocking acceptor and the reactor accept loop so the
+/// two paths cannot drift. Callers check `stopping` before calling.
+fn enqueue_accepted(shared: &Arc<Shared>, transport: nexa_net::TcpStream) {
+    shared.counters.accepted.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "tls")]
+    let boxed: ConnectionJob = if shared.tls.is_some() {
+        ConnectionJob::Tls(transport)
+    } else {
+        ConnectionJob::Plain(Box::new(transport))
+    };
+    #[cfg(not(feature = "tls"))]
+    let boxed: ConnectionJob = ConnectionJob::Plain(Box::new(transport));
+    if !shared.jobs.try_push(boxed) {
+        shared
+            .counters
+            .rejected
+            .fetch_add(1, Ordering::Relaxed);
+        shared.logger.log(
+            Level::Warn,
+            "connection_rejected",
+            &[("reason", Value::from("queue_full_or_stopping"))],
+        );
+    }
+}
+
+/// Spawns the blocking accept loop (default transport, unchanged behavior).
+fn spawn_blocking_acceptor(
+    shared: Arc<Shared>,
+    listener: nexa_net::TcpListener,
+) -> Result<std::thread::JoinHandle<()>, RuntimeError> {
+    let acceptor_shared = Arc::clone(&shared);
+    let acceptor = std::thread::Builder::new()
+        .name("nexa-http-accept".to_string())
+        .spawn(move || {
+            loop {
+                if acceptor_shared.stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok(transport) => {
+                        if acceptor_shared.stopping.load(Ordering::Acquire) {
+                            break;
+                        }
+                        enqueue_accepted(&acceptor_shared, transport);
+                    }
+                    Err(err) => {
+                        match err.kind() {
+                            NetErrorKind::ShuttingDown => break,
+                            NetErrorKind::ResourceLimit => {
+                                shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            _ => {
+                                // Transient accept errors (e.g. EMFILE) must
+                                // not kill the acceptor: back off briefly.
+                                shared.logger.log(
+                                    Level::Warn,
+                                    "accept_error",
+                                    &[("error", Value::from(err.to_string()))],
+                                );
+                                std::thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|err| {
+            RuntimeError::new(
+                nexa_runtime_core::ErrorKind::Io,
+                format!("acceptor thread: {err}"),
+            )
+        })?;
+    Ok(acceptor)
+}
+
+/// Spawns the reactor-driven accept loop (opt-in `reactor` feature).
+///
+/// The reactor is created and the listener registered here — before the
+/// thread starts — so any failure aborts `serve` (fail-closed). The returned
+/// wake handle lets `RunningServer::shutdown` rouse the loop without dialing
+/// a throwaway connection. The reactor thread performs no I/O on connection
+/// sockets; workers treat reactor-accepted sockets exactly like
+/// blocking-accepted ones (`handle_connection` is shared verbatim).
+#[cfg(feature = "reactor")]
+fn spawn_reactor_acceptor(
+    shared: Arc<Shared>,
+    listener: nexa_net::TcpListener,
+) -> Result<(std::thread::JoinHandle<()>, nexa_reactor::WakeHandle), RuntimeError> {
+    use nexa_reactor::{InterestSet, Reactor};
+    use std::os::unix::io::AsRawFd;
+
+    let mut reactor = Reactor::new().map_err(|err| {
+        RuntimeError::new(
+            nexa_runtime_core::ErrorKind::Io,
+            format!("reactor init: {err}"),
+        )
+    })?;
+    let interest = reactor
+        .register(listener.inner().as_raw_fd(), InterestSet::read())
+        .map_err(|err| {
+            RuntimeError::new(
+                nexa_runtime_core::ErrorKind::Io,
+                format!("reactor register: {err}"),
+            )
+        })?;
+    let wake = reactor.wake_handle().map_err(|err| {
+        RuntimeError::new(
+            nexa_runtime_core::ErrorKind::Io,
+            format!("reactor wake handle: {err}"),
+        )
+    })?;
+    let handle = std::thread::Builder::new()
+        .name("nexa-http-reactor".to_string())
+        .spawn(move || reactor_accept_loop(shared, listener, reactor, interest))
+        .map_err(|err| {
+            RuntimeError::new(
+                nexa_runtime_core::ErrorKind::Io,
+                format!("reactor thread: {err}"),
+            )
+        })?;
+    Ok((handle, wake))
+}
+
+/// Reactor-side accept loop: waits for listener readiness (a 50 ms tick
+/// upper bound so shutdown is observed even without an explicit wake),
+/// drains pending connections into the shared bounded queue, and exits when
+/// the server is stopping. Level-triggered semantics make the drain
+/// terminate (an empty listener reports WouldBlock).
+#[cfg(feature = "reactor")]
+fn reactor_accept_loop(
+    shared: Arc<Shared>,
+    listener: nexa_net::TcpListener,
+    mut reactor: nexa_reactor::Reactor,
+    interest: nexa_reactor::InterestId,
+) {
+    'outer: loop {
+        if shared.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        match reactor.wait(Some(Duration::from_millis(50))) {
+            Ok(events) => {
+                for (id, _readiness) in events {
+                    if id != interest {
+                        continue;
+                    }
+                    loop {
+                        if shared.stopping.load(Ordering::Acquire) {
+                            break 'outer;
+                        }
+                        match listener.try_accept(Duration::ZERO) {
+                            Ok(Some(transport)) => enqueue_accepted(&shared, transport),
+                            Ok(None) => break,
+                            Err(err) if err.kind() == NetErrorKind::ShuttingDown => break 'outer,
+                            Err(err) if err.kind() == NetErrorKind::ResourceLimit => {
+                                shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                                // Do not spin against a full resource ledger.
+                                std::thread::sleep(Duration::from_millis(10));
+                                break;
+                            }
+                            Err(err) => {
+                                shared.logger.log(
+                                    Level::Warn,
+                                    "accept_error",
+                                    &[("error", Value::from(err.to_string()))],
+                                );
+                                std::thread::sleep(Duration::from_millis(10));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                shared.logger.log(
+                    Level::Warn,
+                    "reactor_wait_error",
+                    &[("error", Value::from(err.to_string()))],
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    let _ = reactor.deregister(interest);
 }
 
 fn worker_loop(shared: Arc<Shared>) {
@@ -1181,6 +1393,9 @@ pub struct RunningServer {
     acceptor: Mutex<Option<std::thread::JoinHandle<()>>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     net: NetStack,
+    /// Wake handle for the reactor thread; `None` in blocking mode.
+    #[cfg(feature = "reactor")]
+    reactor_wake: Option<nexa_reactor::WakeHandle>,
 }
 
 impl std::fmt::Debug for RunningServer {
@@ -1238,8 +1453,20 @@ impl RunningServer {
         let started = Instant::now();
         let grace = self.shared.config.shutdown_grace;
         self.shared.stopping.store(true, Ordering::Release);
-        // Unblock the blocking `accept` with a throwaway connection.
-        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        // Unblock the accept side. Blocking mode: throwaway connection wakes
+        // `accept(2)` (unchanged). Reactor mode: the reactor thread waits in
+        // `epoll_wait`; the wake handle rouses it without a spurious accepted
+        // connection being counted.
+        #[cfg(feature = "reactor")]
+        let woken = match &self.reactor_wake {
+            Some(wake) => wake.wake().is_ok(),
+            None => false,
+        };
+        #[cfg(not(feature = "reactor"))]
+        let woken = false;
+        if !woken {
+            let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        }
         self.net.begin_shutdown();
 
         if let Some(handle) = lock(&self.acceptor).take() {
@@ -1267,6 +1494,10 @@ impl Drop for RunningServer {
     fn drop(&mut self) {
         // Dropping without an explicit shutdown must not leave a listener open.
         self.shared.stopping.store(true, Ordering::Release);
+        #[cfg(feature = "reactor")]
+        if let Some(wake) = &self.reactor_wake {
+            let _ = wake.wake();
+        }
     }
 }
 

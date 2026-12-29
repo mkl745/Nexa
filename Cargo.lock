@@ -228,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "nexa-async 0.1.0",
  "nexa-net 0.1.0",
+ "nexa-reactor 0.1.0",
  "nexa-runtime-core 0.1.0",
  "nexa-tls 0.1.0",
 ]
