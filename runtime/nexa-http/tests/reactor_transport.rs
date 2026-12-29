@@ -15,8 +15,8 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use nexa_http::{
-    HttpClient, Request, Response, Router, Server, ServerConfig, ServerStats, Status, TransportKind,
-    Value,
+    HttpClient, Request, Response, Router, Server, ServerConfig, ServerStats, Status,
+    TransportKind, Value,
 };
 
 fn config(workers: usize) -> ServerConfig {
@@ -137,10 +137,7 @@ fn reactor_and_blocking_agree_on_observable_outcomes() {
     for path in ["/ok", "/json", "/big", "/missing"] {
         let expected = client.get(blocking_addr, path).expect("blocking response");
         let actual = client.get(reactor_addr, path).expect("reactor response");
-        assert_eq!(
-            actual.status, expected.status,
-            "status mismatch for {path}"
-        );
+        assert_eq!(actual.status, expected.status, "status mismatch for {path}");
         assert_eq!(
             actual.body.as_bytes(),
             expected.body.as_bytes(),
@@ -242,7 +239,10 @@ fn reactor_client_disconnect_mid_request_does_not_kill_a_worker() {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert!(served, "worker did not recover after mid-request disconnects");
+    assert!(
+        served,
+        "worker did not recover after mid-request disconnects"
+    );
     server.shutdown();
 }
 
@@ -386,7 +386,9 @@ mod reactor_ws {
         let request = format!(
             "GET /echo HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: {RFC_KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
-        stream.write_all(request.as_bytes()).expect("write handshake");
+        stream
+            .write_all(request.as_bytes())
+            .expect("write handshake");
 
         let mut buf = Vec::new();
         let mut byte = [0u8; 1];
@@ -511,10 +513,8 @@ mod reactor_tls {
         let client_config = ClientConfig::verifying("localhost").with_ca_file(&certs.cert);
         let connector = TlsConnector::new(client_config).expect("connector");
         let mut tls = connector.connect(tcp).expect("TLS handshake");
-        tls.write_all(
-            b"GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
-        .expect("write request");
+        tls.write_all(b"GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .expect("write request");
         let mut response = Vec::new();
         let mut buf = [0u8; 8192];
         loop {
