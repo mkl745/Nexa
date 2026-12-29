@@ -1047,9 +1047,7 @@ fn handle_connection(shared: &Arc<Shared>, transport: Box<dyn Transport>) {
                 }
 
                 let head_only = request.method == Method::Head;
-                let response = shared
-                    .middleware
-                    .run(request, &shared.router, &shared.cx);
+                let response = shared.middleware.run(request, &shared.router, &shared.cx);
                 served += 1;
                 shared.counters.requests.fetch_add(1, Ordering::Relaxed);
 

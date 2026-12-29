@@ -207,8 +207,7 @@ where
 // Base64 (RFC 4648), strict
 // ---------------------------------------------------------------------------
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn sextet(byte: u8) -> Option<u32> {
     match byte {
@@ -408,11 +407,17 @@ fn validate_upgrade(request: &Request, config: &WsConfig) -> Result<UpgradePlan,
         .unwrap_or_default();
     match base64_decode(key) {
         Some(bytes) if bytes.len() == 16 => {}
-        _ => return Err(bad_request("Sec-WebSocket-Key must be base64 of exactly 16 bytes")),
+        _ => {
+            return Err(bad_request(
+                "Sec-WebSocket-Key must be base64 of exactly 16 bytes",
+            ));
+        }
     }
 
     if request.headers.get_all("sec-websocket-version").len() != 1 {
-        return Err(bad_request("expected exactly one Sec-WebSocket-Version header"));
+        return Err(bad_request(
+            "expected exactly one Sec-WebSocket-Version header",
+        ));
     }
     let version = request
         .headers
@@ -428,12 +433,8 @@ fn validate_upgrade(request: &Request, config: &WsConfig) -> Result<UpgradePlan,
     let wildcard = config.allow_origins.iter().any(|origin| origin == "*");
     let origin = request.headers.get("origin").map(str::trim);
     let origin_allowed = wildcard
-        || origin.is_some_and(|origin| {
-            config
-                .allow_origins
-                .iter()
-                .any(|allowed| allowed == origin)
-        });
+        || origin
+            .is_some_and(|origin| config.allow_origins.iter().any(|allowed| allowed == origin));
     if !origin_allowed {
         return Err(HttpError::new(
             Status::FORBIDDEN,
