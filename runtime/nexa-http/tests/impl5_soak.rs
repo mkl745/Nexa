@@ -627,13 +627,21 @@ fn run_duration_soak(kind: TransportKind, certs: &TestCerts, secs: u64) -> SoakO
 
     let mut handles = Vec::new();
     for _ in 0..HTTP_THREADS {
-        let (stop, ok, err) = (Arc::clone(&stop), Arc::clone(&http_ok), Arc::clone(&http_err));
-        handles.push(thread::spawn(move || http_worker(plain_addr, stop, ok, err)));
+        let (stop, ok, err) = (
+            Arc::clone(&stop),
+            Arc::clone(&http_ok),
+            Arc::clone(&http_err),
+        );
+        handles.push(thread::spawn(move || {
+            http_worker(plain_addr, stop, ok, err)
+        }));
     }
     for _ in 0..TLS_THREADS {
         let (stop, ok, err) = (Arc::clone(&stop), Arc::clone(&tls_ok), Arc::clone(&tls_err));
         let ca = ca.clone();
-        handles.push(thread::spawn(move || tls_worker(tls_addr, ca, stop, ok, err)));
+        handles.push(thread::spawn(move || {
+            tls_worker(tls_addr, ca, stop, ok, err)
+        }));
     }
     {
         let (stop, ok, err) = (Arc::clone(&stop), Arc::clone(&ws_ok), Arc::clone(&ws_err));
@@ -719,7 +727,9 @@ fn run_duration_soak(kind: TransportKind, certs: &TestCerts, secs: u64) -> SoakO
 #[ignore = "13B-impl-5 design §7 soak: explicit opt-in; wall-clock ≥ 10 min per transport"]
 fn duration_soak_both_transports() {
     let secs = soak_secs();
-    println!("impl5 soak: per-transport duration = {secs}s (floor {SOAK_MIN_SECS}s, cap {SOAK_MAX_SECS}s)");
+    println!(
+        "impl5 soak: per-transport duration = {secs}s (floor {SOAK_MIN_SECS}s, cap {SOAK_MAX_SECS}s)"
+    );
     let certs = TestCerts::generate("soak");
     let blocking = run_duration_soak(TransportKind::Blocking, &certs, secs);
     let reactor = run_duration_soak(TransportKind::Reactor, &certs, secs);
@@ -750,9 +760,18 @@ fn duration_soak_both_transports() {
     assert_eq!(reactor.tls_err, 0, "reactor tls errors");
     assert_eq!(blocking.ws_err, 0, "blocking ws errors");
     assert_eq!(reactor.ws_err, 0, "reactor ws errors");
-    assert!(blocking.http_ok > 0 && reactor.http_ok > 0, "no http load recorded");
-    assert!(blocking.tls_ok > 0 && reactor.tls_ok > 0, "no tls load recorded");
-    assert!(blocking.ws_ok > 0 && reactor.ws_ok > 0, "no ws load recorded");
+    assert!(
+        blocking.http_ok > 0 && reactor.http_ok > 0,
+        "no http load recorded"
+    );
+    assert!(
+        blocking.tls_ok > 0 && reactor.tls_ok > 0,
+        "no tls load recorded"
+    );
+    assert!(
+        blocking.ws_ok > 0 && reactor.ws_ok > 0,
+        "no ws load recorded"
+    );
     // Zero leaked sockets: fds return to baseline (small slack for the
     // /proc sampler and ephemeral-close timing).
     assert!(
