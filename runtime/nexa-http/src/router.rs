@@ -317,7 +317,11 @@ impl Router {
             .map(|route| format!("{} {}", route.method, route.pattern))
             .collect();
         #[cfg(feature = "ws")]
-        patterns.extend(self.ws_routes.iter().map(|route| format!("WS {}", route.pattern)));
+        patterns.extend(
+            self.ws_routes
+                .iter()
+                .map(|route| format!("WS {}", route.pattern)),
+        );
         patterns
     }
 
