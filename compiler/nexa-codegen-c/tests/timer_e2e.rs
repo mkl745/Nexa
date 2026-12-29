@@ -382,7 +382,9 @@ fn timer_driver(c: &str, steps: &[(&'static str, bool)], root_render: &str) -> S
     }
     let mut out = String::from(c);
     out.push_str(PUMP_15MS);
-    out.push_str(&format!("static const step_t g_script[] = {{\n{step_lines}}};\n"));
+    out.push_str(&format!(
+        "static const step_t g_script[] = {{\n{step_lines}}};\n"
+    ));
     out.push_str(root_render);
     out.push_str("int main(void) {\n    g_steps = g_script;\n    g_nsteps = sizeof g_script / sizeof g_script[0];\n    uint64_t root = nx_ui_context_root();\n    int rc = nx_ui_run(root, render_root, NULL, NULL, 0, pump, NULL);\n    assert(rc == 0);\n    printf(\"DRIVER_OK\\n\");\n    return 0;\n}\n");
     out
@@ -390,7 +392,12 @@ fn timer_driver(c: &str, steps: &[(&'static str, bool)], root_render: &str) -> S
 
 #[test]
 fn timer_await_suspends_until_deadline_then_resumes() {
-    let c = compile_ok("timer_await", READY_AFTER_MS, RuntimeProfile::Server, Surface::Mixed);
+    let c = compile_ok(
+        "timer_await",
+        READY_AFTER_MS,
+        RuntimeProfile::Server,
+        Surface::Mixed,
+    );
     assert!(
         c.contains("nx_ui_timer_frame_create"),
         "timer runtime must be wired: missing create call\n{c}"
@@ -444,7 +451,10 @@ fn unmount_with_pending_timer_cancels_and_drops_exactly_once() {
     let src = timer_driver(&c, &steps, HOST_ROOT);
     let stdout = run_ok("timer_cancel", &src);
     assert!(stdout.contains("DRIVER_OK"), "{stdout}");
-    assert!(!stdout.contains("Ready"), "detached write must not render:\n{stdout}");
+    assert!(
+        !stdout.contains("Ready"),
+        "detached write must not render:\n{stdout}"
+    );
 }
 
 #[test]
@@ -500,8 +510,5 @@ fn core_profile_still_rejects_sleep_with_e0801() {
         Surface::Mixed,
     )
     .expect_err("core profile must reject async constructs with E0801");
-    assert!(
-        err.iter().any(|m| m.contains("E0801")),
-        "{err:?}"
-    );
+    assert!(err.iter().any(|m| m.contains("E0801")), "{err:?}");
 }

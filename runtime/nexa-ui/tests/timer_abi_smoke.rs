@@ -38,8 +38,13 @@ fn build(dir: &Path) -> (PathBuf, bool) {
     ];
     let source = manifest.join("tests/timer_embedded.c");
 
-    let sanitized: Vec<String> = base.iter().cloned()
-        .chain(["-fsanitize=address".to_string(), "-fsanitize=leak".to_string()])
+    let sanitized: Vec<String> = base
+        .iter()
+        .cloned()
+        .chain([
+            "-fsanitize=address".to_string(),
+            "-fsanitize=leak".to_string(),
+        ])
         .collect();
     let compile = Command::new(find_cc())
         .args(&sanitized)
