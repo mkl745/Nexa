@@ -146,8 +146,9 @@ typedef struct {
  * §14.1).  `env` is a runtime-owned heap copy of the generated closure
  * environment, which is what makes the representation escaping-safe. */
 typedef struct {
-    nx_ui_erased_call call; /* per-closure adapter; NULL when dead */
+    nx_ui_erased_call call; /* per-closure adapter; NULL when dead or async */
     nx_ui_erased_drop drop; /* env drop glue, or NULL (no owned fields) */
+    nx_ui_async_spawn_adapter async_spawn; /* ADR-0056 async entry; NULL for sync slots */
     void *env;              /* heap-owned environment copy, or NULL */
     size_t env_size;
     uint32_t gen;  /* advances at final release; never wraps */
@@ -2360,6 +2361,29 @@ nx_ui_event nx_ui_event_make(uint64_t target, const char *kind,
     return ev;
 }
 
+static nx_ui_hslot *nxui_hslot_try(uint64_t handle);
+
+/* Invoke the committed handler for an event, routing by slot kind
+ * (ADR-0056): async slots run on the instance task scope via
+ * nx_ui_handler_spawn with `instance_ctx`; sync slots keep the inline
+ * erased call.  `event_drop` is honored on stale handles for both paths
+ * and runs before any panic (STATE_MODEL §14.1). */
+static void nxui_handler_dispatch(uint64_t handle, void *event_ptr,
+                                  size_t event_size, uint64_t instance_ctx,
+                                  nx_ui_erased_drop event_drop) {
+    nx_ui_hslot *slot = nxui_hslot_try(handle);
+    if (slot != NULL && slot->async_spawn != NULL) {
+        nx_ui_handler_spawn(handle, event_ptr, event_size, instance_ctx,
+                            event_drop);
+        return;
+    }
+    if (event_drop != NULL) {
+        nx_ui_handler_call_with_drop(handle, event_ptr, event_size, event_drop);
+    } else {
+        nx_ui_handler_call(handle, event_ptr, event_size);
+    }
+}
+
 /* Destroy an unconsumed payload: type-specific value drop, then free the
  * dispatcher's container. */
 static void nxui_event_destroy_payload(nx_ui_event *ev) {
@@ -2378,8 +2402,10 @@ bool nx_ui_event_dispatch(nx_ui_event ev) {
      * unmounted target's event is discarded without calling the handler. */
     uint64_t handle = 0;
     bool routed = false;
+    uint64_t instance_ctx = 0;
     if (ev.kind != NULL && nxui_node_in_tree(ev.target)) {
         nx_ui_node_rec *rec = &nxui_nodes.items[ev.target - 1];
+        instance_ctx = rec->owner_ctx;
         for (size_t i = 0; i < rec->nprops; i++) {
             const nx_ui_prop *p = &rec->props[i];
             if (p->kind != NX_UIV_HANDLER || p->name == NULL ||
@@ -2408,15 +2434,13 @@ bool nx_ui_event_dispatch(nx_ui_event ev) {
         nx_panic_cstr("ui event dispatch with no payload", "<nxr-ui>", 0);
     }
     /* §14.1: the payload value's ownership transfers into the handler
-     * invocation (the closure is invoked with `E` by value);
-     * `nx_ui_handler_call_with_drop` destroys a drop-needing payload first
-     * on a stale rejection.  The dispatcher frees only its container. */
-    if (ev.payload_drop != NULL) {
-        nx_ui_handler_call_with_drop(handle, ev.payload, ev.payload_size,
-                                     ev.payload_drop);
-    } else {
-        nx_ui_handler_call(handle, ev.payload, ev.payload_size);
-    }
+     * invocation (the closure is invoked with `E` by value); the dispatch
+     * helper destroys a drop-needing payload first on a stale rejection.
+     * The dispatcher frees only its container.  An async handler
+     * (ADR-0056) spawns its frame on the instance's task scope instead of
+     * running inline. */
+    nxui_handler_dispatch(handle, ev.payload, ev.payload_size,
+                          instance_ctx, ev.payload_drop);
     nx_free(ev.payload);
     ev.payload = NULL;
     return true;
@@ -2836,6 +2860,49 @@ uint64_t nx_ui_handler_new_erased(nx_ui_erased_call call,
     }
     slot->call = call;
     slot->drop = drop_fn;
+    slot->async_spawn = NULL;
+    slot->env = copy;
+    slot->env_size = env_size;
+    slot->refs = 1;
+    slot->live = true;
+    nx_ui_href href;
+    href.idx = (uint32_t)(idx + 1);
+    href.gen = slot->gen;
+    return nx_ui_href_pack(href);
+}
+
+uint64_t nx_ui_handler_new_erased_async(nx_ui_async_spawn_adapter spawn,
+                                        nx_ui_erased_drop drop_fn,
+                                        const void *env, size_t env_size) {
+    if (spawn == NULL) {
+        nx_panic_cstr("ui handler async spawn adapter must not be null",
+                      "<nxr-ui>", 0);
+    }
+    if (env_size > 0 && env == NULL) {
+        nx_panic_cstr("ui handler new with a null environment and a nonzero size",
+                      "<nxr-ui>", 0);
+    }
+    size_t idx;
+    nx_ui_hslot *slot;
+    if (nxui_hslots.nfree > 0) {
+        idx = nxui_hslots.free_idx[--nxui_hslots.nfree];
+        slot = &nxui_hslots.items[idx];
+    } else {
+        nxui_hslots.items = nxui_grow(nxui_hslots.items, &nxui_hslots.cap,
+                                      nxui_hslots.len, sizeof(nx_ui_hslot));
+        idx = nxui_hslots.len++;
+        slot = &nxui_hslots.items[idx];
+        slot->gen = 1; /* a fresh slot starts its generation sequence */
+    }
+    /* The runtime owns the environment copy, same as the sync form. */
+    void *copy = NULL;
+    if (env_size > 0) {
+        copy = nx_alloc(env_size);
+        memcpy(copy, env, env_size);
+    }
+    slot->call = NULL; /* async slots are never invoked through the sync path */
+    slot->drop = drop_fn;
+    slot->async_spawn = spawn;
     slot->env = copy;
     slot->env_size = env_size;
     slot->refs = 1;
@@ -2864,6 +2931,15 @@ static void nxui_handler_call_impl(uint64_t handle, void *event_ptr,
         }
         nxui_handler_stale("call");
     }
+    /* Async slots are never invocable through the synchronous path; the
+     * event dispatcher routes them to nx_ui_handler_spawn (ADR-0056). */
+    if (slot->async_spawn != NULL) {
+        if (event_drop != NULL) {
+            event_drop(event_ptr);
+        }
+        nx_panic_cstr("ui handler call invoked on an async handler",
+                      "<nxr-ui>", 0);
+    }
     nx_ui_erased_call call = slot->call;
     void *env = slot->env;
     nx_ui_href href = nx_ui_href_unpack(handle);
@@ -2875,6 +2951,47 @@ static void nxui_handler_call_impl(uint64_t handle, void *event_ptr,
     /* Reacquire by index: the adapter may have grown the table.  The
      * temporary reference guarantees this slot was not reused. */
     nxui_hslot_release((size_t)href.idx - 1);
+}
+
+static void nxui_handler_spawn_impl(uint64_t handle, void *event_ptr,
+                                    size_t event_size, uint64_t instance_ctx,
+                                    nx_ui_erased_drop event_drop) {
+    nx_ui_hslot *slot = nxui_hslot_try(handle);
+    if (slot == NULL) {
+        /* §14.1: the runtime owns the event payload and must drop it with
+         * its type-specific glue before panicking. */
+        if (event_drop != NULL) {
+            event_drop(event_ptr);
+        }
+        nxui_handler_stale("spawn");
+    }
+    /* Synchronous slots are never invocable through the async path either
+     * (defense in depth; the dispatcher picks by slot kind). */
+    nx_ui_async_spawn_adapter spawn = slot->async_spawn;
+    if (spawn == NULL) {
+        if (event_drop != NULL) {
+            event_drop(event_ptr);
+        }
+        nx_panic_cstr("ui handler spawn invoked on a synchronous handler",
+                      "<nxr-ui>", 0);
+    }
+    void *env = slot->env;
+    nx_ui_href href = nx_ui_href_unpack(handle);
+    /* Temporary retain across the adapter invocation: a reentrant
+     * replace/drop from inside the adapter cannot reclaim the environment
+     * under the running call (mirrors the sync path). */
+    slot->refs += 1;
+    spawn(env, event_ptr, event_size, instance_ctx);
+    /* Reacquire by index: the adapter may have grown the table.  The
+     * temporary reference guarantees this slot was not reused. */
+    nxui_hslot_release((size_t)href.idx - 1);
+}
+
+void nx_ui_handler_spawn(uint64_t handle, void *event_ptr,
+                         size_t event_size, uint64_t instance_ctx,
+                         nx_ui_erased_drop event_drop) {
+    nxui_handler_spawn_impl(handle, event_ptr, event_size, instance_ctx,
+                            event_drop);
 }
 
 void nx_ui_handler_call(uint64_t handle, void *event_ptr, size_t event_size) {

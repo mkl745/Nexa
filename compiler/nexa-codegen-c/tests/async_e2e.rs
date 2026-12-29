@@ -702,7 +702,14 @@ pub fn main() -> () {
 }
 
 #[test]
-fn async_handler_stays_e0801_documented_limitation() {
+fn async_handler_e0801_lifted_by_impl2() {
+    // PD-32 / ADR-0056 (13C-pending-future-impl-2): the rule-H async-handler
+    // vehicle is no longer E0801 under `provides_ui()`; `ui::spawn` copies the
+    // frame and the handler task runs on the instance task scope. The async
+    // block is framed through the impl-2 vehicle lowering. Fail-before
+    // posture: this program was rejected with E0801 at the impl-2 docs-gate
+    // baseline; the vehicle boundary stays closed and is pinned by
+    // `async_block_outside_vehicle_rejected_e0801` in handler_async_e2e.rs.
     let nx = r#"
 use ui::{State, ClickEvent};
 pub component Btn() {
@@ -712,8 +719,11 @@ pub component Btn() {
     }
 }
 "#;
-    let err = emit_server_result("async_handler", nx).expect_err("async handler is out of scope");
-    assert!(err.iter().any(|m| m.contains("E0801")), "{err:?}");
+    let c = emit_server_c("async_handler", nx);
+    assert!(
+        c.contains("= nx_ui_handler_new_erased_async(_nx_handler_spawn_async_"),
+        "async handler must register through the async entry:\n{c}"
+    );
 }
 
 /// Pre-existing 9B.5a-era bug fixed alongside 9B.5b: a sync helper receiving

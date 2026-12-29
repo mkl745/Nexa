@@ -218,6 +218,19 @@ impl<'a> CEmitter<'a> {
                             "`nxr_async::sleep` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
                         );
                     }
+                    // ADR-0056 (13C-pending-future-impl-2): the async
+                    // handler path must never lower to core artifacts —
+                    // core keeps rejecting `Handler::new_async` with E0801.
+                    TerminatorKind::Call {
+                        func: Callee::Runtime(RuntimeOp::UiHandlerNewAsync),
+                        ..
+                    } if !async_supported => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            "`Handler::new_async` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -742,6 +755,78 @@ impl<'a> CEmitter<'a> {
                 )
             };
             let _ = writeln!(body, "    (void){call};");
+            let _ = writeln!(body, "}}");
+            self.helpers.push_str(&body);
+        }
+        let drop = if self.types().needs_drop(closure_ty) {
+            self.drop_fn_name(closure_ty)
+        } else {
+            "NULL".to_string()
+        };
+        Some((adapter, drop))
+    }
+
+    /// Emits the erased spawn adapter for one async rule-H handler closure
+    /// and returns its adapter name plus the optional environment dropper.
+    /// The adapter is invoked at event time with the runtime-owned
+    /// environment copy, the event payload pointer and the owning component
+    /// instance's context; it constructs the handler's future (call the
+    /// rule-H closure with the event by value) and spawns it on the
+    /// instance's task scope — never inline (ADR-0056, PD-33).
+    fn ui_async_handler_glue(
+        &mut self,
+        closure_ty: MirTyId,
+        span: Span,
+    ) -> Option<(String, String)> {
+        let cid = match *self.types().get(closure_ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "expected a closure value for Handler::new_async",
+                );
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        if cl.param_tys.len() != 1 || !matches!(self.types().get(cl.ret_ty), MirTy::Future(_)) {
+            self.err(
+                E_CODEGEN,
+                span,
+                "Handler::new_async closure must have one event parameter and return a future",
+            );
+            return None;
+        }
+        let event_ty = cl.param_tys[0];
+        let event_c_ty = self.c_ty(event_ty);
+        let fut_c = self.c_ty(cl.ret_ty);
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let adapter = format!("_nx_handler_spawn_async_{}", cid.0);
+        if self.emitted_helpers.insert(adapter.clone()) {
+            let mut body = String::new();
+            let _ = writeln!(
+                body,
+                "static void {adapter}(void *env, void *event_ptr, size_t event_size, uint64_t instance_ctx) {{"
+            );
+            let _ = writeln!(body, "    (void)event_size;");
+            let call = if cl.env_fields.is_empty() {
+                let _ = writeln!(body, "    (void)env;");
+                format!("{fname}(*({event_c_ty} *)event_ptr)")
+            } else {
+                format!(
+                    "{fname}((nx_cl_{} *)env, *({event_c_ty} *)event_ptr)",
+                    cid.0
+                )
+            };
+            let _ = writeln!(body, "    {fut_c} _fut = {call};");
+            let _ = writeln!(
+                body,
+                "    nx_ui_spawn(instance_ctx, _fut.poll, _fut.drop, _fut.frame, _fut.size);"
+            );
+            let _ = writeln!(body, "    nx_free(_fut.frame);");
             let _ = writeln!(body, "}}");
             self.helpers.push_str(&body);
         }
@@ -4338,6 +4423,28 @@ impl<'a> CEmitter<'a> {
                 let _ = writeln!(
                     self.out,
                     "    {dst} = nx_ui_handler_new_erased({adapter}, {env_drop}, {env}, {env_size});"
+                );
+            }
+            RuntimeOp::UiHandlerNewAsync => {
+                let Some((adapter, env_drop)) =
+                    self.ui_async_handler_glue(args[0].1, span)
+                else {
+                    return;
+                };
+                let closure_ty = self.c_ty(args[0].1);
+                let (env, env_size) = match *self.types().get(args[0].1) {
+                    MirTy::Closure(cid) if self.types().closure(cid).env_fields.is_empty() => {
+                        ("NULL".to_string(), "0u".to_string())
+                    }
+                    MirTy::Closure(_) => (
+                        format!("(const void *)&({})", args[0].0),
+                        format!("sizeof({closure_ty})"),
+                    ),
+                    _ => return,
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_ui_handler_new_erased_async({adapter}, {env_drop}, {env}, {env_size});"
                 );
             }
             RuntimeOp::UiHandlerClone => {

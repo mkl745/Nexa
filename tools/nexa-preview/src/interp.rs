@@ -233,6 +233,13 @@ pub trait Backend {
     /// `UiHandlerNew`: register the escaping closure, return a handle value.
     fn ui_handler_new(&mut self, closure: Rc<ClosureVal>) -> Result<Value, InterpError>;
 
+    /// `UiHandlerNewAsync` — unsupported in the TUI v1 subset.
+    fn ui_handler_new_async(&mut self, _closure: Rc<ClosureVal>) -> Result<Value, InterpError> {
+        Err(InterpError::Unsupported(
+            "Handler::new_async (async handler)".to_string(),
+        ))
+    }
+
     /// `UiHandlerCall`: invoke a handler with preview event payload bytes.
     fn ui_handler_call(&mut self, handle: u64, payload: Vec<u8>) -> Result<(), InterpError>;
 
@@ -1331,6 +1338,10 @@ impl InterpCore {
             RuntimeOp::UiHandlerNew => {
                 let a = take(&mut args, 1)?;
                 backend.ui_handler_new(closure_of(&a[0])?.clone())
+            }
+            RuntimeOp::UiHandlerNewAsync => {
+                let a = take(&mut args, 1)?;
+                backend.ui_handler_new_async(closure_of(&a[0])?.clone())
             }
             RuntimeOp::UiHandlerCall { .. } => {
                 let a = take(&mut args, 2)?;

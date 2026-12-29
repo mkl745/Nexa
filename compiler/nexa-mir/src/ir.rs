@@ -920,6 +920,12 @@ pub enum RuntimeOp {
     /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new_erased`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,
+    /// `ui::Handler::new_async(closure)` (rule H, async form; ADR-0056,
+    /// 13C-pending-future-impl-2) → `nx_ui_handler_new_erased_async`;
+    /// args = `[closure]`, dest = `Handler<E>`. The closure must return
+    /// `Future<()>`; on event fire the erased entry spawns the frame on
+    /// the owning instance's task scope instead of calling inline.
+    UiHandlerNewAsync,
     /// `handler.call(event)` invokes the erased adapter synchronously;
     /// args = `[&handler, event]`, with `event` identifying its concrete ABI type.
     UiHandlerCall { event: MirTyId },

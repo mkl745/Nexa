@@ -45,7 +45,10 @@ pub const MAX_MONO_DEPTH: usize = 64;
 /// all in the same PR; missing any of the four is a review-blocking omission
 /// (ADR-0050 §Decision 3). Adding a second registry entry without its own
 /// ADR is forbidden. The ownership rule itself is unchanged from ADR-0035.
-const DISPATCH_SITE_REGISTRY: &[(&str, &str, usize)] = &[("Handler", "new", 0)];
+const DISPATCH_SITE_REGISTRY: &[(&str, &str, usize)] = &[
+    ("Handler", "new", 0),
+    ("Handler", "new_async", 0), // ADR-0056 (13C-pending-future-impl-2)
+];
 
 /// Lowers `hir` into a monomorphized [`MirProgram`].
 ///
@@ -94,6 +97,25 @@ enum PendingFn {
         params: Vec<HirParam>,
         captures: Vec<(HirCapture, MirTyId)>,
         body: HirExpr,
+        substs: BTreeMap<u32, MirTyId>,
+        outer_fn_symbol: SymbolId,
+        depth: usize,
+        /// This closure is the rule-H argument of `ui::Handler::new_async`
+        /// (PD-34 vehicle 1): its `Future(_)` body may frame async blocks.
+        /// Set when the `Closure` expression is lowered under the elevated
+        /// `rule_h_depth` counter of a `new_async` argument.
+        rule_h: bool,
+    },
+    /// An async block framed at its lowering site (13C-pending-future-impl-2,
+    /// ADR-0056): an unparametrized `is_async` expr function. The body is a
+    /// `HirBlock` (already lowered HIR); captures arrive as by-value
+    /// arguments. Built only under the vehicle contexts recorded in PD-34
+    /// (a rule-H handler closure body, or a direct `ui::spawn` argument).
+    AsyncBlock {
+        id: MirFnId,
+        output_ty: MirTyId,
+        captures: Vec<(HirCapture, MirTyId)>,
+        body: HirBlock,
         substs: BTreeMap<u32, MirTyId>,
         outer_fn_symbol: SymbolId,
         depth: usize,
@@ -207,10 +229,26 @@ impl<'a> MonoCtx<'a> {
                     substs,
                     outer_fn_symbol,
                     depth,
+                    rule_h,
                 } => {
                     let outer = self.hir.functions[&outer_fn_symbol].clone();
                     let mut builder = FnBuilder::new(self, id, &outer, substs, depth);
+                    builder.rule_h = rule_h;
                     builder.lower_closure_body(closure_id, &params, &captures, &body);
+                    builder.finish();
+                }
+                PendingFn::AsyncBlock {
+                    id,
+                    output_ty,
+                    captures,
+                    body,
+                    substs,
+                    outer_fn_symbol,
+                    depth,
+                } => {
+                    let outer = self.hir.functions[&outer_fn_symbol].clone();
+                    let mut builder = FnBuilder::new(self, id, &outer, substs, depth);
+                    builder.lower_async_block_body(output_ty, &captures, &body);
                     builder.finish();
                 }
             }
@@ -1036,6 +1074,28 @@ struct FnBuilder<'a, 'b> {
     loops: Vec<LoopContext>,
     suspend_counter: u32,
     is_async: bool,
+    /// True when this function's return type is `Future(_)` — the rule-H
+    /// handler shape. Vehicle context for framing `AsyncBlock` children
+    /// (PD-34); the frame itself is built for the *block*, not this fn.
+    is_future_ret: bool,
+    /// True when this function is the rule-H closure of a
+    /// `Handler::new_async` argument (PD-34 vehicle 1). Type-based
+    /// `is_future_ret` alone is too wide — a `Future`-returning closure
+    /// outside `new_async` / `spawn` stays a non-vehicle (PD-34: async
+    /// closures in non-vehicle positions remain E0801).
+    rule_h: bool,
+    /// Nesting depth inside the argument list of a `ui::Handler::new_async`
+    /// call (PD-34 vehicle 1). While > 0, a `Closure` expression lowered
+    /// here is recorded as the rule-H handler closure (its `Future(_)` body
+    /// may frame async blocks). Saved and restored around argument
+    /// lowering rather than inferred at the drain site.
+    rule_h_depth: usize,
+    /// Nesting depth inside the argument list of a `ui::__spawn` call
+    /// (PD-34 vehicle 2). While > 0, an `AsyncBlock` is framed instead of
+    /// rejected. Saved and restored around argument lowering rather than
+    /// inferred at the drain site.
+    /// relying on block structure.
+    spawn_arg_depth: u32,
     /// Pending `StorageLive` + drop-flag init statements prepended to `bb0`.
     prologue: Vec<Statement>,
 }
@@ -1051,6 +1111,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         let f = &mono.program.functions[fn_id.0 as usize];
         let locals = f.locals.clone();
         let is_async = f.is_async;
+        let is_future_ret = matches!(
+            mono.program.types.get(f.locals[0].ty),
+            MirTy::Future(_)
+        );
         let mut init_state = vec![LocalInit::Uninit; locals.len()];
         for slot in init_state.iter_mut().take(f.arg_count + 1).skip(1) {
             *slot = LocalInit::Init;
@@ -1077,6 +1141,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             loops: Vec::new(),
             suspend_counter: 0,
             is_async,
+            is_future_ret,
+            rule_h: false,
+            spawn_arg_depth: 0,
+            rule_h_depth: 0,
             prologue: Vec::new(),
         }
     }
@@ -1483,6 +1551,215 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         if !self.terminated {
             let coerced = self.coerce_operand(val, val_ty, ret_ty, body.span);
             self.emit_assign_local(LocalId(0), Rvalue::Use(coerced), body.span);
+            self.pop_scope(body.span);
+            self.terminate(TerminatorKind::Return, body.span);
+        } else {
+            self.scopes.pop();
+        }
+    }
+
+    /// Lowers an `async move { … }` (or non-move) block reached in a PD-34
+    /// lowering-vehicle position: builds an unparametrized `is_async` expr
+    /// function for the block and returns a direct call to it — the call's
+    /// destination is the `Future<output>` value. Capture operands are read
+    /// from the current function's places exactly as closure construction
+    /// reads them; owned (move) captures are moved into the new frame.
+    fn lower_async_block_expr(
+        &mut self,
+        body: &HirBlock,
+        captures: &[HirCapture],
+        is_move: bool,
+        future_ty: MirTyId,
+        _future_hir_ty: HirTyId,
+        span: Span,
+    ) -> (Operand, MirTyId) {
+        let output_ty = match self.mono.program.types.get(future_ty).clone() {
+            MirTy::Future(t) => t,
+            _ => {
+                // A mismatched HIR type should be impossible after sema;
+                // keep the gate rather than frame the wrong shape.
+                let out = self.emit_rt_call(
+                    RuntimeOp::UnsupportedProfile {
+                        feature: "nxr-async".into(),
+                        symbol: "async block".into(),
+                    },
+                    Vec::new(),
+                    future_ty,
+                    span,
+                );
+                return (out, future_ty);
+            }
+        };
+        // Capture passing: `async move` (or a `move` capture) takes the
+        // capture by value; a borrowing capture passes a reference — the
+        // same rule the closure-env construction applies.
+        let mut cap_ops: Vec<Operand> = Vec::with_capacity(captures.len());
+        let mut cap_infos: Vec<(HirCapture, MirTyId)> = Vec::with_capacity(captures.len());
+        for cap in captures {
+            if let Some(place) = self.hir_to_mir.get(&cap.local).cloned() {
+                let outer_ty = self.compute_place_ty(&place);
+                if is_move || cap.by_move || (self.mono.program.types.is_copy(outer_ty) && !cap.mutable) {
+                    cap_ops.push(self.read_place(place, outer_ty, span));
+                    cap_infos.push((cap.clone(), outer_ty));
+                } else {
+                    let ref_ty = self.mono.intern_ref(outer_ty, cap.mutable);
+                    let rtmp = self.alloc_temp(ref_ty, span);
+                    self.emit_assign_local(
+                        rtmp,
+                        Rvalue::Ref {
+                            mutable: cap.mutable,
+                            place: place.clone(),
+                        },
+                        span,
+                    );
+                    cap_ops.push(self.read_place(Place::local(rtmp), ref_ty, span));
+                    cap_infos.push((cap.clone(), ref_ty));
+                }
+            } else {
+                // A capture that is not a place in the current function
+                // cannot be forwarded; keep the conservative gate.
+                let out = self.emit_rt_call(
+                    RuntimeOp::UnsupportedProfile {
+                        feature: "nxr-async".into(),
+                        symbol: "async block".into(),
+                    },
+                    Vec::new(),
+                    future_ty,
+                    span,
+                );
+                return (out, future_ty);
+            }
+        }
+
+        let call_fn = MirFnId(self.mono.program.functions.len() as u32);
+        let mangled = self.mono.alloc_mangled(format!("nx_async_block_{}", call_fn.0));
+        let mut fn_locals = Vec::new();
+        fn_locals.push(
+            self.mono
+                .make_local(LocalId(0), output_ty, None, true, None, true, span),
+        );
+        for (i, (cap, pty)) in cap_infos.iter().enumerate() {
+            let pty = *pty;
+            let _ = cap;
+            let name = self
+                .hir_locals
+                .get(cap.local.0 as usize)
+                .map(|l| l.name.clone());
+            fn_locals.push(self.mono.make_local(
+                LocalId((i + 1) as u32),
+                pty,
+                name,
+                true,
+                Some(ParamMode::Take),
+                false,
+                span,
+            ));
+        }
+        self.mono.program.functions.push(MirFn {
+            id: call_fn,
+            source_name: format!("async-block#{}", call_fn.0),
+            module_path: Vec::new(),
+            mangled_name: mangled,
+            linkage: Linkage::Internal,
+            is_entry: false,
+            is_async: true,
+            async_frame: None,
+            arg_count: cap_infos.len(),
+            locals: fn_locals,
+            blocks: Vec::new(),
+            span,
+        });
+        self.mono.pending.push_back(PendingFn::AsyncBlock {
+            id: call_fn,
+            output_ty,
+            captures: cap_infos,
+            body: body.clone(),
+            substs: self.substs.clone(),
+            outer_fn_symbol: self.hir_fn_symbol,
+            depth: self.depth + 1,
+        });
+
+        // The result travels as a `Future(output_ty)` value produced by a
+        // direct call; `emit_direct_operands_call` is the operand-based
+        // sibling of `emit_direct_call` (HIR args are already lowered).
+        self.emit_direct_operands_call(call_fn, cap_ops, future_ty, span)
+    }
+
+    /// Direct call with already-lowered operands (async-block frames are
+    /// produced from capture places read in the current function).
+    fn emit_direct_operands_call(
+        &mut self,
+        fid: MirFnId,
+        args: Vec<Operand>,
+        ret_ty: MirTyId,
+        span: Span,
+    ) -> (Operand, MirTyId) {
+        // `ret_ty` is already the full `Future(output)` type produced by
+        // calling this frame constructor; no additional wrapping.
+        let call_ret_ty = ret_ty;
+        let diverges = self.mono.program.types.is_never(call_ret_ty);
+        let dest = self.alloc_temp(call_ret_ty, span);
+        let next = (!diverges).then(|| self.new_block());
+        self.terminate(
+            TerminatorKind::Call {
+                func: Callee::Direct(fid),
+                args,
+                destination: Place::local(dest),
+                target: next,
+            },
+            span,
+        );
+        if let Some(nb) = next {
+            self.switch_to(nb);
+            self.mark_init(dest, span);
+            (
+                self.read_place(Place::local(dest), call_ret_ty, span),
+                call_ret_ty,
+            )
+        } else {
+            (
+                Operand::Constant(MirConst {
+                    ty: self.mono.never_ty,
+                    value: MirConstVal::Unit,
+                }),
+                self.mono.never_ty,
+            )
+        }
+    }
+
+    /// Body lowering for the async-block expr function produced by
+    /// [`Self::lower_async_block_expr`]: capture parameters are the block's
+    /// captured places, the block lowers to the function body, and the
+    /// suspended child machinery is built by `FnBuilder::finish` exactly as
+    /// for named async fns.
+    fn lower_async_block_body(
+        &mut self,
+        output_ty: MirTyId,
+        captures: &[(HirCapture, MirTyId)],
+        body: &HirBlock,
+    ) {
+        self.push_scope();
+        for (i, (cap, _)) in captures.iter().enumerate() {
+            let pid = LocalId((i + 1) as u32);
+            self.hir_to_mir.insert(cap.local, Place::local(pid));
+        }
+        let ret_ty = self.locals[0].ty;
+        let _ = output_ty;
+        let (val, val_ty) = self.lower_block(body, Some(ret_ty));
+        if !self.terminated {
+            if self.mono.program.types.is_unit(ret_ty) {
+                self.emit_assign_local(
+                    LocalId(0),
+                    Rvalue::Use(Operand::Constant(MirConst {
+                        ty: self.mono.unit_ty,
+                        value: MirConstVal::Unit,
+                    })),
+                    body.span,
+                );
+            } else {
+                let coerced = self.coerce_operand(val, val_ty, ret_ty, body.span);
+                self.emit_assign_local(LocalId(0), Rvalue::Use(coerced), body.span);
+            }
             self.pop_scope(body.span);
             self.terminate(TerminatorKind::Return, body.span);
         } else {
@@ -3133,18 +3410,34 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 ret_ty,
                 ..
             } => self.lower_closure_expr(params, captures, body, *ret_ty, span),
-            HirExprKind::AsyncBlock { body, .. } => {
+            HirExprKind::AsyncBlock {
+                body,
+                captures,
+                is_move,
+            } => {
                 let mty = self.mono_ty(expr.ty, span);
-                let out = self.emit_rt_call(
-                    RuntimeOp::UnsupportedProfile {
-                        feature: "nxr-async".into(),
-                        symbol: "async block".into(),
-                    },
-                    Vec::new(),
-                    mty,
-                    body.span,
-                );
-                (out, mty)
+                let rule_h_vehicle = self.is_future_ret && self.rule_h;
+                if rule_h_vehicle || self.spawn_arg_depth > 0 {
+                    // ADR-0056 (13C-pending-future-impl-2), PD-34: an async
+                    // block in a lowering-vehicle position is framed as an
+                    // `is_async` expr function and its `Future<()>` value is
+                    // produced by a direct call to that function. Everywhere
+                    // else the gate below is preserved verbatim.
+                    self.lower_async_block_expr(
+                        body, captures, *is_move, mty, expr.ty, span,
+                    )
+                } else {
+                    let out = self.emit_rt_call(
+                        RuntimeOp::UnsupportedProfile {
+                            feature: "nxr-async".into(),
+                            symbol: "async block".into(),
+                        },
+                        Vec::new(),
+                        mty,
+                        body.span,
+                    );
+                    (out, mty)
+                }
             }
             HirExprKind::Await(inner) => {
                 let (fut_op, fut_ty) = self.lower_expr(inner, None);
@@ -3296,6 +3589,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             substs: self.substs.clone(),
             outer_fn_symbol: self.hir_fn_symbol,
             depth: self.depth + 1,
+            rule_h: self.rule_h_depth > 0,
         });
 
         let tmp = self.alloc_temp(closure_ty, span);
@@ -4487,8 +4781,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             // `ui::__spawn(__ctx, future)` (9B.5b): `ui::spawn(f)` inside a
             // component body, rewritten by HIR lowering (UI_LANGUAGE §7.4).
+            // Vehicle 2 (PD-34): an async-block direct argument is framed.
             "ui::__spawn" => {
+                self.spawn_arg_depth += 1;
                 let ops = self.lower_ui_args(args);
+                self.spawn_arg_depth -= 1;
                 (
                     self.emit_rt_call(RuntimeOp::UiSpawn, ops, ret_ty, span),
                     ret_ty,
@@ -4662,6 +4959,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 self.mark_dispatch_site_closure((owner, name), &ops);
                 (
                     self.emit_rt_call(RuntimeOp::UiHandlerNew, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
+            // `ui::Handler::new_async(closure)` (rule H, async form;
+            // ADR-0056, 13C-pending-future-impl-2): same shape as `new`, but
+            // the erased entry spawns the handler frame on the owning
+            // instance's task scope instead of calling it inline.
+            ("Handler", "new_async") => {
+                self.rule_h_depth += 1;
+                let ops = self.lower_ui_args(args);
+                self.rule_h_depth -= 1;
+                self.mark_dispatch_site_closure((owner, name), &ops);
+                (
+                    self.emit_rt_call(RuntimeOp::UiHandlerNewAsync, ops, ret_ty, span),
                     ret_ty,
                 )
             }
