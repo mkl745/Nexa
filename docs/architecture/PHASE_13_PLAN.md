@@ -242,6 +242,21 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
 - **Non-goals.** No kqueue verification in-sandbox (no macOS — see §6);
   no throughput superiority claim without 13H method; no removal of
   thread-per-connection.
+- **13B closure (2026-12-29; 13B-closure session).** **Complete
+  (13B-impl-1..5 closed at 4ef362a; see `reports/PHASE_13_13B_REPORT.md`).**
+  Audit-and-handoff only — no code change by the closure session; both
+  baselines green at the closure head; frozen crates untouched; CI green
+  at `4ef362a` with observed run ids (Nexa CI `52496249547`, Release
+  Gates `52496249377`, PR runs `52496258813`/`52496258770`/`52496258865`);
+  ADR supersession (PD-28) and tier-1 inventory refresh verified on
+  disk; contract §15 primary status PASSED for the sub-milestone (root
+  causes of documented limitations in the report; phase 13 not closed).
+  13H benchmark explicitly deferred (no throughput claim has ever fired).
+  Next sub-milestone is **13C-pending-future** (13C items (1) and (4) —
+  Nexa-level pending future, now unblocked by 13B's reactor/TLS/WS, and
+  async UI handlers per STATE_MODEL §18); not started; commission
+  required (see report §12). (Additive status pointer; no technical
+  change to this section.)
 
 ### 13C — UI/UX gaps (Priority 1)
 
@@ -279,6 +294,15 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   Choreographer wiring was NOT added (host pump, out of scope); iOS not
   claimed. Evidence: `reports/PHASE_13_13C_ANIMATIONS_REPORT.md`.
   Items (1) and (4) remain pending 13B / X-29 respectively.
+- **13C-pending-future pointer (2026-12-29, 13B-closure session).**
+  With 13B complete at `4ef362a` (see `reports/PHASE_13_13B_REPORT.md`),
+  the next commission is **13C-pending-future** — items (1) Nexa-level
+  pending future (requires 13B's reactor for runtime sources; first ship
+  may be timer/I/O-bound futures only) and (4) async UI handlers
+  (`Handler::new_async`, Core `Send` classification per STATE_MODEL §18 —
+  **X-29**). Not started; owner commission required. Fences hold until
+  their item closes. (Additive pointer; no technical change to this
+  section.)
 - **Dependencies.** 13A (claim and fence state), 13B (runtime async I/O),
   owner confirmation of the DisplayList v2 bump.
 - **Exit gates.** Pending-future e2e (spawn timer → `await` → state);
