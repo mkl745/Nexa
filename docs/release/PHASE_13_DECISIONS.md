@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-25)
+# Phase 13 Owner Decisions (PD-15 … PD-28)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -403,3 +403,105 @@ re-introduce the misprint; any change to `WS_ACCEPT_GUID` or to the
   per their own commissions; PD-21 (CI feature-enablement deferred to
   impl-5) is unchanged — the `ws` feature suite remains local evidence
   only.
+
+---
+
+## PD-27 — CI feature-enablement pattern for 13B (APPROVED)
+
+**Decision (owner-approved, 2026-12-30, effective this session — 13B-impl-5).**
+PD-21 deferred `ws`, `tls` and `reactor` feature-enablement in CI to
+13B-impl-5. The owner pre-approves the **pattern** for that enablement,
+recorded here before any CI run is awaited:
+
+1. **A new opt-in CI job** (`feature-enabled-13b`, display name
+   `Feature-enabled 13B (tls, ws, reactor) — feature suites (1.100.1)`),
+   in `.github/workflows/ci.yml`, running the feature-gated suites with
+   the same pinned toolchain as the OQ-1 / 13B sessions
+   (`1.100.1`). It runs, with default features **not** touched:
+   - `cargo test -p nexa-http --features reactor`
+   - `cargo test -p nexa-http --features ws`
+   - `cargo test -p nexa-http --features tls`
+   - `cargo test -p nexa-http --features tls,ws,reactor`
+2. **Default jobs are not contaminated.** `OQ-1` (1.100.1), `MSRV floor`
+   (1.97.0), `Docs, Links & Phase 1-2 Spikes`, `Interop`, `Android 9G`
+   and `Release Gates` keep their current feature scope (default). The
+   default workspace behavior is unchanged; feature enablement is
+   additive only.
+3. **Feature-enabled job failures are real.** No `continue-on-error`,
+   no skip-on-failure, no `if: always()` swallowing. If the runner
+   lacks system OpenSSL 3, the job must fail with the exact error
+   (`TlsError::Unavailable` / linker error) — not fake green. If the
+   runner turns out to lack OpenSSL, the exact blocker is recorded in
+   the 13B-impl-5 report as a documented limitation (impl-5 may then
+   be `PASSED_WITH_DOCUMENTED_LIMITATIONS` if CI observation is the
+   only pending item); the workflow diff itself is still committed in
+   this session.
+4. **MSRV floor not widened for 13B features.** 1.97.0 remains the
+   default-features MSRV gate; the feature-enabled job uses 1.100.1
+   only (mixed feature × MSRV matrix is not in this scope).
+5. **No product code changes** in this PD's scope — workflow file and
+   docs only. `PD-21` is superseded by this PD for CI feature-enablement
+   (its deferral is consumed); `PD-21`'s recorded history stands.
+6. kqueue remains out of CI (PD-17, design-only/unverified); no macOS
+   runner is introduced. No new CI triggers, no matrix expansion beyond
+   the four feature combinations above.
+
+**Revisit criteria.** Runner image no longer ships OpenSSL 3 (job fails
+loudly; owner decides on `libssl-dev` install step vs documented
+limitation); any default-job gains feature flags (forbidden); any
+13C/13D feature requests CI enablement (separate PD).
+
+## Non-effects of this record (PD-27)
+
+- No OPEN OQ is resolved. No existing PD is amended (PD-2/PD-11/PD-14/
+  PD-18…PD-26 wording preserved verbatim). `v0.1.0-rc.1` (`9d9814b`)
+  untouched; frozen parser/sema/HIR untouched.
+- kqueue verification (PD-17) remains blocked-resource. No benchmark
+  claims (13H deferral recorded separately).
+
+---
+
+## PD-28 — ADR supersession finalization for 13B (APPROVED)
+
+**Decision (owner-approved, 2026-12-30, effective this session — 13B-impl-5).**
+ADR-0053 was Proposed → Accepted piecewise (impl-1…4). This session
+finalizes the supersession for the 13B scope exactly as follows:
+
+1. **ADR-0019 (Async I/O policy): superseded in full by ADR-0053** —
+   status line becomes `Superseded by ADR-0053 (13B; 2026-12-30)`;
+   the document is retained (never deleted) with a successor pointer.
+   Its policy statements are superseded by the ADR-0053 I/O model for
+   the 13B scope (opt-in reactor alongside mandatory blocking
+   fallback).
+2. **ADR-0018 §1 (thread-per-connection as the *only* server model):
+   superseded by ADR-0053 for §1 only** — status line carries the
+   precise supersession note; **all other sections of ADR-0018 stand
+   unchanged** (notably §2 measurement methodology).
+3. **ADR-0053: status → Accepted (full 13B scope, 2026-12-30)** —
+   the umbrella records final acceptance covering exactly the 13B
+   reactor + TLS + WebSocket slices (13B-impl-1…4) plus the impl-5
+   closure (supersession recording, SECURITY_REVIEW boundary table,
+   CI feature-enablement per PD-27, ≥10-minute soak + parity evidence).
+   Remaining recorded limitations: kqueue design-only/unverified
+   (PD-17); no data-plane reactor for TLS records (impl-4 note);
+   TLS-on-reactor out of scope; no throughput-superiority claim
+   (13H); PD-25 in-tree SHA-1 scoped to the WS handshake.
+   **Acceptance does NOT extend beyond 13B** (no 13C/13D, no
+   13B-impl-5 post-closure work, no default flip — PD-19 unchanged).
+4. **ADR index** (`docs/decisions/README.md`) updated for the three
+   status changes; no other ADR status is touched.
+5. ADR-0054 remains Accepted for impl-2 scope only (unchanged); the
+   PD-20 record stands. PD-25/PD-26 records stand.
+
+**Revisit criteria.** Any extension of acceptance beyond 13B (13C/13D
+or elsewhere); any default flip (PD-19 ADR required); any attempt to
+delete or falsify the superseded ADRs (forbidden — supersession is
+recorded, not erased).
+
+## Non-effects of this record (PD-28)
+
+- No OPEN OQ is resolved. No existing PD is amended (PD-2/PD-11/PD-14/
+  PD-18…PD-27 wording preserved verbatim). `v0.1.0-rc.1` (`9d9814b`)
+  untouched; frozen parser/sema/HIR untouched.
+- The 13B closure audit report is a separate, next owner-commissioned
+  session and is **not** authorized or produced here.
