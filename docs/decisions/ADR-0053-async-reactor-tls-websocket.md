@@ -1,6 +1,6 @@
 # ADR-0053: Async reactor + TLS termination + WebSocket — supersedes ADR-0018 §1 / ADR-0019 (Phase 13, 13B)
 
-- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **Amended 2026-12-28 by [ADR-0054](ADR-0054-tls-termination-impl2.md) / PD-20 for the TLS-termination slice only (13B-impl-2); amended 2026-12-28 by PD-22…PD-24 (13B-impl-3 session brief) and 2026-12-28 by PD-25 (13B-impl-3 continuation, option (ii)) for the WebSocket slice only (the commission's 13B-impl-3): the WS portion of this ADR (decision 7; `docs/architecture/PHASE_13_13B_DESIGN.md` §5) is accepted for 13B-impl-3 scope only. The `Sec-WebSocket-Accept` SHA-1 vehicle question is resolved by PD-25: minimal in-tree safe-Rust SHA-1 (FIPS 180-4 vectors), scoped to the WS handshake only, inventory unchanged at 97/37. 13B-impl-4 (HTTP reactor transport) and 13B-impl-5 (closure) remain unauthorized.** **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
+- **Status:** **Accepted for 13B-impl-1 scope only** (2026-12-28, owner decision per the 13B-impl-1 session brief; recorded via PD-15…PD-19 in `docs/release/PHASE_13_DECISIONS.md`). **Amended 2026-12-28 by [ADR-0054](ADR-0054-tls-termination-impl2.md) / PD-20 for the TLS-termination slice only (13B-impl-2); amended 2026-12-28 by PD-22…PD-24 (13B-impl-3 session brief) and 2026-12-28 by PD-25 (13B-impl-3 continuation, option (ii)) for the WebSocket slice only (the commission's 13B-impl-3): the WS portion of this ADR (decision 7; `docs/architecture/PHASE_13_13B_DESIGN.md` §5) is accepted for 13B-impl-3 scope only. The `Sec-WebSocket-Accept` SHA-1 vehicle question is resolved by PD-25: minimal in-tree safe-Rust SHA-1 (FIPS 180-4 vectors), scoped to the WS handshake only, inventory unchanged at 97/37. ** Amended 2026-12-29 (13B-impl-4 session brief): the HTTP reactor transport slice (decision 2's `reactor` feature in `nexa-http`; `TransportKind::{Blocking (default), Reactor}`; `ServerBuilder::with_transport`; accept→reactor→wake→worker path; §7 fallback parity) is accepted for 13B-impl-4 scope only; PD-26 (design §5.2 GUID erratum) is recorded in the same session. 13B-impl-5 (closure) remains unauthorized.** **The acceptance covers exactly the 13B-impl-1 slice: the `runtime/nexa-reactor` crate (Linux epoll), the enumerated unsafe carve-out (≤ 12 sites / +1 crate), and its inventory extension. It does NOT accept or authorize 13B-impl-2…5** (TLS termination, HTTP reactor transport, WebSocket, 13B closure/supersession recording); each of those requires its own acceptance when (and if) its session is commissioned. Until then this ADR remains the umbrella for impl-2…5 as **Proposed-derived work** with no implementation authority.
 - **Date:** 2026-12-28
 - **Related:** [ADR-0006](ADR-0006-runtime-profile-architecture.md) (profiles), [ADR-0011](ADR-0011-concurrency-model.md) (language async contract — unchanged), [ADR-0016](ADR-0016-phase-08-implementation-deviations.md) §1 (no reactor in Phase 08), [ADR-0017](ADR-0017-toolchain-policy.md) (pinned toolchain), [ADR-0018](ADR-0018-performance-and-concurrency.md) (§1 only — server model; §2 methodology stands), [ADR-0019](ADR-0019-async-io-policy.md) (superseded in full for the I/O model), [ADR-0020](ADR-0020-erased-escaping-closures.md) (stale-handle pattern reused for reactor interests), [ADR-0024](ADR-0024-render-tree-and-hybrid-presentation.md) (n/a), [ADR-0010](ADR-0010-query-based-incremental-compilation.md) (H-4 note, §7 below), [PHASE_13_PLAN.md](../architecture/PHASE_13_PLAN.md) §5.13B (normative scope).
 - **Design document:** `docs/architecture/PHASE_13_13B_DESIGN.md`.
@@ -241,6 +241,64 @@ Recorded in `docs/release/PHASE_13_DECISIONS.md`: (1) raw `extern "C"`, no
 conditions (PD-18); (5) reactor stays opt-in; thread-per-connection
 remains default; flip needs a later owner ADR + parity evidence (PD-19).
 TLS-on-reactor remains **open and out of scope for 13B closure**.
+
+## Amendment 2026-12-29 — 13B-impl-4 (HTTP reactor transport) accepted for this slice only
+
+Per the 13B-impl-4 session brief (owner-commissioned), the portion of this
+ADR covering the **HTTP server reactor integration** — design
+`PHASE_13_13B_DESIGN.md` §7 (fallback plan) and §8 row "13B-impl-2"
+(renumbered: the commission's 13B-impl-4) — is accepted **for 13B-impl-4
+scope only**. This umbrella records the acceptance; no new ADR is
+created. Binding conditions, all carried into the 13B-impl-4 report:
+
+1. **Feature:** `nexa-http` gains an off-by-default `reactor` cargo
+   feature (`reactor = ["dep:nexa-reactor"]`), exactly decision 2. No
+   other crate gains a feature. `default` stays empty.
+2. **Config surface:** `ServerBuilder::with_transport(TransportKind)`
+   with `TransportKind::{Blocking, Reactor}`; `Blocking` is the default
+   and is unchanged in behavior and code path (PD-11 / PD-19). Reactor
+   without the `reactor` feature is a **fail-closed** build error, never
+   a silent fallback. No env-var switch is added (builder switch only).
+3. **Split model (design §3.5):** one reactor thread per `Server`
+   (`nexa-http-reactor`); the reactor owns listener readiness (epoll,
+   level-triggered, `EPOLLIN | EPOLLOUT | EPOLLRDHUP` + `ERR|HUP`) and
+   the shutdown `WakeHandle`; workers (`nexa-http-worker{N}`) are
+   unchanged and execute `handle_connection` verbatim for both
+   transports. **No epoll-driven data-plane I/O** (no non-blocking
+   request reads on workers) is implemented or claimed in this slice;
+   that model, if ever wanted, needs its own design and benchmark
+   evidence (13H).
+4. **TLS / WS composition (design §4.1, §3.6, §5.5):** the reactor
+   never sees TLS records — `TlsAcceptor::accept` runs on the worker
+   under the existing socket deadlines. WebSocket connections ride the
+   same `handle_connection` worker path after the 101 upgrade. Both
+   compositions are verified locally only (feature-enabled suites);
+   **CI feature-enablement remains deferred to 13B-impl-5 (PD-21)**.
+5. **Backpressure / limits / cancellation:** the bounded connection
+   queue, `max_connections`, the rejection accounting, the graceful
+   drain and `DrainReport` are reused unchanged; reactor mode changes
+   only how accepted fds reach workers. Shutdown roused via the reactor
+   `WakeHandle` (blocking mode keeps the throwaway-connection unblock,
+   unchanged).
+6. **Unsafe:** zero new sites. `nexa-http` stays `#![forbid(unsafe_code)]`;
+   all new code is safe Rust (the fd→non-blocking fcntl happens inside
+   `nexa-reactor`'s audited boundary; accepted sockets are restored to
+   blocking mode by `nexa-net::TcpListener::try_accept`). Inventory
+   stays at **97 sites / 37 crates**; any need beyond that is
+   STOP → BLOCKED (PD-18, PD-22 pattern).
+7. **No carryover to 13B-impl-5:** impl-5 (closure: supersession
+   recording in ADR-0018/0019, SECURITY_REVIEW.md boundary table,
+   CI feature-enabled parity + benchmark evidence per its commission)
+   is **not** accepted or authorized by this amendment. PD-21 unchanged.
+8. **kqueue:** remains design-only / unverified (PD-17). Reactor mode
+   on non-Linux Unix targets fails closed (`ReactorError::UnsupportedPlatform`);
+   Windows remains `compile_error!`.
+
+**PD-26 (2026-12-29):** the design §5.2 magic-GUID erratum (RFC 6455
+§1.3 GUID `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`) is ratified; docs-only,
+recorded in `docs/release/PHASE_13_DECISIONS.md` and amended in the
+design document in the same commit. This amendment does not touch the
+WS slice's acceptance (13B-impl-3 scope).
 
 ## Consequences
 
