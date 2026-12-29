@@ -11,8 +11,9 @@
 //! * `duration_soak_both_transports` — **`#[ignore]`d by default**; the
 //!   design's ≥ 10-minute bounded-thread soak. Run explicitly with:
 //!
-//!   cargo test -p nexa-http --features tls,ws,reactor --test impl5_soak \
-//!     -- --ignored --nocapture
+//! ```text
+//! cargo test -p nexa-http --features tls,ws,reactor --test impl5_soak -- --ignored --nocapture
+//! ```
 //!
 //!   `NEXA_IMPL5_SOAK_SECS` scales the per-transport wall-clock duration
 //!   (default and floor **600** s, cap 3600 s). Mixed bounded load per
