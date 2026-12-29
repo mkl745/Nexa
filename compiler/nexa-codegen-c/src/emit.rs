@@ -4426,9 +4426,7 @@ impl<'a> CEmitter<'a> {
                 );
             }
             RuntimeOp::UiHandlerNewAsync => {
-                let Some((adapter, env_drop)) =
-                    self.ui_async_handler_glue(args[0].1, span)
-                else {
+                let Some((adapter, env_drop)) = self.ui_async_handler_glue(args[0].1, span) else {
                     return;
                 };
                 let closure_ty = self.c_ty(args[0].1);
