@@ -4404,10 +4404,7 @@ impl<'a> CEmitter<'a> {
             RuntimeOp::DurationFromMillis => {
                 if let Some((v, _)) = args.first() {
                     let rct = self.c_ty(dest_ty);
-                    let _ = writeln!(
-                        self.out,
-                        "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});"
-                    );
+                    let _ = writeln!(self.out, "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});");
                 } else {
                     self.err(
                         E_CODEGEN,
