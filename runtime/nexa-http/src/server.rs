@@ -947,10 +947,7 @@ fn enqueue_accepted(shared: &Arc<Shared>, transport: nexa_net::TcpStream) {
     #[cfg(not(feature = "tls"))]
     let boxed: ConnectionJob = ConnectionJob::Plain(Box::new(transport));
     if !shared.jobs.try_push(boxed) {
-        shared
-            .counters
-            .rejected
-            .fetch_add(1, Ordering::Relaxed);
+        shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
         shared.logger.log(
             Level::Warn,
             "connection_rejected",
