@@ -377,6 +377,27 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
 - **Non-goals.** No accessibility parity claim; no IME/x11 claim; no
   release/packaging of the artifact; no claim of feature parity with any
   commercial web framework.
+- **13D design pointer (2026-12-29, 13D-design session).**
+  `docs/architecture/PHASE_13_13D_WEB_RENDERER_DESIGN.md` records the
+  design for 13D only: Canvas 2D + DOM native-leaf overlay; a **pull**
+  (command-buffer) boundary (wasm exports safe functions; JS painter;
+  no wasm-bindgen/web-sys; **zero new crates.io deps; zero new unsafe
+  sites**; workspace `unsafe_code = "forbid"` inherited); text via
+  per-cluster Canvas `fillText` over a closed Latin/Greek/Cyrillic
+  subset with fail-closed `TextPlaceholder` otherwise (no re-shaping);
+  rAF-driven integer-ms `AnimationClock` host clock (no browser
+  animation delegates); a11y as an additive ARIA projection (no parity
+  claim); verification = node recording-shim goldens + host unit tests
+  in this environment, pixel-snapshot leg **BLOCKED-resource** (owner
+  decision required for node-canvas or Playwright in CI); wasm32
+  `wasm32-unknown-unknown` std availability **verified** (1.97.0 wheel;
+  probe build of `nexa-ui` OK; 1.100.1 wheel lacks it — CI rustup leg
+  proposed). ADRs **0058/0059/0060 Proposed** (owner acceptance needed
+  before 13D-impl-1); impl **not started**; the plan's pixel exit gate
+  is **not met** and is not rounded up. Evidence:
+  `reports/PHASE_13_13D_DESIGN_REPORT.md`. Not dependent on 13C
+  impl-3/impl-4 (deferred/unstarted). (Additive pointer; no technical
+  change to this section.)
 
 ### 13E — iOS pixel renderer (Priority 2; resource-blocked)
 
