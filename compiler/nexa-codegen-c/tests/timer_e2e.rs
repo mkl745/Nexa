@@ -423,12 +423,24 @@ fn timer_await_suspends_until_deadline_then_resumes() {
 
 #[test]
 fn unmount_with_pending_timer_cancels_and_drops_exactly_once() {
-    let c = compile_ok("timer_cancel", CANCEL_HOST, RuntimeProfile::Server, Surface::Mixed);
+    let c = compile_ok(
+        "timer_cancel",
+        CANCEL_HOST,
+        RuntimeProfile::Server,
+        Surface::Mixed,
+    );
     assert!(c.contains("nx_ui_timer_frame_create"), "{c}");
     // Frame 0: Loading; frame 1: click hide -> instance unmounts with the
     // timer pending; ASan+LSan then verify the frame is dropped exactly
     // once and nothing leaks (no polling past the deadline; cancel wins).
-    let steps = vec![("", true), ("hide", false), ("", true), ("", true), ("", true), ("", true)];
+    let steps = vec![
+        ("", true),
+        ("hide", false),
+        ("", true),
+        ("", true),
+        ("", true),
+        ("", true),
+    ];
     let src = timer_driver(&c, &steps, HOST_ROOT);
     let stdout = run_ok("timer_cancel", &src);
     assert!(stdout.contains("DRIVER_OK"), "{stdout}");
