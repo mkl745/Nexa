@@ -205,6 +205,19 @@ impl<'a> CEmitter<'a> {
                             ),
                         );
                     }
+                    // ADR-0055 (13C-pending-future-impl-1): the timer-sleep
+                    // path must never lower to core artifacts — core keeps
+                    // rejecting `nxr_async::sleep` with E0801.
+                    TerminatorKind::Call {
+                        func: Callee::Runtime(RuntimeOp::Timer),
+                        ..
+                    } if !async_supported => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            "`nxr_async::sleep` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -4387,6 +4400,31 @@ impl<'a> CEmitter<'a> {
                     "    nx_ui_hook_set_erased({c}, {kind}, {adapter}, {env_drop}, {env}, {env_size});"
                 );
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
+            RuntimeOp::DurationFromMillis => {
+                if let Some((v, _)) = args.first() {
+                    let rct = self.c_ty(dest_ty);
+                    let _ = writeln!(self.out, "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});");
+                } else {
+                    self.err(E_CODEGEN, span, "Duration::from_millis expects one u64 argument");
+                }
+            }
+            RuntimeOp::Timer => {
+                // ADR-0055 (13C-pending-future-impl-1): suspending timer child.
+                // The frame is runtime-private; `nx_ui_timer_frame_create`
+                // fills in frame/out. The cast to task_poll_fn is an ABI cast:
+                // both are `int (*)(void *, bool)` in the C ABI.
+                if args.len() != 1 {
+                    self.err(E_CODEGEN, span, "timer await child expects exactly one Duration argument");
+                } else {
+                    let d = &args[0].0;
+                    let _ = writeln!(self.out, "    {dst}.poll = (nx_ui_task_poll_fn)nx_ui_timer_poll;");
+                    let _ = writeln!(self.out, "    {dst}.drop = (nx_ui_erased_drop)nx_ui_timer_drop;");
+                    let _ = writeln!(self.out, "    {dst}.frame = NULL;");
+                    let _ = writeln!(self.out, "    {dst}.out = NULL;");
+                    let _ = writeln!(self.out, "    nx_ui_timer_frame_create((uint64_t){d}.f0, &{dst}.frame, &{dst}.out);");
+                    let _ = writeln!(self.out, "    {dst}.size = 0;");
+                }
             }
             RuntimeOp::UnsupportedProfile { .. } => {
                 self.out.push_str("    NX_UNREACHABLE();\n");

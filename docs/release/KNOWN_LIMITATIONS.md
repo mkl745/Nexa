@@ -389,6 +389,38 @@ rejected with E0801.
   a component body lowers to `ui::__spawn(__ctx, f)` (ADR-0022). Only
   `ui::spawn` is rewritten. Any other frozen-stage change needs its own record.
 
+## `nxr_async::sleep` suspension (Phase 13C-pending-future impl-1, 2026-12-29)
+
+Implemented in impl-1 (see `reports/PHASE_13_13C_PENDING_FUTURE_IMPL_1_REPORT.md`
+and ADR-0055; design `PHASE_13_13C_PENDING_FUTURE_DESIGN.md`).
+
+- **`nxr_async::sleep(d).await` suspends across turns** under the `nxr-ui` /
+  `nxr-async` profiles. The builtin lowers to a timer await child (MIR
+  `RuntimeOp::Timer`; generated C runtime-private frame via
+  `nx_ui_timer_frame_create`; poll returns PENDING until the monotonic
+  deadline, then READY; `sleep(0)` is READY on the current turn; firing is
+  quantized to pump turns, never before the deadline; cancellation polls the
+  child with `cancelled = true` (READY at once) and the frame drops exactly
+  once — verified under ASan+LSan end to end and at the C ABI). The timer path
+  has **no reactor dependency**. The `nxr-core` profile still rejects
+  `sleep` with E0801. `Handler::new_async`, async blocks, and every other
+  gate are unchanged from 9B.6b.
+- **OQ-UI-20 stays OPEN (deferral ratified, 2026-12-29).** First-class
+  async-state syntax, an implicit async initializer, or a `Future<T>` state
+  payload contract was **not** added. Enum-backed `State<T>` with
+  `Loading` / `Ready(T)` / `Failed(E)` and scoped `ui::spawn` remains the
+  specified, only supported async-state pattern (STATE_MODEL §9). Re-opening
+  requires a future commission with (a) MVP sample evidence that the enum
+  pattern fails a real requirement, (b) a concrete Compact/Pro semantics +
+  grammar proposal via freeze-lift ADRs (STATE_MODEL §9, UI_LANGUAGE §2/§3),
+  and (c) cancellation/error/`ui::run` semantics specified.
+- The 9B.6b "**No Nexa-level pending future**" bullet above is superseded
+  *for the timer path only*; its C-level suspended-cancel evidence and its
+  first-poll/cancellation facts remain accurate for every other await shape.
+  Any other use of "every Nexa-source `await` completes on its first poll"
+  in older documents refers to the pre-impl-1 state and is superseded for
+  `sleep` only.
+
 ## Async state end-to-end and the `State<T>` read fix (Phase 09 9B.6b)
 
 Verified in 9B.6b (see `reports/PHASE_09_9B6B_REPORT.md`): the Nexa-source

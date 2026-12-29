@@ -18,6 +18,62 @@
 #include "nxr_ui.h"
 #endif
 
+/* -- timer futures (13C-pending-future, ADR-0055; impl-1) ---------------- */
+
+/* Monotonic clock in milliseconds. Unix-likes use CLOCK_MONOTONIC (POSIX
+ * clock_gettime, feature-test macro visible via nxr-core.h); Windows falls
+ * back to ISO C11 timespec_get(TIME_UTC) (wall-clock; documented fallback,
+ * never used on Linux). */
+#if defined(_WIN32)
+static uint64_t nx_ui_monotonic_ms(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+#else
+static uint64_t nx_ui_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        timespec_get(&ts, TIME_UTC);
+    }
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+#endif
+
+typedef struct {
+    uint64_t deadline_ms; /* CLOCK_MONOTONIC domain */
+    uint64_t out_dummy;   /* `out` target: the unit payload read by the await */
+} nx_ui_timer_frame;
+
+/* Create an ARMED timer frame for `delay_ms`. The caller (generated C) owns
+ * the returned frame; its drop glue calls nx_ui_timer_drop and frees it. */
+void nx_ui_timer_frame_create(uint64_t delay_ms, void **frame_out, void **out_out) {
+    nx_ui_timer_frame *f = (nx_ui_timer_frame *)nx_alloc(sizeof *f);
+    if (f == NULL) {
+        nx_panic_cstr("timer frame allocation failed", "<nxr-ui>", 0);
+    }
+    f->deadline_ms = nx_ui_monotonic_ms() + delay_ms;
+    f->out_dummy = 0;
+    *frame_out = (void *)f;
+    *out_out = (void *)&f->out_dummy;
+}
+
+/* Poll the timer: READY once the monotonic deadline passed, PENDING until
+ * then; a cancelled awaiting parent sees READY immediately. */
+int nx_ui_timer_poll(void *env, bool cancelled) {
+    const nx_ui_timer_frame *t = (const nx_ui_timer_frame *)env;
+    if (env == NULL || cancelled) {
+        return NX_UI_TASK_READY;
+    }
+    return nx_ui_monotonic_ms() >= t->deadline_ms ? NX_UI_TASK_READY : NX_UI_TASK_PENDING;
+}
+
+/* Nothing is owned: no children, no payload, no registration. The caller's
+ * drop glue performs the free. */
+void nx_ui_timer_drop(void *env) {
+    (void)env;
+}
+
 /* -- arenas --------------------------------------------------------------- */
 
 typedef struct {

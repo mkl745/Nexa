@@ -1242,7 +1242,9 @@ impl InterpCore {
             | RuntimeOp::OrdinaryClone { .. }
             | RuntimeOp::MutexNew(_)
             | RuntimeOp::MutexLock(_)
-            | RuntimeOp::LockGuardGetMut(_) => Err(InterpError::Unsupported(format!("{op:?}"))),
+            | RuntimeOp::LockGuardGetMut(_)
+            | RuntimeOp::DurationFromMillis
+            | RuntimeOp::Timer => Err(InterpError::Unsupported(format!("{op:?}"))),
             RuntimeOp::UiElement { name } => {
                 let mut a = take(&mut args, 1)?;
                 let ctx = a.pop().expect("ctx");

@@ -543,6 +543,26 @@ void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
  * drained scopes, and returns the number of segments polled.  Panics when
  * called during render, schedule execution, or reentrantly. */
 size_t nx_ui_task_poll_turn(void);
+
+/* Timer futures (13C-pending-future, ADR-0055; impl-1).
+ *
+ * A Nexa-level await child that suspends until a monotonic deadline. The
+ * frame (`delay` measured in milliseconds from `CLOCK_MONOTONIC` on
+ * Unix-likes, `timespec_get(TIME_UTC)` on Windows) is entirely
+ * self-contained: each poll of the child computes readiness against the
+ * deadline, so no scope registration, timer list, or OS wake primitive is
+ * involved.  The host task turn re-polls the parent, which re-polls the
+ * child, so firing is quantized to pump ticks (never before the deadline,
+ * never more precisely than a turn — no sub-tick resolution is promised;
+ * `sleep(0)` fires on the current turn).
+ *
+ * Protocol identical to the frame protocol: `nx_ui_timer_poll` returns
+ * NX_UI_TASK_PENDING until the deadline, NX_UI_TASK_READY afterwards (or
+ * immediately on `cancelled`).  `env` is owned by the parent frame slot;
+ * codegen's future drop glue performs `drop(frame)` then frees it. */
+void nx_ui_timer_frame_create(uint64_t delay_ms, void **frame_out, void **out_out);
+int nx_ui_timer_poll(void *env, bool cancelled);
+void nx_ui_timer_drop(void *env);
 /* Live (not yet completed) tasks across all scopes. */
 size_t nx_ui_task_live_count(void);
 /* Instance scopes that are cancelled but not yet finished (detached and

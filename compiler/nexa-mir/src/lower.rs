@@ -12,8 +12,8 @@ use nexa_hir::{
     HirStmtKind, HirTy, HirTyId, HirUnaryOp,
 };
 use nexa_sema::builtins::{
-    DEF_BOX, DEF_IO_ERROR, DEF_LOCK_GUARD, DEF_MUTEX, DEF_OPTION, DEF_RANGE, DEF_RESULT,
-    DEF_SHARED, DEF_TRY_FROM_ERROR, DEF_VEC, TRAIT_DROP,
+    DEF_BOX, DEF_DURATION, DEF_IO_ERROR, DEF_LOCK_GUARD, DEF_MUTEX, DEF_OPTION, DEF_RANGE,
+    DEF_RESULT, DEF_SHARED, DEF_TRY_FROM_ERROR, DEF_VEC, TRAIT_DROP,
 };
 use nexa_sema::symbols::SymbolId;
 use nexa_sema::types::DefId;
@@ -343,14 +343,24 @@ impl<'a> MonoCtx<'a> {
             .copied()
             .zip(args.iter().copied())
             .collect();
-        let fields: Vec<AdtField> = info
-            .fields
-            .iter()
-            .map(|f| AdtField {
-                name: f.name.clone(),
-                ty: self.mono_ty(f.ty, &substs, f.span, depth + 1),
-            })
-            .collect();
+        let fields: Vec<AdtField> = if def == DEF_DURATION {
+            // ADR-0055 (13C-pending-future-impl-1): `Duration` is opaque to
+            // the language, but the timer-future lowering needs its payload.
+            // The ADT carries exactly one `u64` millisecond field; nothing
+            // else in the milestone reads it.
+            vec![AdtField {
+                name: "millis".into(),
+                ty: self.program.types.intern(MirTy::U64),
+            }]
+        } else {
+            info.fields
+                .iter()
+                .map(|f| AdtField {
+                    name: f.name.clone(),
+                    ty: self.mono_ty(f.ty, &substs, f.span, depth + 1),
+                })
+                .collect()
+        };
         let variants: Vec<AdtVariant> = info
             .variants
             .iter()
@@ -4484,6 +4494,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     ret_ty,
                 )
             }
+            // `nxr_async::sleep(duration)` (async fn; ADR-0055,
+            // 13C-pending-future-impl-1 scope only): suspending timer child.
+            "nxr_async::sleep" => {
+                let ops = self.lower_ui_args(args);
+                (
+                    self.emit_rt_call(RuntimeOp::Timer, ops, ret_ty, span),
+                    ret_ty,
+                )
+            }
             // Builtin element call head `K(__cσ, props…)` (§4.7/§9.3.2).
             p if p.starts_with("ui::") && is_builtin_element(&p["ui::".len()..]) => {
                 let ops = self.lower_ui_args(args);
@@ -4759,6 +4778,26 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let out =
                     self.emit_rt_call(RuntimeOp::IntTryFrom { src, dst }, vec![v], res_ty, span);
                 (out, res_ty)
+            }
+            // `Duration::from_millis(u64) -> Duration` (std::time; ADR-0055,
+            // 13C-pending-future-impl-1): materializes the `u64` millisecond
+            // payload directly — no allocation, no drop glue. When the call
+            // appears in argument position of a Borrow parameter, sema
+            // auto-borrows the result expression (`expr_ty` becomes
+            // `&Duration`); the payload itself is produced by value and the
+            // caller's borrow machinery (`coerce_operand`) materializes the
+            // reference, so the runtime op always writes a value-typed
+            // destination.
+            ("Duration", "from_millis") => {
+                let ops = self.lower_ui_args(args);
+                let val_ty = match self.mono.program.types.get(ret_ty).clone() {
+                    MirTy::Ref(inner) | MirTy::MutRef(inner) => inner,
+                    _ => ret_ty,
+                };
+                (
+                    self.emit_rt_call(RuntimeOp::DurationFromMillis, ops, val_ty, span),
+                    val_ty,
+                )
             }
             _ => {
                 let out = self.emit_rt_call(
