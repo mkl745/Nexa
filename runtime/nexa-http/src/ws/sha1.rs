@@ -25,7 +25,13 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
 
-    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
 
     for block in message.chunks_exact(BLOCK) {
         let mut w = [0u32; 80];

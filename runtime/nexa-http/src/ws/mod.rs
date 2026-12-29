@@ -456,11 +456,7 @@ fn validate_upgrade(request: &Request, config: &WsConfig) -> Result<UpgradePlan,
         .protocols
         .iter()
         .filter(|candidate| is_token(candidate))
-        .find(|candidate| {
-            offered
-                .iter()
-                .any(|offered| offered == candidate.as_str())
-        })
+        .find(|candidate| offered.iter().any(|offered| offered == candidate.as_str()))
         .cloned();
     if protocol.is_none() && config.require_protocol {
         return Err(bad_request(
@@ -750,13 +746,19 @@ impl<'a> WsSession<'a> {
         };
 
         if is_control && len > MAX_CONTROL_PAYLOAD as u64 {
-            return Err(FrameFailure::Protocol(1002, "control frame payload exceeds 125 bytes"));
+            return Err(FrameFailure::Protocol(
+                1002,
+                "control frame payload exceeds 125 bytes",
+            ));
         }
         if is_control && !fin {
             return Err(FrameFailure::Protocol(1002, "fragmented control frame"));
         }
         if len > self.max_frame_bytes as u64 {
-            return Err(FrameFailure::Protocol(1009, "frame payload exceeds the limit"));
+            return Err(FrameFailure::Protocol(
+                1009,
+                "frame payload exceeds the limit",
+            ));
         }
 
         let mut mask = [0u8; 4];
@@ -1021,7 +1023,6 @@ pub(crate) fn takeover(
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Unit tests
@@ -1347,7 +1348,9 @@ mod tests {
 
     #[test]
     fn peer_close_code_table() {
-        for code in [1000u16, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1014, 3000, 4999] {
+        for code in [
+            1000u16, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1014, 3000, 4999,
+        ] {
             assert!(is_valid_peer_close_code(code), "{code}");
         }
         for code in [
