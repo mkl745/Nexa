@@ -272,12 +272,35 @@ end-to-end (`reactor,tls` features).
 
 ## 10. CI at this head
 
-CI at this head: triggered by the push. **The `reactor` feature is not
-its job** — PD-21 defers CI feature-enablement (reactor included) to
-13B-impl-5; CI exercises default features only, which is exactly the
-code path the blocking default uses. Feature-enabled results in §9 are
-local evidence only. Status is recorded in the follow-up commit per the
-impl-2/impl-3 protocol (see §11).
+CI at `bc9a817` (fmt close-out round 2; implementation head `c9f0688`
+plus `6b61049`, `bc9a817`): **green** on both the push and the
+pull_request runs for that head.
+
+- `Nexa CI` — push `52484002370`, pull_request `52484008678`
+  (3m23s / 3m28s): `OQ-1 Rust Toolchain Provisioning Gate (1.100.1)`
+  **success** (fmt scoped gate, clippy `-D warnings`, build/test);
+  `MSRV floor (1.97.0)` **success** (fmt, clippy, unit+integration
+  tests — the MSRV job is the 1.97.0 evidence; no local wheel);
+  `Docs, Links & Phase 1-2 Spikes` **success**; `Interop example
+  (C, Python, Node)` **success**; `OQ-3 Android NDK r30` skipped
+  (manual / opt-in).
+- `Nexa Release Gates` — push `52484002482`, pull_request `52484008558`:
+  **success** (reproducibility, supply chain, sanitizers, SBOM).
+- `Android 9G Integration` — pull_request `52484008573`: **success**.
+
+Two fmt close-out rounds were needed after the implementation commit
+(`6b61049`, `bc9a817`): five annotation hunks in
+`tests/reactor_transport.rs` (import wrap, one-line status assert,
+multi-line `assert!`, WS handshake `write_all` chain, TLS `write_all`
+single-line call), then one in `server.rs` (`fetch_add` one-liner in the
+extracted `enqueue_accepted`). `c9f0688` (implementation) and `6b61049`
+failed fmt exactly as annotated; no behavioral change. Release Gates and
+Android were green at every commit of this slice.
+
+**The `reactor` feature is not CI's job** — PD-21 defers
+feature-enablement (reactor included) to 13B-impl-5. CI exercises
+default features, which is exactly the blocking-default code path; the
+feature-enabled results in §9 are **local evidence only**.
 
 ## 11. Commit record
 
@@ -286,8 +309,14 @@ impl-2/impl-3 protocol (see §11).
    OpenSSL SHA-1 vehicle sentence.
 2. `12ec627` — ADR-0053 amended: reactor-integration slice accepted
    for 13B-impl-4 scope only (own section + Status line); no new ADR.
-3. This commit — implementation + tests + this report.
-4. (Follow-up, if green: record CI at the report head.)
+3. `c9f0688` — implementation + tests + this report. Pushed. CI fmt
+   gate failed on six lines (annotations applied verbatim in rounds
+   1–2 below).
+4. `6b61049` — fmt close-out round 1 (5 hunks, `reactor_transport.rs`).
+   Pushed.
+5. `bc9a817` — fmt close-out round 2 (`fetch_add` one-liner,
+   `server.rs`). Pushed. **CI green at this head (§10).**
+6. This follow-up commit — records green CI (§10). Pushed.
 
 ## 12. Handoff to 13B-impl-5 (closure) — and the open owner items
 
