@@ -236,6 +236,32 @@ jobs:
       - name: Nexa exports to a plain C caller
         run: ./examples/interop/c_caller/run.sh
 
+  # PD-27 (Phase 13, 13B-impl-5): feature-enabled CI for the 13B slices.
+  # Opt-in; default jobs are untouched. Failures are real (no
+  # continue-on-error): feature-enabled suites ran locally for impl-2..4;
+  # this job makes them CI-enforced from 13B-impl-5 on. kqueue is not
+  # exercised (PD-17: design-only, unverified; no macOS runner).
+  feature-enabled-13b:
+    name: "Feature-enabled 13B (tls, ws, reactor) — feature suites (1.100.1)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: System OpenSSL 3 presence (fail loudly if absent)
+        run: |
+          ldconfig -p | grep -E "libssl\.so\.3|libcrypto\.so\.3" || { echo "::error title=feature-enabled-13b::system OpenSSL 3 not found on runner"; exit 1; }
+          openssl version
+      - name: Feature suite — reactor (1.100.1)
+        run: cargo test -p nexa-http --features reactor
+      - name: Feature suite — ws (1.100.1)
+        run: cargo test -p nexa-http --features ws
+      - name: Feature suite — tls (1.100.1)
+        run: cargo test -p nexa-http --features tls
+      - name: Feature suite — tls,ws,reactor (1.100.1)
+        run: cargo test -p nexa-http --features tls,ws,reactor
+
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
     name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)
