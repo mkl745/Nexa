@@ -44,7 +44,7 @@ const MIME = {
 
 function stage() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nxr-web-verify-"));
-  for (const file of ["index.html", "host.js", "painter.mjs", "faces.mjs"]) {
+  for (const file of ["index.html", "host.js", "painter.mjs", "faces.mjs", "events.mjs", "proxy.mjs"]) {
     fs.copyFileSync(path.join(repoRoot, "tools/web/verify", file), path.join(dir, file));
   }
   fs.copyFileSync(WASM, path.join(dir, "nxr_web.wasm"));
