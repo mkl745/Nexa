@@ -102,3 +102,7 @@ HARD GATE: every step commit carries its code/tests/docs together; the report la
 ## 11. STOP
 
 Report complete. **13D-impl-4 (a11y projection, ARIA shadow layer, focus sync, `docs/ui/WEB_RENDERER.md`, `UI_CAPABILITY_INVENTORY.md` row) and impl-5 (closure, parity smoke) were not started.** No tags moved, no PRs merged, no additional scope touched. CI at `fafb6f5` is green across all three workflows; the honest limitations are §§6/8 — the CI-only pixel posture, the local-workspace disk exhaustion, the recorded red runs, and the carried 181/179 discrepancy. Nothing here is rounded up.
+
+## Addendum (2026-12-30, post-`28381cb`): CI observed at the report head
+
+At the report head `28381cb` (report-only commit; zero code changed since `fafb6f5`), the check-runs completed: **all five runs green** — Nexa CI (push `52795054263` and `52795044579`, both: MSRV floor 1.97.0 fmt/clippy/tests, OQ-1 1.100.1 fmt/clippy/tests/doc-tests, 13D web pixel smoke (scenarios 1–13), 13D recording-shim, wasm32 build/probe), Android 9G Integration (`52795054079`), Nexa Release Gates (`52795054325` and `52795044575`). Zero failures; zero skipped beyond the by-design OQ-3 opt-in. This closes the observation loop for the report commit itself; nothing is claimed beyond `28381cb`. After this addendum commit, CI runs once more; this report makes no claims about the addendum head.
