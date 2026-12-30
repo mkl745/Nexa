@@ -97,6 +97,6 @@ HARD GATE: every step commit carries its code/tests/docs together; the report la
 
 Report complete. **13D-impl-5 (closure, parity smoke, pixel-leg final disposition) was not started.** No tags moved, no PRs merged, no additional scope touched. CI at `8be7cde`: Nexa CI and Nexa Release Gates green on both triggered workflows; the honest exceptions are recorded (Android 9G API-35 emulator-boot failure — web-irrelevant, signature-classified, not chased; no local pixel claim; no local cargo re-verification post-restart). Nothing here is rounded up.
 
-## Addendum (post-report): CI observed at the report head
+## Addendum (2026-12-30, post-`2cc49ff`): CI observed at the report head
 
-_Pending — to be appended after the report commit's CI completes; nothing in that addendum will be claimed beyond what it observes._
+At the report head `2cc49ff` (report-only commit; zero code changed since `8be7cde`), the check-runs completed: **all five runs green** — Nexa CI (`52816743553` push and `52816752893` pull_request), Nexa Release Gates (`52816743498` push and `52816752879` pull_request), **Android 9G Integration (`52816752622`) — all legs green including `API 35 Canvas pixels + 9D input (x86_64)`**. Zero failures; the only skip is the by-design OQ-3 opt-in. The Android 9G API-35 red at `8be7cde` (§6/§8) was observed **green at `2cc49ff` with zero code change**, consistent with the recorded emulator-provisioning flake signature — the earlier red remains recorded as observed, not erased, and is not now claimed to have been a code defect. This closes the observation loop for the report commit itself; nothing in this addendum claims anything beyond `2cc49ff`. (CI will run once more for this addendum commit; this report makes no claims about it.)
