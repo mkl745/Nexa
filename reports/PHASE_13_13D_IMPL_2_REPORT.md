@@ -95,3 +95,7 @@ HARD GATE: every step commit carries its code/tests/docs together; the report la
 ## 11. STOP
 
 Report complete. **13D-impl-3 (and impl-4/5) not started.** No tags moved, no PRs merged, no additional scope touched. CI at `59f38d5` is green across all three workflows and both events; the two honest limitations are the local environment flake (§8) and the CI-only posture of the pixel gate (§6) — nothing here is rounded up.
+
+## Addendum (2026-12-30, post-`e8553ab`): CI observed at the report head
+
+At the report head `e8553ab` (report-only commit; zero code changed since `59f38d5`), the check-runs completed: **all five runs green** — Nexa CI (push `52737456869`, pull_request `52737465101`), Nexa Release Gates (push `52737456851`, pull_request `52737465139`, both including the Sanitizers harnesses), Android 9G Integration (pull_request `52737465137`). Zero failures; zero skipped beyond the by-design OQ-3 opt-in. This closes the observation loop for the report commit itself; nothing is claimed beyond `e8553ab`. After this addendum commit, CI runs once more; this report makes no claims about the addendum head.
