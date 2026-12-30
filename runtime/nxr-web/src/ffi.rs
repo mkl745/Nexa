@@ -62,3 +62,28 @@ pub extern "C" fn nxr_web_error_len() -> u32 {
 pub extern "C" fn nxr_web_error_ptr() -> u32 {
     frame::last_error_ptr()
 }
+
+/// Reserve `len` bytes of the thread-local event-staging buffer for a
+/// host → engine event write (ADR-0058 amendment §1). Returns the buffer
+/// offset into linear memory, or `0` when the event does not fit (the host
+/// MUST then refuse to send; `nxr_web_dispatch_event` is fail-closed on any
+/// length it cannot use). No pointer argument crosses the boundary; the
+/// host writes at the returned offset before the next export call.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nxr_web_event_reserve(len: u32) -> u32 {
+    crate::event::event_reserve(len)
+}
+
+/// Consume the staged event (the host must have written exactly `len`
+/// bytes at the offset returned by `nxr_web_event_reserve`) — ADR-0058
+/// amendment §1. Returns the outcome code:
+/// `0` no-op · `1` consumed (dirty — host re-frames) · `2` dropped
+/// (disabled target) · `3` stale target discarded · `4` ADR-0051 bound
+/// value not writable · `5` unmapped input (e.g. Escape) · `6` error
+/// (message available via `nxr_web_error_len`/`nxr_web_error_ptr`).
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nxr_web_dispatch_event(len: u32) -> u32 {
+    crate::event::dispatch_event(len)
+}

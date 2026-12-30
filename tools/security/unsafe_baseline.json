@@ -295,7 +295,7 @@
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`epoll_create1(EPOLL_CLOEXEC)` \u2014 no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+      "note": "`epoll_create1(EPOLL_CLOEXEC)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
@@ -303,7 +303,7 @@
       "kind": "unsafe_block",
       "class": "justified",
       "disposition": "accepted",
-      "note": "`eventfd(0, EFD_CLOEXEC|EFD_NONBLOCK)` \u2014 no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
+      "note": "`eventfd(0, EFD_CLOEXEC|EFD_NONBLOCK)` — no pointer arguments; returns fd >= 0 or -1; error mapped via `io::Error::last_os_error()` before any ownership is assumed."
     },
     {
       "path": "runtime/nexa-reactor/src/sys_linux.rs",
@@ -783,7 +783,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_set_scenario \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; host pulls bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes (retained pointers / streaming with held references) \u21d2 re-classify before merge."
+      "note": "nxr_web_set_scenario — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; host pulls bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes (retained pointers / streaming with held references) ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -791,7 +791,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_frame \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; rAF-floored host milliseconds; host pulls the artifact bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_frame — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; rAF-floored host milliseconds; host pulls the artifact bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -799,7 +799,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_artifact_len \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length, transfers no unsafe data; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_artifact_len — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length, transfers no unsafe data; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -807,7 +807,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_artifact_ptr \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_artifact_ptr — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -815,7 +815,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_frame_sequence \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a monotonically increasing frame counter; no memory transferred; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_frame_sequence — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a monotonically increasing frame counter; no memory transferred; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -823,7 +823,7 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_error_len \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_error_len — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
@@ -831,7 +831,23 @@
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
-      "note": "nxr_web_error_ptr \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+      "note": "nxr_web_error_ptr — FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 74,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_event_reserve — FFI export (PD-44): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns the offset of the thread-local event-staging buffer (fixed 64 KiB, allocated once) or 0 when len is unusable; host writes the event JSON at the offset before the next export call; no pointer argument crosses; no retained pointers; consistent with nexa-ui-android + PD-40/PD-41 precedent. Revisit: host contract changes (retained pointers / streaming with held references) ⇒ re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 87,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_dispatch_event — FFI export (PD-44): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; consumes the first len bytes of the thread-local staging buffer as event JSON (click|text_edit|submit|focus|key); no pointer argument crosses; Rust reads only its own staging buffer; dispatch_input enforces ADR-0051 write-then-dispatch (ValueNotWritten ⇒ outcome 4); stale-target discard ⇒ outcome 3; disabled ⇒ outcome 2; no retained pointers; consistent with nexa-ui-android + PD-40/PD-41 precedent. Revisit: host contract changes ⇒ re-classify before merge."
     }
   ],
   "crates": {

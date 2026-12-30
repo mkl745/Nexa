@@ -27,7 +27,7 @@
 - `unsafe fn`: **1**
 - `unsafe extern "C" fn` pointer *types*: **1**
 - `unsafe impl`: **4**
-- `extern "C"` items: **19**
+- `extern "C"` items: **21**
 - Crates with `#![forbid(unsafe_code)]`: **16 / 38** (`compiler/nexa-adapter`, `compiler/nexa-agent`, `compiler/nexa-build`, `compiler/nexa-cbind`, `compiler/nexa-codegen`, `compiler/nexa-codegen-c`, `compiler/nexa-edit`, `compiler/nexa-ffi`, `compiler/nexa-lsp`, `compiler/nexa-pkg`, `compiler/nexa-plugin`, `compiler/nexa-recovery`, `runtime/nexa-async`, `runtime/nexa-http`, `runtime/nexa-net`, `runtime/nexa-runtime-core`)
 
 ## 2. Per-crate status
@@ -69,7 +69,7 @@
 | `runtime/nexa-tls` | 42 | 1 | 3 | 2 | allow |
 | `runtime/nexa-ui` | 0 | 0 | 0 | 0 | none |
 | `runtime/nexa-ui-android` | 0 | 0 | 0 | 5 | deny |
-| `runtime/nxr-web` | 0 | 0 | 0 | 7 | deny |
+| `runtime/nxr-web` | 0 | 0 | 0 | 9 | deny |
 | `tools/nexa-bench` | 0 | 0 | 0 | 0 | none |
 | `tools/nexa-preview` | 0 | 0 | 0 | 0 | none |
 
@@ -181,3 +181,5 @@
 | `runtime/nxr-web/src/ffi.rs:48` (extern_c) | bounded | accepted | nxr_web_frame_sequence — FFI export (PD-41): #[unsafe(no_mangle)] pub extern "C" fn, safe body, no unsafe operations; returns a monotonically increasing frame counter; no memory transferred; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge. |
 | `runtime/nxr-web/src/ffi.rs:55` (extern_c) | bounded | accepted | nxr_web_error_len — FFI export (PD-41): #[unsafe(no_mangle)] pub extern "C" fn, safe body, no unsafe operations; returns a length; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge. |
 | `runtime/nxr-web/src/ffi.rs:62` (extern_c) | bounded | accepted | nxr_web_error_ptr — FFI export (PD-41): #[unsafe(no_mangle)] pub extern "C" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes ⇒ re-classify before merge. |
+| `runtime/nxr-web/src/ffi.rs:74` (extern_c) | bounded | accepted | nxr_web_event_reserve — FFI export (PD-44): #[unsafe(no_mangle)] pub extern "C" fn, safe body, no unsafe operations; returns the offset of the thread-local event-staging buffer (fixed 64 KiB, allocated once) or 0 when len is unusable; host writes the event JSON at the offset before the next export call; no pointer argument crosses; no retained pointers; consistent with nexa-ui-android + PD-40/PD-41 precedent. Revisit: host contract changes (retained pointers / streaming with held references) ⇒ re-classify before merge. |
+| `runtime/nxr-web/src/ffi.rs:87` (extern_c) | bounded | accepted | nxr_web_dispatch_event — FFI export (PD-44): #[unsafe(no_mangle)] pub extern "C" fn, safe body, no unsafe operations; consumes the first len bytes of the thread-local staging buffer as event JSON (click\|text_edit\|submit\|focus\|key); no pointer argument crosses; Rust reads only its own staging buffer; dispatch_input enforces ADR-0051 write-then-dispatch (ValueNotWritten ⇒ outcome 4); stale-target discard ⇒ outcome 3; disabled ⇒ outcome 2; no retained pointers; consistent with nexa-ui-android + PD-40/PD-41 precedent. Revisit: host contract changes ⇒ re-classify before merge. |

@@ -8,8 +8,10 @@
 
 use std::cell::RefCell;
 
+use nexa_ui::layout::TextMetrics;
+
 use crate::artifact::{ArtifactError, check_metrics_id, encode_artifact, parse_and_validate};
-use crate::fixtures::{Scenario, build_scenario};
+use crate::fixtures::{Scenario, build_scenario, build_session};
 
 /// Build the canonical artifact for `scenario` at `frame_sequence`.
 ///
@@ -63,6 +65,7 @@ pub fn set_scenario(id: u32) {
             Some(scenario) => {
                 state.scenario = Some(scenario);
                 state.last_error.clear();
+                crate::event::set_session(build_session(scenario));
             }
             None => {
                 state.last_error = format!("unknown scenario id {id}");
@@ -87,8 +90,29 @@ pub fn frame(now_ms: u64) -> bool {
             state.last_error = "no scenario selected (call nxr_web_set_scenario first)".to_string();
             return false;
         };
-        match build_frame_artifact(scenario, state.sequence) {
+        let session_artifact = crate::event::with_session(|session| {
+            encode_artifact(&session.list, &session.theme, state.sequence)
+        });
+        match session_artifact
+            .map(Ok)
+            .unwrap_or_else(|| build_frame_artifact(scenario, state.sequence))
+        {
             Ok(artifact) => {
+                // Session path carries no metrics check (the list is the
+                // engine's own emission); re-check against the session's
+                // pipeline identity for parity with the static path. The
+                // static path already checked inside build_frame_artifact.
+                let metrics_ok = match crate::event::with_session(|session| {
+                    check_metrics_id(&session.pipeline.metrics_id().0, &artifact)
+                }) {
+                    Some(Ok(_)) => true,
+                    Some(Err(_)) => false,
+                    None => true,
+                };
+                if !metrics_ok {
+                    state.last_error = "frame refused: metrics id mismatch".to_string();
+                    return false;
+                }
                 // Refuse to publish an unvalidated frame even though
                 // build_frame_artifact already validated — the buffer is the
                 // boundary, so validate the exact bytes being handed out.
@@ -144,6 +168,20 @@ pub fn last_error_len() -> u32 {
 #[must_use]
 pub fn last_error_ptr() -> u32 {
     STATE.with(|state| state.borrow().last_error.as_ptr() as u32)
+}
+
+/// Set the thread-local last-error string (event boundary).
+pub(crate) fn set_last_error(message: String) {
+    STATE.with(|state| {
+        state.borrow_mut().last_error = message;
+    });
+}
+
+/// Clear the thread-local last-error string (event boundary).
+pub(crate) fn clear_last_error() {
+    STATE.with(|state| {
+        state.borrow_mut().last_error.clear();
+    });
 }
 
 /// Last error string (host-side test accessor).
