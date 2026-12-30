@@ -1004,3 +1004,23 @@ cap bookkeeping is enforced by the baseline, not by the scanner.
 **Non-effects.** `unsafe_inventory.py` byte-identical to its pre-impl-1 state;
 `test_unsafe_inventory.py` unchanged; the CI gate remains
 `unsafe_inventory.py --check` at 104/38 (PD-40).
+
+## PD-43 — nxr-web crate-local `unsafe_code` lint exception (Android precedent) — PD-40 "forbid" wording corrected (13D-impl-1 recovery)
+
+**Decision (owner-approved, 2026-12-30, 13D-impl-1 recovery commission — Option 1).** PD-40's sentence "The crate keeps `#![forbid(unsafe_code)]`; the workspace `unsafe_code = \"forbid\"` lint is unchanged" is corrected by errata: exported C-ABI symbols in edition 2024 require `#[unsafe(no_mangle)]`, an unsafe attribute that `forbid(unsafe_code)` MUST reject. CI observed the hard errors (rustc: "usage of the unsafe `no_mangle` attribute … note: the lint level is defined here → `runtime/nxr-web/src/lib.rs: #![forbid(unsafe_code)]`", once per site: `ffi.rs` lines 16/24/30/36/42/48/54); the gates "13D web — nxr-web wasm32 release build (1.100.1)" and "13D web (pixel smoke, CI-authoritative)" failed exit 101 while every other gate was green.
+
+The correction applies the Phase 09/10.5i `nexa-ui-android` precedent **byte-for-byte**, scoped to this crate only:
+
+1. crate-local `runtime/nxr-web/Cargo.toml` `[lints.rust]` with `unsafe_code = "allow"` (other workspace lints mirrored verbatim);
+2. crate-level `#![deny(unsafe_code)]` in `runtime/nxr-web/src/lib.rs`;
+3. `#[allow(unsafe_code)]` on exactly the 7 FFI export sites in `runtime/nxr-web/src/ffi.rs` (`nxr_web_set_scenario`, `nxr_web_frame`, `nxr_web_artifact_len`, `nxr_web_artifact_ptr`, `nxr_web_frame_sequence`, `nxr_web_error_len`, `nxr_web_error_ptr`).
+
+The workspace `unsafe_code = "forbid"` lint is unchanged; every other member keeps `forbid`. Zero unsafe operations are introduced — same posture as the JNI precedent (zero `unsafe {}` blocks, zero raw-pointer dereferences). `UNSAFE_INVENTORY.md` is regenerated with the `runtime/nxr-web` lint status `forbid → deny`; the forbid-class crate count becomes **16/38**; the cap stays **104/38**; the scanner (`tools/security/unsafe_inventory.py`) is unchanged.
+
+**PD-3 disposition.** The 7 FFI export sites keep their PD-41 dispositions unchanged: class bounded, disposition accepted, host pulls the bytes (frame artifact / error string) out of WASM linear memory before the next export call; no pointers retained across calls; single-threaded wasm; revisit criterion unchanged (host contract change ⇒ re-classify before merge). PD-11 preserved. PD-14 preserved. PD-2 (safe-subset wording) preserved. Only the crate-level lint level changed; the 7 site dispositions are unaffected.
+
+**Errata to PD-40 (additive; no history rewrite).** PD-40's "forbid" sentence and its sub-claim "(iii) the crate is mechanically forbidden from ever containing unsafe" were fact errors for edition 2024; the mechanism is the Android-precedent scoped exception above. All other PD-40 content stands verbatim: the cap is 104/38; the 7 sites are `extern_c` FFI export symbols with safe bodies; the cap delta is a bookkeeping correction, not a posture change; the workspace forbid is unchanged; the scanner is unchanged; no new risk admitted; no basis for any future cap extension. `tools/security/unsafe_baseline.json` updates the `crates` map entry `runtime/nxr-web: forbid → deny`; all 104 site records (including the 7) are unchanged; `--check` remains the CI gate, now with the baseline matching the detected status.
+
+**Non-effects.** No new unsafe sites (7 stay 7). No `extern "C" {}` import blocks authorized; adding one remains STOP → BLOCKED. No other crate's lint status changes (17 → 16 forbid-class). Scanner not modified; scanner refinement remains deferred as OQ-INV-01 (PD-42). No frozen parser/sema/HIR edits; no new crates.io deps (PD-7); no history rewrite; no tag changes.
+
+**Numbering note.** This record is PD-43. PD-42 remains the committed 2026-12-30 scanner-refinement deferral (OQ-INV-01, `4e08aaa`) and is untouched. The recovery commission anticipated "PD-42/PD-43"; since PD-42 was already consumed, the option-1 ratification lands as PD-43 per the additive-record convention (same pattern as PD-40's errata landing as dated additive notes rather than rewrites). The design document carries the matching additive errata at the normative lines (boundary item 1, the PD-40 amendment line, §10.2 Leg B, §11.1, §15 item 12).
