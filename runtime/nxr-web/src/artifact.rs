@@ -315,7 +315,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         {
-            return Err(structural(format!("{entry_what}.sha256 must be lowercase hex64")));
+            return Err(structural(format!(
+                "{entry_what}.sha256 must be lowercase hex64"
+            )));
         }
         let _family = expect_str(
             field("family").ok_or_else(|| structural(format!("{entry_what} missing `family`")))?,
@@ -326,7 +328,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             &format!("{entry_what}.bytes"),
         )?;
         if bytes_b64.is_empty() || !crate::faces::base64_decode_ok(bytes_b64) {
-            return Err(structural(format!("{entry_what}.bytes is not valid base64")));
+            return Err(structural(format!(
+                "{entry_what}.bytes is not valid base64"
+            )));
         }
         face_sha256s.push(sha256.to_owned());
     }
@@ -452,9 +456,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                     )));
                 }
                 let text = expect_str(
-                    field("text").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `text`"))
-                    })?,
+                    field("text")
+                        .ok_or_else(|| structural(format!("commands[{index}] missing `text`")))?,
                     &format!("commands[{index}].text"),
                 )?;
                 let text_len = text.len() as i64;
@@ -506,7 +509,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                             })?;
                         let span = expect_arr(
                             span,
-                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span"),
+                            &format!(
+                                "commands[{index}].lines[{line_index}].runs[{run_index}].span"
+                            ),
                         )?;
                         if span.len() != 2 {
                             return Err(structural(format!(
@@ -515,11 +520,15 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                         }
                         let span_start = expect_int(
                             &span[0],
-                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span[0]"),
+                            &format!(
+                                "commands[{index}].lines[{line_index}].runs[{run_index}].span[0]"
+                            ),
                         )?;
                         let span_end = expect_int(
                             &span[1],
-                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span[1]"),
+                            &format!(
+                                "commands[{index}].lines[{line_index}].runs[{run_index}].span[1]"
+                            ),
                         )?;
                         if span_start < 0 || span_end < span_start || span_end > text_len {
                             return Err(structural(format!(
