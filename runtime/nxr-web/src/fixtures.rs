@@ -537,11 +537,7 @@ fn counters() -> CounterSet {
 /// Build the arm for `scenario`. `button_label` is always `"Save"` for the
 /// impl-1/2 scenarios (committed bytes depend on it); the impl-3 input-edit
 /// scenario uses `"Go"`.
-fn build_arm(
-    scenario: Scenario,
-    pipeline: &TextPipeline,
-    counters: &CounterSet,
-) -> ArmOutput {
+fn build_arm(scenario: Scenario, pipeline: &TextPipeline, counters: &CounterSet) -> ArmOutput {
     let (button_clicks, input_calls, submit_calls, focus_calls) = (
         Rc::clone(&counters.0),
         Rc::clone(&counters.1),
