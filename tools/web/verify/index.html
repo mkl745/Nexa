@@ -3,14 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nexa web renderer — verify page (13D-impl-1)</title>
+<title>Nexa web renderer — verify page (13D-impl-2)</title>
 <!--
   Verify page for the 13D web renderer (Phase 13D, PD-36/PD-38).
   Not a release artifact (PD-6); same-origin only; no network fetches beyond
   the bundled wasm/fixture. Paints compiled-in verify scenarios built by
-  runtime/nxr-web; `?scenario=<id>` selects 1..7 (see
+  runtime/nxr-web; `?scenario=<id>` selects 1..11 (see
   runtime/nxr-web/src/fixtures.rs). Deterministic: no wall clock, no locale,
-  no randomness. NXR_WEB_END
+  no randomness. Text faces are embedded in the frame artifact and verified
+  against their SHA-256 before any glyph is painted (ADR-0060 amendment).
+  NXR_WEB_END
 -->
 <style>
   body { margin: 0; background: #202124; color: #e8eaed; font: 14px system-ui, sans-serif; display: flex; gap: 16px; padding: 16px; }

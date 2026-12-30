@@ -385,7 +385,7 @@ jobs:
           cd tests/web
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Pixel smoke (scenarios 1, 2, 6, 4)
+      - name: Pixel smoke (scenarios 1, 2, 6, 4, 8, 9, 10, 11)
         # F-02/Hygiene-2 diagnostic pattern (same as the wasm build and the
         # fmt/clippy gates): the failure tail becomes a check-run annotation
         # because log storage is not readable from all clients. Command and

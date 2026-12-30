@@ -1,15 +1,20 @@
-// 13D-impl-1 pixel smoke — CI-AUTHORITATIVE ONLY (PD-38, owner decision D3).
+// 13D-impl-2 pixel smoke — CI-AUTHORITATIVE ONLY (PD-38, owner decision D3).
 //
 // The local sandbox cannot install Playwright browsers (download hosts
 // unreachable), so this script is written for the CI job and makes no local
 // claim. It:
 //   1. stages tools/web/verify/ + the built wasm artifact into a temp dir;
 //   2. serves it over 127.0.0.1 (http; instantiateStreaming needs a MIME type);
-//   3. loads scenarios 1 (fill_rect), 2 (focus), 6 (clip), 4 (draw_text);
-//   4. asserts EXACT pixel colors at integer coordinates sampled from the
-//      committed fixture artifacts (no font rasterization is asserted);
-//   5. asserts the draw_text fail-closed diagnostic counter is visible;
-//   6. writes a GITHUB_STEP_SUMMARY section and exits non-zero on any failure.
+//   3. loads scenarios 1 (fill_rect), 2 (focus), 6 (clip), 4 (draw_text),
+//      8 (ligature), 9 (arabic rejection), 10 (devanagari rejection),
+//      11 (bidi rejection);
+//   4. asserts EXACT pixel colors at integer coordinates or whole-region
+//      flat-fill presence sampled from the committed fixture artifacts
+//      (never font rasterization — PD-38);
+//   5. asserts the fail-closed diagnostics for rejected text nodes (magenta
+//      placeholder — deterministic) and their absence for admitted ones;
+//   6. asserts the faces manifest loads (`window.__nxa_faces_loaded === 10`);
+//   7. writes a GITHUB_STEP_SUMMARY section and exits non-zero on any failure.
 //
 // Run (CI): node tools/web/pixel_check.mjs   (after playwright install)
 
@@ -37,7 +42,7 @@ const MIME = {
 
 function stage() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nxr-web-verify-"));
-  for (const file of ["index.html", "host.js", "painter.mjs"]) {
+  for (const file of ["index.html", "host.js", "painter.mjs", "faces.mjs"]) {
     fs.copyFileSync(path.join(repoRoot, "tools/web/verify", file), path.join(dir, file));
   }
   fs.copyFileSync(WASM, path.join(dir, "nxr_web.wasm"));
@@ -84,6 +89,35 @@ async function sample(page, points) {
   }, points);
 }
 
+// Count pixels exactly matching `expected` inside the rect (flat fills only;
+// never used on text — PD-38).
+async function regionCount(page, rect, expected) {
+  return page.evaluate(
+    ({ rect, expected }) => {
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+      const image = ctx.getImageData(rect.x, rect.y, rect.w, rect.h).data;
+      let count = 0;
+      for (let i = 0; i < image.length; i += 4) {
+        if (
+          image[i] === expected[0] &&
+          image[i + 1] === expected[1] &&
+          image[i + 2] === expected[2] &&
+          image[i + 3] === expected[3]
+        ) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+    { rect, expected },
+  );
+}
+
+async function diagnostics(page) {
+  return (await page.evaluate("window.__nxa_diagnostics")) ?? [];
+}
+
 function hexToRgba(v) {
   return [
     parseInt(v.slice(0, 2), 16),
@@ -114,27 +148,27 @@ async function main() {
   const browser = await chromium.launch();
   let failures = 0;
   try {
-    // Scenario 1 — fill_rect + draw_text: the draw_text fail-closed
-    // placeholder (magenta body) overpaints the button rect by contract, so
-    // the assertable painted pixel is the placeholder; the fill_rect paint
-    // itself is asserted structurally by Leg A.
+    // Scenario 1 — fill_rect + draw_text: the button label is admitted by
+    // the impl-2 text port (no placeholder); the fill_rect paint itself is
+    // asserted here (flat token present in the region), text pixels never
+    // asserted (PD-38).
     {
       const { page, errors } = await openScenario(browser, port, 1);
       const artifact = loadArtifact("fill-rect");
       const cmd = artifact.list.commands.find((c) => c.cmd === "fill_rect");
       const px = rectToPx(cmd.rect);
-      const cx = px.x + Math.floor(px.w / 2);
-      const cy = px.y + Math.floor(px.h / 2);
-      const outside = [Math.min(px.x + px.w + 4, 319), cy];
-      const [center, outer] = await sample(page, [
-        [cx, cy],
-        outside,
-      ]);
-      const MAGENTA = [255, 0, 255, 255];
-      const okCenter = JSON.stringify(center) === JSON.stringify(MAGENTA);
-      record("scenario=fill-rect: draw_text fail-closed placeholder visible at center", okCenter, `got ${center}, want ${MAGENTA}`);
+      const outside = [Math.min(px.x + px.w + 4, 319), px.y + Math.floor(px.h / 2)];
+      const [outer] = await sample(page, [outside]);
+      const fill = hexToRgba(artifact.theme[cmd.paint]);
+      const painted = await regionCount(page, px, fill);
+      record("scenario=fill-rect: fill token present in the button region", painted > 0, `${painted} px equal to ${artifact.theme[cmd.paint]}`);
       const okClear = outer[3] === 0;
       record("untouched canvas region is transparent", okClear, `alpha=${outer[3]}`);
+      const diag = await diagnostics(page);
+      const failClosed = diag.some((d) => d.kind === "draw_text_placeholder");
+      record("scenario=fill-rect: button label admitted by the text port", !failClosed, `kinds=${JSON.stringify(diag.map((d) => d.kind))}`);
+      const facesLoaded = await page.evaluate("window.__nxa_faces_loaded");
+      record("scenario=fill-rect: all 10 faces registered", facesLoaded === 10, `faces_loaded=${facesLoaded}`);
       const okErrors = errors.length === 0;
       record("no page errors (scenario=fill-rect)", okErrors, errors.join("; "));
       await page.close();
@@ -163,23 +197,59 @@ async function main() {
       const artifact = loadArtifact("clip-balance");
       const fill = artifact.list.commands.find((c) => c.cmd === "fill_rect");
       const fillPx = rectToPx(fill.rect);
-      const inside = [fillPx.x + Math.floor(fillPx.w / 2), fillPx.y + Math.floor(fillPx.h / 2)];
-      const [painted, clear] = await sample(page, [inside, [200, fillPx.y + Math.floor(fillPx.h / 2)]]);
-      const MAGENTA = [255, 0, 255, 255]; // placeholder overpaints the button rect
-      record("clip: inside pixel painted (placeholder visible)", JSON.stringify(painted) === JSON.stringify(MAGENTA), `got ${painted}`);
+      const fillToken = hexToRgba(artifact.theme[fill.paint]);
+      const paintedCount = await regionCount(page, fillPx, fillToken);
+      const [clear] = await sample(page, [[200, fillPx.y + Math.floor(fillPx.h / 2)]]);
+      record("clip: inside fill painted (button visible inside the clip)", paintedCount > 0, `${paintedCount} px equal to the fill token`);
       record("clip: pixel far outside the clip is transparent", clear[3] === 0, `alpha=${clear[3]}`);
       record("no page errors (scenario=clip)", errors.length === 0, errors.join("; "));
       await page.close();
     }
 
-    // Scenario 4 — draw_text: fail-closed placeholder diagnostic is visible;
-    // no text pixels are asserted (font rasterization is out of scope, PD-38).
+    // Scenario 4 — draw_text "Hello": admitted by the impl-2 subset port; no
+    // fail-closed diagnostic; no text pixels are asserted (PD-38).
     {
       const { page, errors } = await openScenario(browser, port, 4);
-      const diag = await page.evaluate("window.__nxa_diagnostics");
-      const kinds = (diag ?? []).map((d) => d.kind);
-      record("draw_text fail-closed diagnostic visible", kinds.includes("draw_text_placeholder"), `kinds=${JSON.stringify(kinds)}`);
+      const diag = await diagnostics(page);
+      const failClosed = diag.some((d) => d.kind === "draw_text_placeholder");
+      record("draw_text admitted (no fail-closed diagnostic)", !failClosed, `kinds=${JSON.stringify(diag.map((d) => d.kind))}`);
+      const facesLoaded = await page.evaluate("window.__nxa_faces_loaded");
+      record("draw_text: all 10 faces registered", facesLoaded === 10, `faces_loaded=${facesLoaded}`);
       record("no page errors (scenario=draw_text)", errors.length === 0, errors.join("; "));
+      await page.close();
+    }
+
+    // Scenario 8 — ligature ("office"): admitted (ffi/ffi-cluster path); no
+    // fail-closed diagnostic; rasterization not asserted (PD-38).
+    {
+      const { page, errors } = await openScenario(browser, port, 8);
+      const diag = await diagnostics(page);
+      const failClosed = diag.some((d) => d.kind === "draw_text_placeholder");
+      record("ligature admitted (no fail-closed diagnostic)", !failClosed, `kinds=${JSON.stringify(diag.map((d) => d.kind))}`);
+      record("no page errors (scenario=ligature)", errors.length === 0, errors.join("; "));
+      await page.close();
+    }
+
+    // Scenarios 9/10/11 — rejected text (Arabic RTL / Devanagari / BiDi level 1):
+    // the deterministic fail-closed placeholder (magenta) is drawn and the
+    // diagnostic counter is visible.
+    for (const [id, stem] of [
+      [9, "arabic-rejection"],
+      [10, "devanagari-placeholder"],
+      [11, "bidi-rejection"],
+    ]) {
+      const { page, errors } = await openScenario(browser, port, id);
+      const artifact = loadArtifact(`text-${stem}`);
+      const cmd = artifact.list.commands.find((c) => c.cmd === "draw_text");
+      const px = rectToPx(cmd.frame);
+      const center = [px.x + Math.floor(px.w / 2), px.y + Math.floor(px.h / 2)];
+      const [dot] = await sample(page, [center]);
+      const MAGENTA = [255, 0, 255, 255];
+      record(`rejection scenario=${stem}: placeholder visible at center`, JSON.stringify(dot) === JSON.stringify(MAGENTA), `got ${dot}, want ${MAGENTA}`);
+      const diag = await diagnostics(page);
+      const placeholder = diag.find((d) => d.kind === "draw_text_placeholder");
+      record(`rejection scenario=${stem}: diagnostic recorded (web-unsupported-script)`, Boolean(placeholder) && placeholder.reason === "web-unsupported-script", `diag=${JSON.stringify(diag)}`);
+      record(`no page errors (scenario=${stem})`, errors.length === 0, errors.join("; "));
       await page.close();
     }
   } finally {
@@ -190,7 +260,7 @@ async function main() {
 
   failures = results.filter((r) => !r.ok).length;
   const summary = [
-    "## 13D-impl-1 web pixel smoke (CI-authoritative, PD-38)",
+    "## 13D web pixel smoke (CI-authoritative, PD-38, 13D-impl-2)",
     "",
     ...results.map((r) => `- ${r.ok ? "PASS" : "FAIL"} — ${r.name}${r.detail ? ` (${r.detail})` : ""}`),
     "",

@@ -7,6 +7,7 @@
 // number comes from the artifact.
 
 import { paintFrame } from "./painter.mjs";
+import { loadArtifactFaces } from "./faces.mjs";
 
 const canvas = document.getElementById("canvas");
 const info = document.getElementById("info");
@@ -71,6 +72,17 @@ async function main() {
     return;
   }
 
+  // Faces first (10.5i posture): decode + byte-verify against the artifact's
+  // manifest, then register; any failure refuses the frame — never a
+  // substitute, never system fonts.
+  let facesLoaded = 0;
+  try {
+    facesLoaded = await loadArtifactFaces(artifact);
+  } catch (error) {
+    failVisible(error);
+    return;
+  }
+
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     failVisible(new Error("2d canvas context unavailable"));
@@ -85,12 +97,14 @@ async function main() {
 
   window.__nxa_frame_done = 1;
   window.__nxa_error = null;
+  window.__nxa_faces_loaded = facesLoaded;
   window.__nxa_command_count = result.commandCount;
   window.__nxa_diagnostics = result.diagnostics;
   window.__nxa_frame_sequence = Number(exports_.nxr_web_frame_sequence());
   setInfo(
     `scenario=${scenario} frame=${result.frame} list_version=${result.listVersion}\n` +
       `commands=${result.commandCount} ${result.widthPx}x${result.heightPx}px\n` +
+      `faces=${facesLoaded}\n` +
       `diagnostics=${result.diagnostics.length} ${JSON.stringify(result.diagnostics.map((d) => d.kind))}\n` +
       `theme=${artifact.theme_id} metrics=${artifact.list.viewport.metrics_id.slice(0, 24)}…`
   );
