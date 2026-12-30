@@ -118,11 +118,7 @@ const V2_COMMANDS: [&str; 4] = [
 
 /// Encode a frame artifact by splicing the engine's canonical list JSON.
 #[must_use]
-pub fn encode_artifact(
-    list: &DisplayList,
-    theme: &ThemeSnapshot,
-    frame_sequence: u64,
-) -> String {
+pub fn encode_artifact(list: &DisplayList, theme: &ThemeSnapshot, frame_sequence: u64) -> String {
     let mut out = String::from("{\"artifact_version\":1,\"frame\":");
     out.push_str(&frame_sequence.to_string());
     out.push_str(",\"capabilities\":");
@@ -337,7 +333,10 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
         }
 
         match name {
-            "fill_rect" | "push_clip" | "present_native_leaf" | "focus_indicator"
+            "fill_rect"
+            | "push_clip"
+            | "present_native_leaf"
+            | "focus_indicator"
             | "text_placeholder" => {
                 // All five carry a `rect` (x/y/w/h integers).
                 check_rect(
@@ -395,24 +394,21 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                 .to_owned();
                 if name == "push_transform" {
                     let _ = expect_int(
-                        field("dx").ok_or_else(|| {
-                            structural(format!("commands[{index}] missing `dx`"))
-                        })?,
+                        field("dx")
+                            .ok_or_else(|| structural(format!("commands[{index}] missing `dx`")))?,
                         &format!("commands[{index}].dx"),
                     )?;
                     let _ = expect_int(
-                        field("dy").ok_or_else(|| {
-                            structural(format!("commands[{index}] missing `dy`"))
-                        })?,
+                        field("dy")
+                            .ok_or_else(|| structural(format!("commands[{index}] missing `dy`")))?,
                         &format!("commands[{index}].dy"),
                     )?;
                     transform_stack.push(node);
                 } else {
                     let permille = expect_int(
-                        field("opacity_permille")
-                            .ok_or_else(|| {
-                                structural(format!("commands[{index}] missing `opacity_permille`"))
-                            })?,
+                        field("opacity_permille").ok_or_else(|| {
+                            structural(format!("commands[{index}] missing `opacity_permille`"))
+                        })?,
                         &format!("commands[{index}].opacity_permille"),
                     )?;
                     if !(0..=1000).contains(&permille) {
