@@ -7,10 +7,12 @@
 //   2. serves it over 127.0.0.1 (http; instantiateStreaming needs a MIME type);
 //   3. loads scenarios 1 (fill_rect), 2 (focus), 6 (clip), 4 (draw_text),
 //      8 (ligature), 9 (arabic rejection), 10 (devanagari rejection),
-//      11 (bidi rejection);
+//      11 (bidi rejection), 12 (input-edit), 13 (disabled-button);
 //   4. asserts EXACT pixel colors at integer coordinates or whole-region
 //      flat-fill presence sampled from the committed fixture artifacts
-//      (never font rasterization — PD-38);
+//      (never font rasterization — PD-38). Scenarios 12/13 additionally
+//      assert structural native-leaf facts only (proxy presence/bbox,
+//      outcome markers) — never pixels of the DOM overlay;
 //   5. asserts the fail-closed diagnostics for rejected text nodes (magenta
 //      placeholder — deterministic) and their absence for admitted ones;
 //   6. asserts the faces manifest loads (`window.__nxa_faces_loaded === 10`);
@@ -252,6 +254,87 @@ async function main() {
       record(`no page errors (scenario=${stem})`, errors.length === 0, errors.join("; "));
       await page.close();
     }
+    // Scenario 12 — input-edit: the engine presents a text_input native
+    // leaf; the host must surface it as an uncontrolled DOM <input> proxy
+    // at the engine rect (integer px). A click on the Go button yields
+    // outcome 1 (consumed/dirty) → host re-frames (frame_sequence advances).
+    {
+      const { page, errors } = await openScenario(browser, port, 12);
+      const artifact = loadArtifact("input-edit");
+      const leaf = artifact.list.commands.find((c) => c.cmd === "present_native_leaf");
+      const leafPx = rectToPx(leaf.rect);
+      // Proxy presence
+      const proxy = await page.evaluate(() => {
+        const el = document.querySelector("input.nxr-native-leaf");
+        if (!el) return null;
+        return {
+          left: el.style.left,
+          top: el.style.top,
+          width: el.style.width,
+          height: el.style.height,
+          type: el.type,
+        };
+      });
+      record("scenario=input-edit: DOM proxy present (input.nxr-native-leaf)", proxy !== null, proxy === null ? "no proxy in DOM" : `left=${proxy.left} top=${proxy.top} width=${proxy.width} height=${proxy.height} type=${proxy.type}`);
+      if (proxy !== null) {
+        record(
+          "scenario=input-edit: proxy bbox == engine rect (integer px)",
+          proxy.left === `${leafPx.x}px` && proxy.top === `${leafPx.y}px` && proxy.width === `${leafPx.w}px` && proxy.height === `${leafPx.h}px`,
+          `proxy=${proxy.left},${proxy.top},${proxy.width},${proxy.height} engine=${leafPx.x},${leafPx.y},${leafPx.w},${leafPx.h}`,
+        );
+      }
+      // Outcome marker: click the Go button center; outcome 1 ⇒ re-frame.
+      const fill = artifact.list.commands.find((c) => c.cmd === "fill_rect");
+      const fillPx = rectToPx(fill.rect);
+      const canvasBox = await page.locator("#canvas").boundingBox();
+      const before = await page.evaluate("window.__nxa_frame_sequence");
+      await page.mouse.click(canvasBox.x + fillPx.x + Math.floor(fillPx.w / 2), canvasBox.y + fillPx.y + Math.floor(fillPx.h / 2));
+      await page.waitForFunction("window.__nxa_outcomes.length >= 1", null, { timeout: 10000 });
+      const outcomes = await page.evaluate("window.__nxa_outcomes");
+      record(
+        "scenario=input-edit: Go click consumed (outcome 1)",
+        Array.isArray(outcomes) && outcomes.includes(1),
+        `outcomes=${JSON.stringify(outcomes)}`,
+      );
+      await page.waitForFunction(`window.__nxa_frame_sequence >= ${Number(before) + 1}`, null, { timeout: 10000 });
+      const after = await page.evaluate("window.__nxa_frame_sequence");
+      record(
+        "scenario=input-edit: outcome 1 triggered a host re-frame",
+        Number(after) >= Number(before) + 1,
+        `frame_sequence ${before} -> ${after}`,
+      );
+      record("no page errors (scenario=input-edit)", errors.length === 0, errors.join("; "));
+      record("no structural error (scenario=input-edit)", (await page.evaluate("window.__nxa_error")) === null, String(await page.evaluate("window.__nxa_error")));
+      await page.close();
+    }
+
+    // Scenario 13 — disabled-button: a click on the disabled button is
+    // dropped by the engine (outcome 2, no re-frame, no dispatch).
+    {
+      const { page, errors } = await openScenario(browser, port, 13);
+      const artifact = loadArtifact("disabled-button");
+      const fill = artifact.list.commands.find((c) => c.cmd === "fill_rect");
+      const fillPx = rectToPx(fill.rect);
+      const canvasBox = await page.locator("#canvas").boundingBox();
+      const before = await page.evaluate("window.__nxa_frame_sequence");
+      await page.mouse.click(canvasBox.x + fillPx.x + Math.floor(fillPx.w / 2), canvasBox.y + fillPx.y + Math.floor(fillPx.h / 2));
+      await page.waitForFunction("window.__nxa_outcomes.length >= 1", null, { timeout: 10000 });
+      const outcomes = await page.evaluate("window.__nxa_outcomes");
+      record(
+        "scenario=disabled-button: click dropped (outcome 2)",
+        Array.isArray(outcomes) && outcomes.includes(2),
+        `outcomes=${JSON.stringify(outcomes)}`,
+      );
+      const after = await page.evaluate("window.__nxa_frame_sequence");
+      record(
+        "scenario=disabled-button: dropped click did not re-frame",
+        Number(after) === Number(before),
+        `frame_sequence ${before} -> ${after}`,
+      );
+      record("no page errors (scenario=disabled-button)", errors.length === 0, errors.join("; "));
+      record("no structural error (scenario=disabled-button)", (await page.evaluate("window.__nxa_error")) === null, String(await page.evaluate("window.__nxa_error")));
+      await page.close();
+    }
   } finally {
     await browser.close();
     server.close();
@@ -260,7 +343,7 @@ async function main() {
 
   failures = results.filter((r) => !r.ok).length;
   const summary = [
-    "## 13D web pixel smoke (CI-authoritative, PD-38, 13D-impl-2)",
+    "## 13D web pixel smoke (CI-authoritative, PD-38, 13D-impl-3)",
     "",
     ...results.map((r) => `- ${r.ok ? "PASS" : "FAIL"} — ${r.name}${r.detail ? ` (${r.detail})` : ""}`),
     "",

@@ -18,6 +18,15 @@
 //    placeholder (reason `web-unsupported-script`) + a diagnostic counter;
 //  * a missing/unknown theme token refuses the frame (10.5i posture);
 //  * `measureText` is never consulted.
+//
+// 13D-impl-3 (ADR-0058 amendment): `present_native_leaf` with `slot_kind ==
+// "text_input"` ensures a host-owned uncontrolled <input> DOM proxy at the
+// engine rect (integer px) via `options.nativeLeaves` (a manager with
+// `ensure(leaf)` + `sync(presentedNodes)`); host failure refuses the frame
+// ([structural-error]). Any other `slot_kind` renders a labelled placeholder
+// (magenta body + outline) and counts a `native_slot_unsupported`
+// diagnostic — never silently dropped, never painted as engine pixels.
+// The engine owns geometry; the host owns editing mechanics (RND-R-11).
 
 export const PLACEHOLDER_FILL = "#ff00ff";
 export const PLACEHOLDER_OUTLINE = "#000000";
@@ -277,6 +286,9 @@ export function paintFrame(ctx, artifact, options = {}) {
     return `#${value}`;
   };
 
+  const nativeLeaves = options.nativeLeaves ?? null;
+  const presentedNativeLeaves = [];
+
   const list = requireObject(artifact.list, "list");
   if (list.list_version !== 1 && list.list_version !== 2) {
     throw new Error(`[structural-error] list_version ${JSON.stringify(list.list_version)} not supported`);
@@ -417,18 +429,38 @@ export function paintFrame(ctx, artifact, options = {}) {
         break;
       }
       case "present_native_leaf": {
-        // impl-1 fail-closed: the DOM native-leaf proxy is 13D-impl-3.
-        const rect = rectLuToPx(cmd.rect);
-        if (theme["outline"] === undefined) {
-          throw new Error("[structural-error] present_native_leaf: `outline` theme token is not resolved in the artifact");
+        // 13D-impl-3: validate kind + rect, then either ensure the host
+        // proxy (v0.1 kind: text_input) or fail closed with a labelled
+        // placeholder + counted diagnostic (any other kind).
+        requireObject(cmd.rect, "present_native_leaf rect");
+        const kind = cmd.slot_kind;
+        if (typeof kind !== "string" || kind.length === 0) {
+          throw new Error("[structural-error] present_native_leaf: slot_kind must be a non-empty string");
         }
-        const t = Math.max(1, luToPxEdge(64));
-        ctx.fillStyle = `#${theme["outline"]}`;
-        ctx.fillRect(rect.x, rect.y, rect.w, t);
-        ctx.fillRect(rect.x, rect.y + rect.h - t, rect.w, t);
-        ctx.fillRect(rect.x, rect.y + t, t, rect.h - 2 * t);
-        ctx.fillRect(rect.x + rect.w - t, rect.y + t, t, rect.h - 2 * t);
-        note({ kind: "native_slot_fail_closed", node: cmd.node, slot_kind: cmd.slot_kind });
+        for (const [axis, value] of Object.entries(cmd.rect)) {
+          if (!Number.isInteger(value) || value < 0) {
+            throw new Error(`[structural-error] present_native_leaf: rect ${axis} must be a non-negative integer LU, got ${JSON.stringify(value)}`);
+          }
+        }
+        const node = cmd.node;
+        if (typeof node !== "string" || node.length === 0) {
+          throw new Error("[structural-error] present_native_leaf: node must be a non-empty string");
+        }
+        const rect = rectLuToPx(cmd.rect);
+        if (kind !== "text_input") {
+          const d = drawPlaceholder(ctx, rect, "native_slot_unsupported", `slot_kind ${JSON.stringify(kind)} not supported in v0.1`);
+          note({ ...d, node, slot_kind: kind });
+          break;
+        }
+        if (nativeLeaves === null || typeof nativeLeaves.ensure !== "function") {
+          throw new Error("[structural-error] present_native_leaf: no native-leaf manager installed — frame refused");
+        }
+        try {
+          nativeLeaves.ensure({ node, slotKind: kind, rect });
+        } catch (error) {
+          throw new Error(`[structural-error] present_native_leaf: proxy establish failed for ${node}: ${error && error.message ? error.message : error}`);
+        }
+        presentedNativeLeaves.push(node);
         break;
       }
       case "focus_indicator": {
@@ -448,6 +480,13 @@ export function paintFrame(ctx, artifact, options = {}) {
 
   if (alphaStack.length !== 1 || scopeDepth !== 0) {
     throw new Error("[structural-error] unbalanced scopes at end of command stream");
+  }
+  if (nativeLeaves !== null && typeof nativeLeaves.sync === "function") {
+    try {
+      nativeLeaves.sync(presentedNativeLeaves);
+    } catch (error) {
+      throw new Error(`[structural-error] present_native_leaf: proxy sync failed: ${error && error.message ? error.message : error}`);
+    }
   }
   ctx.restore();
 

@@ -349,7 +349,7 @@ jobs:
       - name: Leg A — painter vs committed fixtures
         run: |
           node --version
-          cd tests/web && node --test painter.test.mjs
+          cd tests/web && node --test painter.test.mjs events.test.mjs proxy.test.mjs
 
   # PD-38 (Phase 13, 13D-impl-1, D3): pixel smoke CI-AUTHORITATIVE via
   # Playwright + headless Chromium (npm installs are impossible in the
@@ -385,7 +385,7 @@ jobs:
           cd tests/web
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Pixel smoke (scenarios 1, 2, 6, 4, 8, 9, 10, 11)
+      - name: Pixel smoke (scenarios 1, 2, 6, 4, 8, 9, 10, 11, 12, 13)
         # F-02/Hygiene-2 diagnostic pattern (same as the wasm build and the
         # fmt/clippy gates): the failure tail becomes a check-run annotation
         # because log storage is not readable from all clients. Command and

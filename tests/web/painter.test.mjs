@@ -14,10 +14,37 @@ const fixture = (stem) =>
   JSON.parse(readFileSync(path.join(here, "fixtures", `${stem}.json`), "utf8"));
 
 function paint(artifact) {
+  // Default: recording native-leaf manager installed (input-edit requires
+  // one; everything else never calls it).
   const canvas = new RecordingCanvas();
-  const result = paintFrame(canvas, artifact, { diagnostics: [] });
-  return { canvas, result };
+  const rec = recordingManager();
+  const result = paintFrame(canvas, artifact, { diagnostics: [], nativeLeaves: rec.manager });
+  return { canvas, result, rec };
 }
+
+// Recording native-leaf manager (a DomNativeLeafManager stand-in): the
+// impl-3 contract is exercised without a DOM.
+function recordingManager(impl) {
+  const calls = { ensure: [], sync: [] };
+  const manager = {
+    ensure(leaf) {
+      calls.ensure.push(leaf);
+      if (impl && impl.ensure) impl.ensure(leaf);
+    },
+    sync(presented) {
+      calls.sync.push([...presented]);
+      if (impl && impl.sync) impl.sync(presented);
+    },
+  };
+  return { manager, calls };
+}
+
+const nativeLeavesPaint = (artifact, impl) => {
+  const canvas = new RecordingCanvas();
+  const rec = recordingManager(impl);
+  const result = paintFrame(canvas, artifact, { diagnostics: [], nativeLeaves: rec.manager });
+  return { canvas, result, rec };
+};
 
 const fillRects = (canvas) => canvas.ops.filter((op) => op[0] === "fillRect");
 
@@ -96,16 +123,70 @@ test("draw-text: admitted run draws per cluster at engine positions", () => {
   assert.deepEqual(result.diagnostics, []);
 });
 
-test("native-slot: fail-closed diagnostic + outline placeholder, no DOM proxy", () => {
+test("native-slot: text_input leaf is presented to the host proxy manager", () => {
   const artifact = fixture("native-slot");
-  const { canvas, result } = paint(artifact);
-  const kinds = result.diagnostics.map((d) => d.kind);
-  assert.deepEqual(kinds, ["native_slot_fail_closed"]);
-  assert.equal(result.diagnostics[0].slot_kind, "text_input");
-  const outlineOps = fillRects(canvas);
-  assert.equal(outlineOps.length, 4);
-  // No fillText, no crash: the frame refuses the leaf, not the user.
+  const cmd = artifact.list.commands.find((c) => c.cmd === "present_native_leaf");
+  const { canvas, result, rec } = nativeLeavesPaint(artifact);
+  // No canvas pixels for the leaf itself; no fail-closed diagnostic.
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(rec.calls.ensure.length, 1);
+  assert.equal(rec.calls.ensure[0].node, cmd.node);
+  assert.equal(rec.calls.ensure[0].slotKind, "text_input");
+  assert.deepEqual(rec.calls.ensure[0].rect, rectLuToPx(cmd.rect));
+  // The manager learns which leaves are still presented (stale-proxy removal).
+  assert.deepEqual(rec.calls.sync, [[cmd.node]]);
+  // Nothing drawn for the leaf: the host owns editing mechanics (RND-R-11).
   assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+});
+
+test("native-slot: unsupported kind renders labelled placeholder + counted diagnostic", () => {
+  const artifact = fixture("native-slot");
+  const cmd = artifact.list.commands.find((c) => c.cmd === "present_native_leaf");
+  cmd.slot_kind = "secret_field";
+  const { canvas, result, rec } = nativeLeavesPaint(artifact);
+  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["native_slot_unsupported"]);
+  assert.equal(result.diagnostics[0].slot_kind, "secret_field");
+  // Magenta body + 4 black outline bars, like the text placeholder precedent.
+  const fills = fillRects(canvas);
+  assert.equal(fills.length, 5);
+  assert.equal(fills[0][5], PLACEHOLDER_FILL);
+  // No proxy was established for the unsupported kind.
+  assert.equal(rec.calls.ensure.length, 0);
+});
+
+test("native-slot: host proxy failure refuses the frame (hard diagnostic)", () => {
+  const artifact = fixture("native-slot");
+  assert.throws(
+    () => nativeLeavesPaint(artifact, { ensure: () => { throw new Error("appendChild failed"); } }),
+    /\[structural-error\] present_native_leaf: proxy establish failed/,
+  );
+});
+
+test("native-slot: missing manager refuses the frame (fail-closed)", () => {
+  const artifact = fixture("native-slot");
+  const canvas = new RecordingCanvas();
+  assert.throws(
+    () => paintFrame(canvas, artifact, { diagnostics: [] }),
+    /\[structural-error\] present_native_leaf: no native-leaf manager installed/,
+  );
+});
+
+test("native-slot: host sync failure refuses the frame", () => {
+  const artifact = fixture("native-slot");
+  assert.throws(
+    () => nativeLeavesPaint(artifact, { sync: () => { throw new Error("stale removal failed"); } }),
+    /\[structural-error\] present_native_leaf: proxy sync failed/,
+  );
+});
+
+test("native-slot: non-integer rect refuses the frame", () => {
+  const artifact = fixture("native-slot");
+  const cmd = artifact.list.commands.find((c) => c.cmd === "present_native_leaf");
+  cmd.rect = { ...cmd.rect, w: cmd.rect.w + 0.5 };
+  assert.throws(
+    () => nativeLeavesPaint(artifact),
+    /rect w must be a non-negative integer LU/,
+  );
 });
 
 test("clip-balance: save/clip/restore brackets the child fill", () => {
@@ -162,7 +243,7 @@ test("missing theme token refuses the frame", () => {
 });
 
 test("determinism: painting twice yields byte-identical op streams", () => {
-  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection"]) {
+  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection", "input-edit", "disabled-button"]) {
     const artifact = fixture(stem);
     const a = paint(artifact);
     const b = paint(artifact);
@@ -187,7 +268,7 @@ test("cjk-emoji: draw_text fail-closed with placeholder + no fillText", () => {
 });
 
 test("fixtures carry no floats: painter inputs are all integer LU", () => {
-  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection"]) {
+  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection", "input-edit", "disabled-button"]) {
     const raw = readFileSync(path.join(here, "fixtures", `${stem}.json`), "utf8");
     assert.ok(!/"[a-z_0-9]+":\s*-?\d+\.\d+/.test(raw), `${stem} contains a float token`);
   }
