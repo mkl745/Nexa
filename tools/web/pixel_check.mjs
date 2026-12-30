@@ -126,7 +126,7 @@ async function main() {
       const cx = px.x + Math.floor(px.w / 2);
       const cy = px.y + Math.floor(px.h / 2);
       const outside = [Math.min(px.x + px.w + 4, 319), cy];
-      const [[center], [outer]] = await sample(page, [
+      const [center, outer] = await sample(page, [
         [cx, cy],
         outside,
       ]);
@@ -146,7 +146,7 @@ async function main() {
       const artifact = loadArtifact("focus-indicator");
       const ring = artifact.list.commands.find((c) => c.cmd === "focus_indicator");
       const px = rectToPx(ring.rect);
-      const [[bar]] = await sample(page, [[px.x + Math.floor(px.w / 2), px.y + 1]]);
+      const [bar] = await sample(page, [[px.x + Math.floor(px.w / 2), px.y + 1]]);
       const expected = hexToRgba(artifact.theme[ring.paint]);
       const ok = JSON.stringify(bar) === JSON.stringify(expected);
       record("focus ring top-bar pixel == FOCUS_RING token", ok, `got ${bar}, want ${expected}`);
@@ -164,7 +164,7 @@ async function main() {
       const fill = artifact.list.commands.find((c) => c.cmd === "fill_rect");
       const fillPx = rectToPx(fill.rect);
       const inside = [fillPx.x + Math.floor(fillPx.w / 2), fillPx.y + Math.floor(fillPx.h / 2)];
-      const [[painted], [clear]] = await sample(page, [inside, [200, fillPx.y + Math.floor(fillPx.h / 2)]]);
+      const [painted, clear] = await sample(page, [inside, [200, fillPx.y + Math.floor(fillPx.h / 2)]]);
       const MAGENTA = [255, 0, 255, 255]; // placeholder overpaints the button rect
       record("clip: inside pixel painted (placeholder visible)", JSON.stringify(painted) === JSON.stringify(MAGENTA), `got ${painted}`);
       record("clip: pixel far outside the clip is transparent", clear[3] === 0, `alpha=${clear[3]}`);
