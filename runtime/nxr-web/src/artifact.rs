@@ -341,7 +341,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             | "text_placeholder" => {
                 // All five carry a `rect` (x/y/w/h integers).
                 check_rect(
-                    field("rect").ok_or_else(|| structural(format!("commands[{index}] missing `rect`")))?,
+                    field("rect").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `rect`"))
+                    })?,
                     &format!("commands[{index}].rect"),
                 )?;
             }
@@ -353,14 +355,18 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                 )?;
                 let line_count = expect_int(
                     field("line_count")
-                        .ok_or_else(|| structural(format!("commands[{index}] missing `line_count`")))?,
+                        .ok_or_else(|| {
+                            structural(format!("commands[{index}] missing `line_count`"))
+                        })?,
                     &format!("commands[{index}].line_count"),
                 )?;
                 // Additive §6.5 payload (impl-1 requirement): the glyph
                 // payload must be present so no host re-derives geometry.
                 let lines = expect_arr(
                     field("lines")
-                        .ok_or_else(|| structural(format!("commands[{index}] missing `lines` payload")))?,
+                        .ok_or_else(|| {
+                            structural(format!("commands[{index}] missing `lines` payload"))
+                        })?,
                     &format!("commands[{index}].lines"),
                 )?;
                 if line_count >= 0 && (lines.len() as i64) != line_count {
@@ -373,7 +379,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "draw_image_placeholder" => {
                 check_rect(
-                    field("rect").ok_or_else(|| structural(format!("commands[{index}] missing `rect`")))?,
+                    field("rect").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `rect`"))
+                    })?,
                     &format!("commands[{index}].rect"),
                 )?;
                 let _ = expect_str(
@@ -384,24 +392,32 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "push_transform" | "push_opacity" => {
                 let node = expect_str(
-                    field("node").ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
+                    field("node").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `node`"))
+                    })?,
                     &format!("commands[{index}].node"),
                 )?
                 .to_owned();
                 if name == "push_transform" {
                     let _ = expect_int(
-                        field("dx").ok_or_else(|| structural(format!("commands[{index}] missing `dx`")))?,
+                        field("dx").ok_or_else(|| {
+                            structural(format!("commands[{index}] missing `dx`"))
+                        })?,
                         &format!("commands[{index}].dx"),
                     )?;
                     let _ = expect_int(
-                        field("dy").ok_or_else(|| structural(format!("commands[{index}] missing `dy`")))?,
+                        field("dy").ok_or_else(|| {
+                            structural(format!("commands[{index}] missing `dy`"))
+                        })?,
                         &format!("commands[{index}].dy"),
                     )?;
                     transform_stack.push(node);
                 } else {
                     let permille = expect_int(
                         field("opacity_permille")
-                            .ok_or_else(|| structural(format!("commands[{index}] missing `opacity_permille`")))?,
+                            .ok_or_else(|| {
+                                structural(format!("commands[{index}] missing `opacity_permille`"))
+                            })?,
                         &format!("commands[{index}].opacity_permille"),
                     )?;
                     if !(0..=1000).contains(&permille) {
@@ -414,7 +430,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "pop_transform" | "pop_opacity" | "pop_clip" => {
                 let node = expect_str(
-                    field("node").ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
+                    field("node").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `node`"))
+                    })?,
                     &format!("commands[{index}].node"),
                 )?;
                 let stack = if name == "pop_transform" {
@@ -442,7 +460,9 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
 
         if name == "push_clip" {
             let node = expect_str(
-                field("node").ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
+                field("node").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `node`"))
+                    })?,
                 &format!("commands[{index}].node"),
             )?;
             clip_stack.push(node.to_owned());
@@ -508,7 +528,10 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
 ///
 /// [`ArtifactError::MetricsIdMismatch`] when the artifact's viewport metrics
 /// identity differs from `expected`.
-pub fn check_metrics_id(expected: &str, artifact_json: &str) -> Result<ArtifactView, ArtifactError> {
+pub fn check_metrics_id(
+    expected: &str,
+    artifact_json: &str,
+) -> Result<ArtifactView, ArtifactError> {
     let view = parse_and_validate(artifact_json)?;
     if view.metrics_id != expected {
         return Err(ArtifactError::MetricsIdMismatch {

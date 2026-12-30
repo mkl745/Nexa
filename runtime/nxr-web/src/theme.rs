@@ -28,7 +28,10 @@ pub fn snapshot(theme: &Theme) -> ThemeSnapshot {
         .map(|(token, color)| {
             (
                 token.0,
-                format!("{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a),
+                format!(
+                    "{:02x}{:02x}{:02x}{:02x}",
+                    color.r, color.g, color.b, color.a
+                ),
             )
         })
         .collect();

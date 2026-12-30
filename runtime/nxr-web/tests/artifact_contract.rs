@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use nxr_web::artifact::{ArtifactError, check_metrics_id, parse_and_validate};
 use nxr_web::fixtures::{ALL, Scenario, build_scenario};
-use nxr_web::frame::{build_frame_artifact, frame, last_error, artifact_len, set_scenario};
+use nxr_web::frame::{artifact_len, build_frame_artifact, frame, last_error, set_scenario};
 
 fn fixture_bytes(stem: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -22,7 +22,14 @@ fn every_scenario_builds_and_validates() {
             .unwrap_or_else(|e| panic!("{} builds: {e}", scenario.fixture_stem()));
         let view = parse_and_validate(&artifact)
             .unwrap_or_else(|e| panic!("{} validates: {e}", scenario.fixture_stem()));
-        assert_eq!(view.list_version, if scenario == Scenario::V2TransformOpacity { 2 } else { 1 });
+        assert_eq!(
+            view.list_version,
+            if scenario == Scenario::V2TransformOpacity {
+                2
+            } else {
+                1
+            }
+        );
         assert!(view.metrics_id.starts_with("nexa-hb/1:"));
         assert!(view.theme_tokens > 0);
     }
@@ -34,7 +41,8 @@ fn committed_fixtures_are_byte_identical_to_regeneration() {
         let artifact = build_frame_artifact(scenario, 0).expect("fixture builds");
         let committed = fixture_bytes(scenario.fixture_stem());
         assert_eq!(
-            committed, artifact,
+            committed,
+            artifact,
             "fixture {} drifted; regenerate with `cargo run -p nxr-web --example dump_fixtures`",
             scenario.fixture_stem()
         );
@@ -108,7 +116,10 @@ fn unbalanced_scopes_are_rejected() {
     // comma; the remaining list has one unclosed opacity scope.
     let needle = "{\"cmd\":\"pop_opacity\"";
     let start = artifact.find(needle).expect("pop_opacity present");
-    let end = artifact[start..].find('}').map(|i| start + i + 1).expect("command end");
+    let end = artifact[start..]
+        .find('}')
+        .map(|i| start + i + 1)
+        .expect("command end");
     let mut end2 = end;
     if artifact[end2..].starts_with(',') {
         end2 += 1;
