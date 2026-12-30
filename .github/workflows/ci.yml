@@ -386,7 +386,20 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
       - name: Pixel smoke (scenarios 1, 2, 6, 4)
-        run: node tools/web/pixel_check.mjs
+        # F-02/Hygiene-2 diagnostic pattern (same as the wasm build and the
+        # fmt/clippy gates): the failure tail becomes a check-run annotation
+        # because log storage is not readable from all clients. Command and
+        # exit code are unchanged.
+        run: |
+          set +e
+          node tools/web/pixel_check.mjs 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/pixel.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(tail -n 40 /tmp/pixel.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=13D pixel smoke failed::$msg"
+            exit "$rc"
+          fi
 
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
