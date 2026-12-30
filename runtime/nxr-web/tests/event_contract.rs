@@ -5,9 +5,7 @@
 //! (`Session::dispatch_event_json`, `event_reserve` / `dispatch_event`) —
 //! the wasm shell adds only the `thread_local!` staging pointer handoff.
 
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use nexa_ui::Context;
 use nexa_ui::Key;
@@ -30,10 +28,6 @@ use nexa_ui::render::renderer::px_to_lu;
 use nxr_web::artifact::encode_artifact;
 use nxr_web::event::{dispatch_event, event_reserve};
 use nxr_web::fixtures::{Scenario, build_session};
-
-fn lu_to_px(lu: Lu) -> i64 {
-    i64::from(lu.raw()) / 64
-}
 
 fn find_kind<'a>(node: &'a SceneNode, kind: &SceneKind) -> Option<&'a SceneNode> {
     if &node.kind == kind {
