@@ -776,6 +776,62 @@
       "class": "bounded",
       "disposition": "accepted",
       "note": "JNI entry point: the returned `*const c_char` is valid only until the next call on the same thread; a panic inside would abort the process (Rust's `extern \"C\"` panic rule), which is the intended fail-closed behaviour."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 17,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_set_scenario \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; host pulls bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes (retained pointers / streaming with held references) \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 25,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_frame \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; rAF-floored host milliseconds; host pulls the artifact bytes before the next export call; no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 31,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_artifact_len \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length, transfers no unsafe data; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 37,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_artifact_ptr \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 43,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_frame_sequence \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a monotonically increasing frame counter; no memory transferred; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 49,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_error_len \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns a length; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
+    },
+    {
+      "path": "runtime/nxr-web/src/ffi.rs",
+      "line": 55,
+      "kind": "extern_c",
+      "class": "bounded",
+      "disposition": "accepted",
+      "note": "nxr_web_error_ptr \u2014 FFI export (PD-41): #[unsafe(no_mangle)] pub extern \"C\" fn, safe body, no unsafe operations; returns an offset into the single exported memory consumed immediately by the host (bytes copied out before the next call); no retained pointers; consistent with nexa-ui-android precedent. Revisit: host contract changes \u21d2 re-classify before merge."
     }
   ],
   "crates": {
@@ -814,6 +870,7 @@
     "runtime/nexa-tls": "allow",
     "runtime/nexa-ui": "none",
     "runtime/nexa-ui-android": "deny",
+    "runtime/nxr-web": "forbid",
     "tools/nexa-bench": "none",
     "tools/nexa-preview": "none"
   }
