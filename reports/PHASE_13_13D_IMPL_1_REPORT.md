@@ -113,3 +113,8 @@ Earlier red rounds (recorded honestly): the `760af51` intermediate commit pushed
 ## 13. STOP
 
 Report complete. **13D-impl-2 not started.** No tags moved, no PRs merged, no additional scope touched. The single open anomaly (§7) and the limitations (§11) are recorded for the release-gate owner; nothing here is rounded up.
+
+
+## Addendum (2026-12-30, post-`a242f94`): CI observed at the report head
+
+At the report commit `a242f94`, the commit check-runs reached completion: **28 success + 2 skipped (OQ-3, by design); zero failures** — including **both** `Sanitizers (generated-C ASan/UBSan/LSan harnesses)` executions (the anomalous single-execution failure recorded in §7 at `515c6e1` **did not recur on the identical CI recipe**) and both `13D web (pixel smoke, CI-authoritative)` executions. This strengthens §7's environment-flake reading; it does not retroactively convert the `515c6e1` failure into a pass, and §7 stands as written. No code changed between `515c6e1` and `a242f94` (report-only commit). After this addendum commit, CI runs again; this report makes no further claims about heads beyond `a242f94`.
