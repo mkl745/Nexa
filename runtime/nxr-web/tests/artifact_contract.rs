@@ -65,8 +65,105 @@ fn draw_text_fixture_carries_the_section_6_5_payload() {
     assert!(artifact.contains("\"lines\":[{\"baseline_y\":"));
     assert!(artifact.contains("\"glyphs\":[{\"id\":"));
     assert!(artifact.contains("\"cluster\":"));
+    assert!(artifact.contains("\"size_lu\":1024"));
+    assert!(artifact.contains("\"span\":[0,5]"));
     let view = parse_and_validate(&artifact).expect("validates");
     assert_eq!(view.draw_text_count, 1);
+    assert_eq!(view.face_count, 10);
+}
+
+#[test]
+fn artifact_embeds_the_bundled_faces_and_ofl_text() {
+    let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    let root = nxr_web::json::parse(&artifact).expect("artifact parses");
+    let root = root.as_obj().expect("artifact is an object");
+    let faces = root
+        .iter()
+        .find(|(k, _)| k == "faces")
+        .map(|(_, v)| v)
+        .expect("faces payload")
+        .as_arr()
+        .expect("faces is an array");
+    assert_eq!(faces.len(), 10);
+    let mut slots = Vec::with_capacity(faces.len());
+    for (index, entry) in faces.iter().enumerate() {
+        let obj = entry.as_obj().expect("face entry is an object");
+        let get = |key: &str| &obj.iter().find(|(k, _)| k == key).expect("key").1;
+        assert_eq!(get("index").as_int().expect("index"), index as i64);
+        slots.push(get("slot").as_str().expect("slot").to_owned());
+        let sha = get("sha256").as_str().expect("sha256");
+        assert_eq!(sha.len(), 64);
+        assert!(sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        let bytes = get("bytes").as_str().expect("bytes");
+        assert!(nxr_web::faces::base64_decode_ok(bytes));
+        assert!(!get("family").as_str().expect("family").is_empty());
+    }
+    assert_eq!(
+        slots,
+        [
+            "sans-latin", "sans-latin", "sans-arabic", "sans-arabic", "sans-hebrew",
+            "sans-hebrew", "sans-devanagari", "sans-devanagari", "sans-thai", "sans-thai"
+        ]
+    );
+    let license = root
+        .iter()
+        .find(|(k, _)| k == "faces_license")
+        .map(|(_, v)| v)
+        .and_then(|v| v.as_str())
+        .expect("faces_license");
+    assert!(license.contains("SIL Open Font License"));
+}
+
+#[test]
+fn ligature_fixture_carries_a_three_codepoint_ligature_cluster() {
+    // "office": rustybuzz (HarfBuzz defaults, bundled Noto Sans) shapes the
+    // bytes 1..4 ("ffi") as one ligature glyph; the engine's cluster map
+    // leaves byte 4 for 'c'. The per-cluster painter draws the full cluster
+    // string, so this fixture pins the byte layout the painter relies on.
+    let committed = fixture_bytes("text-ligature");
+    let root = nxr_web::json::parse(&committed).expect("parses");
+    let root = root.as_obj().expect("object");
+    let list = &root.iter().find(|(k, _)| k == "list").expect("list").1;
+    let list = list.as_obj().expect("list object");
+    let commands = list
+        .iter()
+        .find(|(k, _)| k == "commands")
+        .expect("commands")
+        .1
+        .as_arr()
+        .expect("commands array");
+    let cmd = &commands[0];
+    let cmd = cmd.as_obj().expect("command object");
+    let get = |key: &str| &cmd.iter().find(|(k, _)| k == key).expect("key").1;
+    assert_eq!(get("text").as_str().expect("text"), "office");
+    assert_eq!(get("size_lu").as_int().expect("size_lu"), 1024);
+    let lines = get("lines").as_arr().expect("lines");
+    assert_eq!(lines.len(), 1);
+    let line = lines[0].as_obj().expect("line object");
+    let runs = &line.iter().find(|(k, _)| k == "runs").expect("runs").1;
+    let run = &runs.as_arr().expect("runs array")[0];
+    let run = run.as_obj().expect("run object");
+    let span = &run.iter().find(|(k, _)| k == "span").expect("span").1;
+    let span = span.as_arr().expect("span array");
+    assert_eq!(span[0].as_int().expect("span start"), 0);
+    assert_eq!(span[1].as_int().expect("span end"), 6);
+    let glyphs = &run.iter().find(|(k, _)| k == "glyphs").expect("glyphs").1;
+    let glyphs = glyphs.as_arr().expect("glyphs array");
+    assert_eq!(glyphs.len(), 4, "o + ffi ligature + c + e");
+    let clusters: Vec<i64> = glyphs
+        .iter()
+        .map(|g| {
+            g.as_obj()
+                .expect("glyph object")
+                .iter()
+                .find(|(k, _)| k == "cluster")
+                .expect("cluster")
+                .1
+                .as_int()
+                .expect("cluster int")
+        })
+        .collect();
+    assert_eq!(clusters, vec![0, 1, 4, 5], "ligature covers bytes 1..4");
 }
 
 #[test]
@@ -136,11 +233,16 @@ fn unbalanced_scopes_are_rejected() {
 #[test]
 fn metrics_id_mismatch_refuses_the_frame() {
     let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    // Both occurrences (viewport + the draw_text command) carry the same
+    // identity; rewriting them consistently keeps the artifact structurally
+    // valid so the identity gate — not the structural validator — is what
+    // fires (RA §7.1 `MetricsIdMismatch` posture).
     let tampered = artifact.replacen(
         "\"metrics_id\":\"nexa-hb/1:",
         "\"metrics_id\":\"nexa-hb/1:deadbeef",
-        1,
+        2,
     );
+    assert_ne!(tampered, artifact, "two occurrences must be rewritten");
     let error = check_metrics_id(
         // What the engine built the scene with:
         &build_scenario(Scenario::FillRect).list.viewport.metrics_id,
@@ -148,6 +250,26 @@ fn metrics_id_mismatch_refuses_the_frame() {
     )
     .unwrap_err();
     assert!(matches!(error, ArtifactError::MetricsIdMismatch { .. }));
+}
+
+#[test]
+fn draw_text_metrics_mismatch_is_refused_before_the_painter() {
+    let artifact = build_frame_artifact(Scenario::DrawText, 0).expect("builds");
+    // Tamper only the draw_text command's metrics_id (its occurrence follows
+    // the viewport's in the canonical byte order). The artifact-internal
+    // gate (ADR-0060 amendment §4(ii)) refuses the frame.
+    let viewport_at = artifact.find("\"metrics_id\":\"nexa-hb/1:").expect("viewport id");
+    let cmd_at = artifact[viewport_at + 1..]
+        .find("\"metrics_id\":\"nexa-hb/1:")
+        .map(|i| viewport_at + 1 + i)
+        .expect("draw_text id");
+    let tampered = format!(
+        "{}deadbeef{}",
+        &artifact[..cmd_at + "\"metrics_id\":\"nexa-hb/1:".len()],
+        &artifact[cmd_at + "\"metrics_id\":\"nexa-hb/1:".len()..]
+    );
+    let error = parse_and_validate(&tampered).unwrap_err();
+    assert!(matches!(error, ArtifactError::Structural(ref m) if m.contains("draw_text metrics_id")));
 }
 
 #[test]

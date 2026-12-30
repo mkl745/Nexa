@@ -9,10 +9,15 @@
 //! Scope of **13D-impl-1** (PD-36): crate skeleton, artifact
 //! encode/validate/decode, capability table, metrics-id gate, the additive
 //! DisplayList §6.5 glyph payload, compiled-in verify fixtures, host-side
-//! unit tests (Leg B), and the CI recording-shim job (Leg A). The
-//! per-cluster text port (ADR-0060), the DOM native-leaf overlay and the
-//! event path, the a11y projection and `docs/ui/WEB_RENDERER.md` are
-//! 13D-impl-2/3/4 and are **not** implemented here.
+//! unit tests (Leg B), and the CI recording-shim job (Leg A).
+//!
+//! Scope of **13D-impl-2** (PD-37, ADR-0060 amendment): the per-cluster
+//! subset text port — the artifact ships the bundled faces (+ OFL text),
+//! and the JS painter draws admitted runs per cluster via `fillText`.
+//! Out-of-subset text renders as a visible labelled placeholder plus a
+//! counted diagnostic. The DOM native-leaf overlay and the event path, the
+//! a11y projection and `docs/ui/WEB_RENDERER.md` are 13D-impl-3/4 and are
+//! **not** implemented here.
 
 // Phase 13D hardening (PD-43): the only `unsafe` surface in this crate is the
 // WASM FFI boundary below (`#[unsafe(no_mangle)] pub extern "C"` entries,
@@ -23,6 +28,7 @@
 
 pub mod artifact;
 pub mod capability;
+pub mod faces;
 pub mod fixtures;
 pub mod frame;
 pub mod json;

@@ -51,6 +51,24 @@ export class RecordingCanvas {
     this.ops.push(["fillText", text, x, y, this._fillStyle, this._globalAlpha]);
   }
 
+  get font() {
+    return this._font ?? "10px sans-serif";
+  }
+
+  set font(value) {
+    this._font = value;
+    this.ops.push(["font", value]);
+  }
+
+  get textBaseline() {
+    return this._textBaseline ?? "alphabetic";
+  }
+
+  set textBaseline(value) {
+    this._textBaseline = value;
+    this.ops.push(["textBaseline", value]);
+  }
+
   get fillStyle() {
     return this._fillStyle;
   }

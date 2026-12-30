@@ -7,6 +7,9 @@
 //! {"artifact_version":1,"frame":N,
 //!  "capabilities":{...capability_table...},
 //!  "theme_id":"...","theme":{"TOKEN":"rrggbbaa",...},
+//!  "faces":[{"index":0,"slot":"sans-latin","weight":400,"sha256":"...",
+//!            "family":"Nexa Noto Sans","bytes":"<base64>"}, ...],
+//!  "faces_license":"<OFL-1.1 text>",
 //!  "list":{...DisplayList::to_json()...}}
 //! ```
 //!
@@ -92,6 +95,8 @@ pub struct ArtifactView {
     pub text_placeholder_count: usize,
     /// `present_native_leaf` commands (DOM proxy pending impl-3).
     pub native_leaf_count: usize,
+    /// Faces carried by the artifact (always 10 in this version).
+    pub face_count: usize,
 }
 
 const KNOWN_COMMANDS: [&str; 12] = [
@@ -134,7 +139,13 @@ pub fn encode_artifact(list: &DisplayList, theme: &ThemeSnapshot, frame_sequence
         out.push(':');
         write_json_string(rgba, &mut out);
     }
-    out.push_str("},\"list\":");
+    out.push_str("},\"faces\":");
+    // Additive (ADR-0060 amendment §1): the artifact ships the bundled
+    // faces and the OFL-1.1 text. Same bytes the engine shaped with.
+    out.push_str(crate::faces::faces_json());
+    out.push_str(",\"faces_license\":");
+    write_json_string(crate::faces::faces_license(), &mut out);
+    out.push_str(",\"list\":");
     out.push_str(&list.to_json());
     out.push('}');
     out
@@ -260,6 +271,70 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
     if theme_id.is_empty() {
         return Err(structural("theme_id must not be empty"));
     }
+    // Faces payload (ADR-0060 amendment §1): exactly FONT_COUNT entries in
+    // fallback order; format-validated fail-closed (the host re-verifies
+    // bytes against these digests with Web Crypto before painting).
+    let faces = expect_arr(get("faces")?, "faces")?;
+    if faces.len() != 10 {
+        return Err(structural(format!(
+            "faces must carry exactly 10 entries, got {}",
+            faces.len()
+        )));
+    }
+    let mut face_sha256s: Vec<String> = Vec::with_capacity(faces.len());
+    for (index, entry) in faces.iter().enumerate() {
+        let entry_what = format!("faces[{index}]");
+        let obj = expect_obj(entry, &entry_what)?;
+        let field = |key: &str| obj.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let entry_index = expect_int(
+            field("index").ok_or_else(|| structural(format!("{entry_what} missing `index`")))?,
+            &format!("{entry_what}.index"),
+        )?;
+        if entry_index != index as i64 {
+            return Err(structural(format!(
+                "{entry_what}.index {entry_index} != position {index}"
+            )));
+        }
+        let _slot = expect_str(
+            field("slot").ok_or_else(|| structural(format!("{entry_what} missing `slot`")))?,
+            &format!("{entry_what}.slot"),
+        )?;
+        let weight = expect_int(
+            field("weight").ok_or_else(|| structural(format!("{entry_what} missing `weight`")))?,
+            &format!("{entry_what}.weight"),
+        )?;
+        if !(100..=900).contains(&weight) {
+            return Err(structural(format!("{entry_what}.weight out of range")));
+        }
+        let sha256 = expect_str(
+            field("sha256").ok_or_else(|| structural(format!("{entry_what} missing `sha256`")))?,
+            &format!("{entry_what}.sha256"),
+        )?;
+        if sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(structural(format!("{entry_what}.sha256 must be lowercase hex64")));
+        }
+        let _family = expect_str(
+            field("family").ok_or_else(|| structural(format!("{entry_what} missing `family`")))?,
+            &format!("{entry_what}.family"),
+        )?;
+        let bytes_b64 = expect_str(
+            field("bytes").ok_or_else(|| structural(format!("{entry_what} missing `bytes`")))?,
+            &format!("{entry_what}.bytes"),
+        )?;
+        if bytes_b64.is_empty() || !crate::faces::base64_decode_ok(bytes_b64) {
+            return Err(structural(format!("{entry_what}.bytes is not valid base64")));
+        }
+        face_sha256s.push(sha256.to_owned());
+    }
+    let faces_license = expect_str(get("faces_license")?, "faces_license")?;
+    if faces_license.is_empty() {
+        return Err(structural("faces_license must not be empty"));
+    }
+
     let theme = expect_obj(get("theme")?, "theme")?;
     for (token, value) in theme {
         let rgba = expect_str(value, "theme[]")?;
@@ -351,6 +426,38 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                         .ok_or_else(|| structural(format!("commands[{index}] missing `frame`")))?,
                     &format!("commands[{index}].frame"),
                 )?;
+                // Artifact-internal metrics gate (ADR-0060 amendment §4(ii)):
+                // a draw_text whose identity differs from the viewport's is
+                // refused here, in addition to the painter's own gate.
+                let cmd_metrics = expect_str(
+                    field("metrics_id").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `metrics_id`"))
+                    })?,
+                    &format!("commands[{index}].metrics_id"),
+                )?;
+                if cmd_metrics != metrics_id {
+                    return Err(structural(format!(
+                        "commands[{index}]: draw_text metrics_id does not match viewport"
+                    )));
+                }
+                let size_lu = expect_int(
+                    field("size_lu").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `size_lu`"))
+                    })?,
+                    &format!("commands[{index}].size_lu"),
+                )?;
+                if !(0..=1_000_000).contains(&size_lu) {
+                    return Err(structural(format!(
+                        "commands[{index}].size_lu out of range"
+                    )));
+                }
+                let text = expect_str(
+                    field("text").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `text`"))
+                    })?,
+                    &format!("commands[{index}].text"),
+                )?;
+                let text_len = text.len() as i64;
                 let line_count = expect_int(
                     field("line_count").ok_or_else(|| {
                         structural(format!("commands[{index}] missing `line_count`"))
@@ -370,6 +477,56 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                         "commands[{index}]: line_count {line_count} != lines payload length {}",
                         lines.len()
                     )));
+                }
+                // Span/cluster sanity (ADR-0060 amendment §2): each run's
+                // span must be ordered, lie inside the text, and non-empty
+                // when it contains glyphs. The painter re-checks per glyph.
+                for (line_index, line) in lines.iter().enumerate() {
+                    let line_what = format!("commands[{index}].lines[{line_index}]");
+                    let line_obj = expect_obj(line, &line_what)?;
+                    let runs = line_obj
+                        .iter()
+                        .find(|(k, _)| k == "runs")
+                        .map(|(_, v)| v)
+                        .ok_or_else(|| structural(format!("{line_what} missing `runs`")))?;
+                    let runs = expect_arr(runs, &format!("{line_what}.runs"))?;
+                    for (run_index, run) in runs.iter().enumerate() {
+                        let run_obj = expect_obj(
+                            run,
+                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}]"),
+                        )?;
+                        let span = run_obj
+                            .iter()
+                            .find(|(k, _)| k == "span")
+                            .map(|(_, v)| v)
+                            .ok_or_else(|| {
+                                structural(format!(
+                                    "commands[{index}].lines[{line_index}].runs[{run_index}] missing `span`"
+                                ))
+                            })?;
+                        let span = expect_arr(
+                            span,
+                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span"),
+                        )?;
+                        if span.len() != 2 {
+                            return Err(structural(format!(
+                                "commands[{index}].lines[{line_index}].runs[{run_index}].span must be [start,end]"
+                            )));
+                        }
+                        let span_start = expect_int(
+                            &span[0],
+                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span[0]"),
+                        )?;
+                        let span_end = expect_int(
+                            &span[1],
+                            &format!("commands[{index}].lines[{line_index}].runs[{run_index}].span[1]"),
+                        )?;
+                        if span_start < 0 || span_end < span_start || span_end > text_len {
+                            return Err(structural(format!(
+                                "commands[{index}].lines[{line_index}].runs[{run_index}].span out of bounds"
+                            )));
+                        }
+                    }
                 }
                 draw_text_count += 1;
             }
@@ -510,6 +667,7 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
         draw_text_count,
         text_placeholder_count,
         native_leaf_count,
+        face_count: faces.len(),
     })
 }
 

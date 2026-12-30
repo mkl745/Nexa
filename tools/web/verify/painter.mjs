@@ -12,8 +12,10 @@
 //    translation scopes (`dx/64`, exact rational → float at draw time);
 //  * opacity scopes compose permille with `floor(parent*child/1000)` and
 //    never gate hits (engine-side); the painter only multiplies;
-//  * `draw_text` is fail-closed in 13D-impl-1 (per-cluster text port is
-//    13D-impl-2): a visible labelled placeholder + a diagnostic counter;
+//  * `draw_text` draws admitted runs per cluster with the bundled faces
+//    (impl-2, ADR-0060 amendment): engine-computed integer LU positions,
+//    never `measureText`; out-of-subset runs render as a visible labelled
+//    placeholder (reason `web-unsupported-script`) + a diagnostic counter;
 //  * a missing/unknown theme token refuses the frame (10.5i posture);
 //  * `measureText` is never consulted.
 
@@ -66,6 +68,182 @@ function drawPlaceholder(ctx, px, kind, reason) {
   ctx.fillRect(px.x, px.y + t, t, px.h - 2 * t);
   ctx.fillRect(px.x + px.w - t, px.y + t, t, px.h - 2 * t);
   return { kind, reason };
+}
+
+// --- Subset machinery (v0.1, closed; ADR-0060 amendment §3) ---
+
+/** Closed codepoint ranges admitted by the web subset, inclusive. */
+export const SUBSET_RANGES = Object.freeze([
+  [0x0020, 0x007e], // printable ASCII (incl. space, digits, punctuation)
+  [0x00c0, 0x00d6], // Latin-1 letters (À..Ö)
+  [0x00d8, 0x00f6], // Latin-1 letters (Ø..ö)
+  [0x00f8, 0x00ff], // Latin-1 letters (ø..ÿ)
+  [0x0100, 0x017f], // Latin Extended-A
+  [0x0180, 0x024f], // Latin Extended-B letters
+  [0x0370, 0x03ff], // Greek
+  [0x0400, 0x052f], // Cyrillic + Cyrillic Supplement
+]);
+
+/** Closed single codepoints admitted on top of the ranges. */
+export const SUBSET_SINGLE = Object.freeze([0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026]);
+
+const SUBSET_SCRIPTS = new Set(["Latn", "Grek", "Cyrl"]);
+
+/** Is `cp` (a code point) in the v0.1 closed subset? */
+export function isSupportedCodepoint(cp) {
+  for (const [lo, hi] of SUBSET_RANGES) {
+    if (cp >= lo && cp <= hi) return true;
+  }
+  return SUBSET_SINGLE.includes(cp);
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function isInt(value) {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+}
+
+function validManifest(artifact) {
+  const faces = artifact?.faces;
+  if (!Array.isArray(faces) || faces.length !== 10) {
+    throw new Error("[structural-error] artifact carries no valid faces manifest");
+  }
+  const byIndex = new Map();
+  for (let index = 0; index < faces.length; index++) {
+    const entry = faces[index];
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      entry.index !== index ||
+      typeof entry.slot !== "string" ||
+      entry.slot.length === 0 ||
+      !isInt(entry.weight) ||
+      entry.weight < 100 ||
+      entry.weight > 900 ||
+      typeof entry.sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(entry.sha256) ||
+      typeof entry.family !== "string" ||
+      entry.family.length === 0 ||
+      typeof entry.bytes !== "string"
+    ) {
+      throw new Error(`[structural-error] faces[${index}] is malformed`);
+    }
+    byIndex.set(index, { family: entry.family, weight: entry.weight });
+  }
+  const license = artifact?.faces_license;
+  if (typeof license !== "string" || license.length === 0) {
+    throw new Error("[structural-error] artifact carries no faces_license (OFL-1.1 text)");
+  }
+  return byIndex;
+}
+
+/**
+ * Admit or refuse a `draw_text` command under the v0.1 subset rules.
+ *
+ * Returns { ok: true, faces } when every line's every run passes the gate
+ * (script ∈ {Latn,Grek,Cyrl}, level 0, `ltr`, codepoints in the closed
+ * subset, cluster slices contiguous and non-empty, faces in the manifest).
+ * Returns { ok: false, reason } otherwise — the caller draws the visible
+ * placeholder (never a substitute; RND-INV-11).
+ *
+ * Throws [structural-error] only on artifact-internal identity defects the
+ * host must treat as frame-fatal (metrics mismatch, malformed manifest,
+ * malformed payload).
+ */
+export function admitDrawText(cmd, artifact) {
+  const viewportMetrics = artifact?.list?.viewport?.metrics_id;
+  if (typeof cmd.metrics_id !== "string" || cmd.metrics_id !== viewportMetrics) {
+    throw new Error("[structural-error] draw_text metrics_id does not match viewport");
+  }
+  if (!isInt(cmd.size_lu) || cmd.size_lu < 0 || cmd.size_lu > 1_000_000) {
+    throw new Error("[structural-error] draw_text size_lu is missing or out of range");
+  }
+  const faces = validManifest(artifact);
+  if (cmd.dir !== "ltr") {
+    return { ok: false, reason: "web-unsupported-script" };
+  }
+  if (typeof cmd.text !== "string") {
+    throw new Error("[structural-error] draw_text text is missing");
+  }
+  const utf8 = encoder.encode(cmd.text);
+  const lines = Array.isArray(cmd.lines) ? cmd.lines : null;
+  if (!lines) {
+    throw new Error("[structural-error] draw_text lines payload is missing");
+  }
+  if (isInt(cmd.line_count) && cmd.line_count !== lines.length) {
+    throw new Error("[structural-error] draw_text line_count does not match lines payload");
+  }
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const line = lines[lineIndex];
+    const baselineY = line?.baseline_y;
+    if (!isInt(baselineY)) {
+      throw new Error(`[structural-error] draw_text lines[${lineIndex}].baseline_y is not an integer LU`);
+    }
+    const runs = Array.isArray(line?.runs) ? line.runs : null;
+    if (!runs) {
+      throw new Error(`[structural-error] draw_text lines[${lineIndex}].runs is missing`);
+    }
+    for (let runIndex = 0; runIndex < runs.length; runIndex++) {
+      const run = runs[runIndex];
+      const what = `lines[${lineIndex}].runs[${runIndex}]`;
+      if (!isInt(run?.level)) {
+        throw new Error(`[structural-error] draw_text ${what}.level is not an integer`);
+      }
+      if (!SUBSET_SCRIPTS.has(run?.script)) {
+        return { ok: false, reason: "web-unsupported-script" };
+      }
+      if (run.level !== 0) {
+        return { ok: false, reason: "web-unsupported-script" };
+      }
+      const span = run?.span;
+      if (
+        !Array.isArray(span) ||
+        span.length !== 2 ||
+        !isInt(span[0]) ||
+        !isInt(span[1]) ||
+        span[0] < 0 ||
+        span[1] < span[0] ||
+        span[1] > utf8.length
+      ) {
+        throw new Error(`[structural-error] draw_text ${what}.span is missing or out of bounds`);
+      }
+      const [spanStart, spanEnd] = span;
+      if (!isInt(run.face) || !faces.has(run.face)) {
+        throw new Error(`[structural-error] draw_text ${what}.face is outside the faces manifest`);
+      }
+      // Every codepoint in the run must be in the closed subset.
+      const slice = decoder.decode(utf8.subarray(spanStart, spanEnd));
+      for (const ch of slice) {
+        const cp = ch.codePointAt(0);
+        if (!isSupportedCodepoint(cp)) {
+          return { ok: false, reason: "web-unsupported-script" };
+        }
+      }
+      // Glyphs: clusters non-decreasing, slices contiguous and non-empty.
+      const glyphs = Array.isArray(run.glyphs) ? run.glyphs : null;
+      if (!glyphs) {
+        throw new Error(`[structural-error] draw_text ${what}.glyphs is missing`);
+      }
+      let previous = spanStart;
+      for (let glyphIndex = 0; glyphIndex < glyphs.length; glyphIndex++) {
+        const glyph = glyphs[glyphIndex];
+        if (!isInt(glyph?.id) || !isInt(glyph?.x) || !isInt(glyph?.y) || !isInt(glyph?.cluster)) {
+          throw new Error(`[structural-error] draw_text ${what}.glyphs[${glyphIndex}] is malformed`);
+        }
+        const cluster = glyph.cluster;
+        const sliceEnd = glyphIndex + 1 < glyphs.length ? glyphs[glyphIndex + 1].cluster : spanEnd;
+        if (cluster < spanStart || cluster < previous || !isInt(sliceEnd) || sliceEnd < cluster || sliceEnd > spanEnd) {
+          throw new Error(`[structural-error] draw_text ${what}.glyphs[${glyphIndex}] cluster is out of order`);
+        }
+        if (sliceEnd === cluster) {
+          return { ok: false, reason: "web-unsupported-script" };
+        }
+        previous = cluster;
+      }
+    }
+  }
+  return { ok: true, faces };
 }
 
 export function paintFrame(ctx, artifact, options = {}) {
@@ -191,10 +369,38 @@ export function paintFrame(ctx, artifact, options = {}) {
         break;
       }
       case "draw_text": {
-        // impl-1 fail-closed: the per-cluster text port is 13D-impl-2.
-        const rect = rectLuToPx(cmd.frame);
-        const d = drawPlaceholder(ctx, rect, "draw_text_placeholder", "web-text-port-impl-2-pending");
-        note({ ...d, node: cmd.node });
+        const admission = admitDrawText(cmd, artifact);
+        if (!admission.ok) {
+          // Out-of-subset (or degenerate cluster map): visible labelled
+          // placeholder — never a substitute, never tofu (RND-INV-11).
+          const rect = rectLuToPx(cmd.frame);
+          const d = drawPlaceholder(ctx, rect, "draw_text_placeholder", admission.reason);
+          note({ ...d, node: cmd.node });
+          break;
+        }
+        // Engine-computed geometry only; never `measureText`.
+        const fontPx = cmd.size_lu / 64;
+        const bytes = encoder.encode(cmd.text);
+        ctx.fillStyle = tokenColor(cmd.paint, cmd.node);
+        ctx.textBaseline = "alphabetic";
+        for (const line of cmd.lines) {
+          const baselineY = cmd.frame.y + line.baseline_y;
+          for (const run of line.runs) {
+            const face = admission.faces.get(run.face);
+            ctx.font = `${face.weight} ${fontPx}px "${face.family}"`;
+            const glyphs = run.glyphs;
+            for (let glyphIndex = 0; glyphIndex < glyphs.length; glyphIndex++) {
+              const glyph = glyphs[glyphIndex];
+              const sliceEnd =
+                glyphIndex + 1 < glyphs.length ? glyphs[glyphIndex + 1].cluster : run.span[1];
+              ctx.fillText(
+                decoder.decode(bytes.subarray(glyph.cluster, sliceEnd)),
+                (cmd.frame.x + glyph.x) / 64,
+                (baselineY + glyph.y) / 64,
+              );
+            }
+          }
+        }
         break;
       }
       case "text_placeholder": {

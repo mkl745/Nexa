@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { RecordingCanvas } from "./recording_canvas.mjs";
-import { paintFrame, rectLuToPx, PLACEHOLDER_FILL, PLACEHOLDER_OUTLINE } from "../../tools/web/verify/painter.mjs";
+import { paintFrame, rectLuToPx, isSupportedCodepoint, PLACEHOLDER_FILL, PLACEHOLDER_OUTLINE } from "../../tools/web/verify/painter.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (stem) =>
@@ -33,8 +33,8 @@ test("fill-rect: button fill painted with token css, edges floored per RA §6.4"
   assert.ok(match, "the fill_rect command produced its fill");
   assert.equal(match[5], `#${artifact.theme[cmd.paint]}`);
   assert.equal(match[6], 1);
-  // draw_text is fail-closed in impl-1: exactly one draw_text_placeholder diagnostic.
-  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  // The button label ("Save", Latin) is admitted by the impl-2 text port: no diagnostics.
+  assert.deepEqual(result.diagnostics, []);
   assert.equal(canvas.stackDepth, 0);
 });
 
@@ -50,8 +50,7 @@ test("focus-indicator: appended after fill children, 2 dp ring bars", () => {
   assert.equal(ringOps.length, 4);
   // Top bar spans the full ring width at y.
   assert.deepEqual(ringOps[0].slice(1, 5), [px.x, px.y, px.w, 2]);
-  assert.equal(result.diagnostics.length, 1);
-  assert.equal(result.diagnostics[0].kind, "draw_text_placeholder");
+  assert.equal(result.diagnostics.length, 0);
   assert.equal(canvas.stackDepth, 0);
 });
 
@@ -70,14 +69,31 @@ test("text-placeholder: engine placeholder command, visible marker + counter", (
   assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
 });
 
-test("draw-text: impl-1 fails closed with placeholder, never fillText", () => {
+test("draw-text: admitted run draws per cluster at engine positions", () => {
   const artifact = fixture("draw-text");
-  assert.equal(artifact.capabilities.draw_text, "fail-closed-placeholder-until-impl-2");
+  assert.equal(artifact.capabilities.draw_text, "per-cluster-filltext-subset");
   const { canvas, result } = paint(artifact);
-  const kinds = result.diagnostics.map((d) => d.kind);
-  assert.deepEqual(kinds, ["draw_text_placeholder"]);
-  assert.equal(result.diagnostics[0].reason, "web-text-port-impl-2-pending");
-  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+  const cmd = artifact.list.commands.find((c) => c.cmd === "draw_text");
+  const lines = cmd.lines;
+  const baselineY = (cmd.frame.y + lines[0].baseline_y) / 64;
+  const fills = canvas.ops.filter((op) => op[0] === "fillText");
+  // exact expected values (Hello, Body/400, 16 px)
+  assert.deepEqual(
+    fills.map((op) => [op[1], op[2], op[3]]),
+    [
+      ["H", 0, 1094 / 64],
+      ["e", 758 / 64, 1094 / 64],
+      ["l", 1335 / 64, 1094 / 64],
+      ["l", 1599 / 64, 1094 / 64],
+      ["o", 1863 / 64, 1094 / 64],
+    ],
+  );
+  assert.equal(fills[0][4], `#${artifact.theme[cmd.paint]}`);
+  assert.equal(fills[0][5], 1);
+  // engine-computed font, never measured
+  assert.ok(canvas.ops.some((op) => op[0] === "font" && op[1] === '400 16px "Nexa Noto Sans"'));
+  assert.equal(canvas.ops.filter((op) => op[0] === "measureText").length, 0);
+  assert.deepEqual(result.diagnostics, []);
 });
 
 test("native-slot: fail-closed diagnostic + outline placeholder, no DOM proxy", () => {
@@ -103,7 +119,7 @@ test("clip-balance: save/clip/restore brackets the child fill", () => {
   assert.ok(fillIndex > clipIndex, "child painted inside the clip");
   assert.ok(restoreIndex > fillIndex, "clip scope closed after the fill");
   assert.equal(canvas.stackDepth, 0);
-  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  assert.deepEqual(result.diagnostics, []);
 });
 
 test("v2-transform-opacity: scope pairs balanced, engine permille math recorded", () => {
@@ -121,10 +137,7 @@ test("v2-transform-opacity: scope pairs balanced, engine permille math recorded"
   // Fade at 100/200 ms: both layers mid-transition; permille compose 500.
   assert.deepEqual(alphas, [1, 0.5, 1, 0.5, 1]);
   assert.equal(canvas.stackDepth, 0);
-  assert.deepEqual(
-    result.diagnostics.map((d) => d.kind),
-    ["draw_text_placeholder", "draw_text_placeholder"],
-  );
+  assert.deepEqual(result.diagnostics, []);
 });
 
 test("unknown command throws [structural-error]", () => {
@@ -149,7 +162,7 @@ test("missing theme token refuses the frame", () => {
 });
 
 test("determinism: painting twice yields byte-identical op streams", () => {
-  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity"]) {
+  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection"]) {
     const artifact = fixture(stem);
     const a = paint(artifact);
     const b = paint(artifact);
@@ -160,22 +173,171 @@ test("determinism: painting twice yields byte-identical op streams", () => {
 
 test("cjk-emoji: draw_text fail-closed with placeholder + no fillText", () => {
   const artifact = fixture("draw-text");
-  // Substitute the surrogate-pair payload the bundled fonts cannot cover;
-  // the painter must not consult content — it fails every draw_text closed.
+  // Surrogate-pair payload outside the closed subset: the painter refuses
+  // the node (script/codepoint gates) and draws the visible placeholder.
   artifact.list.commands = artifact.list.commands.map((c) =>
     c.cmd === "draw_text" ? { ...c, text: "你好 👋 世界" } : c
   );
   const { canvas, result } = paint(artifact);
   assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
-  assert.equal(result.diagnostics[0].reason, "web-text-port-impl-2-pending");
+  assert.equal(result.diagnostics[0].reason, "web-unsupported-script");
   assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
   // Magenta body + 4 black outline bars, nothing else from the text leg.
   assert.ok(canvas.ops.some((op) => op[0] === "fillRect" && op[5] === PLACEHOLDER_FILL));
 });
 
 test("fixtures carry no floats: painter inputs are all integer LU", () => {
-  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity"]) {
+  for (const stem of ["fill-rect", "focus-indicator", "text-placeholder", "draw-text", "native-slot", "clip-balance", "v2-transform-opacity", "text-ligature", "text-arabic-rejection", "text-devanagari-placeholder", "text-bidi-rejection"]) {
     const raw = readFileSync(path.join(here, "fixtures", `${stem}.json`), "utf8");
     assert.ok(!/"[a-z_0-9]+":\s*-?\d+\.\d+/.test(raw), `${stem} contains a float token`);
   }
+});
+
+test("ligature: cluster map draws 'ffi' as one string at the engine position", () => {
+  const artifact = fixture("text-ligature");
+  const { canvas, result } = paint(artifact);
+  const cmd = artifact.list.commands.find((c) => c.cmd === "draw_text");
+  const baselineY = (cmd.frame.y + cmd.lines[0].baseline_y) / 64;
+  const fills = canvas.ops.filter((op) => op[0] === "fillText");
+  assert.deepEqual(
+    fills.map((op) => [op[1], op[2], op[3]]),
+    [
+      ["o", 0, baselineY],
+      ["ffi", 619 / 64, baselineY],
+      ["c", 1587 / 64, baselineY],
+      ["e", 2078 / 64, baselineY],
+    ],
+  );
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test("ligature: metrics mismatch between cmd and viewport refuses the frame", () => {
+  const artifact = fixture("text-ligature");
+  const cmd = artifact.list.commands.find((c) => c.cmd === "draw_text");
+  cmd.metrics_id = `${cmd.metrics_id.slice(0, -2)}ff`;
+  assert.throws(() => paint(artifact), /\[structural-error\] draw_text metrics_id does not match viewport/);
+});
+
+test("ligature: missing size_lu refuses the frame", () => {
+  const artifact = fixture("text-ligature");
+  const cmd = artifact.list.commands.find((c) => c.cmd === "draw_text");
+  delete cmd.size_lu;
+  assert.throws(() => paint(artifact), /size_lu/);
+});
+
+test("arabic-rejection: engine-shaped RTL Arabic fails closed to placeholder", () => {
+  const artifact = fixture("text-arabic-rejection");
+  const { canvas, result } = paint(artifact);
+  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  assert.equal(result.diagnostics[0].reason, "web-unsupported-script");
+  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+  assert.ok(canvas.ops.some((op) => op[0] === "fillRect" && op[5] === PLACEHOLDER_FILL));
+});
+
+test("devanagari-placeholder: engine-shaped Devanagari fails closed to placeholder", () => {
+  const artifact = fixture("text-devanagari-placeholder");
+  const { canvas, result } = paint(artifact);
+  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  assert.equal(result.diagnostics[0].reason, "web-unsupported-script");
+  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+  assert.ok(canvas.ops.some((op) => op[0] === "fillRect" && op[5] === PLACEHOLDER_FILL));
+});
+
+test("bidi-rejection: level-1 run in an ltr paragraph fails closed to placeholder", () => {
+  const artifact = fixture("text-bidi-rejection");
+  const { canvas, result } = paint(artifact);
+  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  assert.equal(result.diagnostics[0].reason, "web-unsupported-script");
+  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+});
+
+test("decomposed Latin (combining mark) falls closed to placeholder", () => {
+  const artifact = fixture("draw-text");
+  artifact.list.commands = artifact.list.commands.map((c) =>
+    c.cmd === "draw_text"
+      ? {
+          ...c,
+          text: "e\u0301", // e + U+0301 COMBINING ACUTE (not in the closed subset)
+          lines: [
+            {
+              baseline_y: c.lines[0].baseline_y,
+              advance: c.lines[0].advance,
+              runs: [
+                {
+                  face: 0,
+                  script: "Latn",
+                  level: 0,
+                  advance: c.lines[0].runs[0].advance,
+                  span: [0, 3],
+                  glyphs: [
+                    { id: 70, x: 0, y: 0, cluster: 0 },
+                    { id: 1, x: 500, y: 0, cluster: 2 },
+                  ],
+                },
+              ],
+            },
+          ],
+        }
+      : c,
+  );
+  const { canvas, result } = paint(artifact);
+  assert.deepEqual(result.diagnostics.map((d) => d.kind), ["draw_text_placeholder"]);
+  assert.equal(result.diagnostics[0].reason, "web-unsupported-script");
+  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 0);
+});
+
+test("precomposed Latin (U+00E9) is admitted", () => {
+  const artifact = fixture("draw-text");
+  artifact.list.commands = artifact.list.commands.map((c) =>
+    c.cmd === "draw_text"
+      ? {
+          ...c,
+          text: "é", // U+00E9 precomposed
+          lines: [
+            {
+              baseline_y: c.lines[0].baseline_y,
+              advance: c.lines[0].advance,
+              runs: [
+                {
+                  face: 0,
+                  script: "Latn",
+                  level: 0,
+                  advance: 758,
+                  span: [0, 2],
+                  glyphs: [{ id: 70, x: 0, y: 0, cluster: 0 }],
+                },
+              ],
+            },
+          ],
+        }
+      : c,
+  );
+  const { canvas, result } = paint(artifact);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(canvas.ops.filter((op) => op[0] === "fillText").length, 1);
+  assert.equal(canvas.ops.find((op) => op[0] === "fillText")[1], "é");
+});
+
+test("faces manifest: tampered family refuses the frame", () => {
+  const artifact = fixture("draw-text");
+  artifact.faces[0] = { ...artifact.faces[0], family: "" };
+  assert.throws(() => paint(artifact), /\[structural-error\] faces\[0\]/);
+});
+
+test("faces manifest: missing faces_license refuses the frame", () => {
+  const artifact = fixture("draw-text");
+  delete artifact.faces_license;
+  assert.throws(() => paint(artifact), /faces_license/);
+});
+
+test("closed subset spot checks", () => {
+  assert.equal(isSupportedCodepoint(0x0041), true); // 'A'
+  assert.equal(isSupportedCodepoint(0x0020), true); // space
+  assert.equal(isSupportedCodepoint(0x00e9), true); // é precomposed
+  assert.equal(isSupportedCodepoint(0x4e2d), false); // 中
+  assert.equal(isSupportedCodepoint(0x0301), false); // combining acute
+  assert.equal(isSupportedCodepoint(0x2019), true); // ’
+  assert.equal(isSupportedCodepoint(0x2026), true); // …
+  assert.equal(isSupportedCodepoint(0x2500), false); // box drawing
+  assert.equal(isSupportedCodepoint(0x0590), false); // Hebrew block edge (not in subset)
 });

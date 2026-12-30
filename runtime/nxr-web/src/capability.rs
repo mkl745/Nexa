@@ -2,10 +2,11 @@
 //!
 //! The table is static for this crate version: the host reads it to decide
 //! which legal-but-absent features to fail closed on (never to "optimistically"
-//! enable one). The `draw_text` entry documents the impl-1 posture: the
-//! per-cluster text port is **not** implemented in impl-1 (it is 13D-impl-2,
-//! ADR-0060 accepted for its own slice); the JS painter fail-closes
-//! `draw_text` as a visible labelled placeholder plus a diagnostics counter.
+//! enable one). The `draw_text` entry documents the impl-2 posture: the
+//! per-cluster subset text port is implemented (ADR-0060 amendment) — the
+//! JS painter draws admitted runs (Latin/Greek/Cyrillic, ltr, level 0) per
+//! cluster via `fillText` and fail-closes everything else as a visible
+//! labelled placeholder plus a diagnostics counter.
 
 use crate::json::Json;
 
@@ -44,7 +45,7 @@ pub fn capability_table() -> Json {
         ),
         (
             "draw_text".into(),
-            Json::Str("fail-closed-placeholder-until-impl-2".into()),
+            Json::Str("per-cluster-filltext-subset".into()),
         ),
         ("native_slots".into(), Json::Bool(false)),
         ("v2_commands".into(), Json::Bool(true)),

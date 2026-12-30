@@ -36,7 +36,8 @@ pub struct ScenarioBuild {
     pub theme: ThemeSnapshot,
 }
 
-/// The six fixtures of the 13D-impl-1 slice (design §12 impl-1).
+/// The fixture set: seven impl-1 scenarios (design §12 impl-1) plus the
+/// four impl-2 text-port scenarios (ADR-0060 amendment §5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
     /// Single opaque `fill_rect` (empty-label Button — exactly one command).
@@ -58,10 +59,24 @@ pub enum Scenario {
     /// Route transition (fade, 100/200 ms) ⇒ v2 transform/opacity scope
     /// pairs with matching pops (ADR-0052).
     V2TransformOpacity,
+    /// Latin text with an `ffi` ligature cluster ("office"): drawn through
+    /// the impl-2 per-cluster path (ADR-0060 amendment §5).
+    LigatureText,
+    /// Arabic run (RTL): engine shapes it; the painter refuses it
+    /// (script gate) and draws the placeholder (reason
+    /// `web-unsupported-script`).
+    ArabicRejection,
+    /// Devanagari run: engine shapes it; the painter refuses it
+    /// (script gate) and draws the placeholder.
+    DevanagariPlaceholder,
+    /// Mixed Latin/Hebrew LTR paragraph: the Hebrew run carries bidi
+    /// level 1; the painter refuses it (level gate) and draws the
+    /// placeholder.
+    BiDiRejection,
 }
 
-/// All scenarios, in stable id order (1..=7).
-pub const ALL: [Scenario; 7] = [
+/// All scenarios, in stable id order (1..=11).
+pub const ALL: [Scenario; 11] = [
     Scenario::FillRect,
     Scenario::FocusIndicator,
     Scenario::TextPlaceholder,
@@ -69,6 +84,10 @@ pub const ALL: [Scenario; 7] = [
     Scenario::NativeSlot,
     Scenario::ClipBalance,
     Scenario::V2TransformOpacity,
+    Scenario::LigatureText,
+    Scenario::ArabicRejection,
+    Scenario::DevanagariPlaceholder,
+    Scenario::BiDiRejection,
 ];
 
 impl Scenario {
@@ -83,6 +102,10 @@ impl Scenario {
             Scenario::NativeSlot => 5,
             Scenario::ClipBalance => 6,
             Scenario::V2TransformOpacity => 7,
+            Scenario::LigatureText => 8,
+            Scenario::ArabicRejection => 9,
+            Scenario::DevanagariPlaceholder => 10,
+            Scenario::BiDiRejection => 11,
         }
     }
 
@@ -103,6 +126,10 @@ impl Scenario {
             Scenario::NativeSlot => "native-slot",
             Scenario::ClipBalance => "clip-balance",
             Scenario::V2TransformOpacity => "v2-transform-opacity",
+            Scenario::LigatureText => "text-ligature",
+            Scenario::ArabicRejection => "text-arabic-rejection",
+            Scenario::DevanagariPlaceholder => "text-devanagari-placeholder",
+            Scenario::BiDiRejection => "text-bidi-rejection",
         }
     }
 }
@@ -191,13 +218,30 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
             let (scene, btn_id) = button_scene(&mut rt, &pipeline, 42);
             emit_display_list(&scene, Some(&btn_id))
         }
-        Scenario::TextPlaceholder | Scenario::DrawText => {
+        Scenario::TextPlaceholder
+        | Scenario::DrawText
+        | Scenario::LigatureText
+        | Scenario::ArabicRejection
+        | Scenario::DevanagariPlaceholder
+        | Scenario::BiDiRejection => {
+            // (text, role direction for the binding; None = no binding, which
+            // the engine renders as the fail-closed TextPlaceholder command)
+            let (utf8, direction): (&str, nexa_ui::layout::TextDirection) = match scenario {
+                Scenario::LigatureText => ("office", nexa_ui::layout::TextDirection::Ltr),
+                Scenario::ArabicRejection => ("مرحبا", nexa_ui::layout::TextDirection::Rtl),
+                Scenario::DevanagariPlaceholder => ("नमस्ते", nexa_ui::layout::TextDirection::Ltr),
+                Scenario::BiDiRejection => {
+                    ("hello שלום world", nexa_ui::layout::TextDirection::Ltr)
+                }
+                _ => ("Hello", nexa_ui::layout::TextDirection::Ltr),
+            };
+            let bound = scenario != Scenario::TextPlaceholder;
             let rt = UiRuntime::new();
             let root = Context::root();
             let txt = rt.element(
                 &root.child(1, Key::none()),
                 "Text",
-                vec![("text".into(), PropValue::Str("Hello".into()))],
+                vec![("text".into(), PropValue::Str(utf8.into()))],
             );
             let tree = rt.element(
                 &root.child(0, Key::none()),
@@ -209,12 +253,12 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
             let ir = layout_committed(&tree, vp, &pipeline, &m).expect("layout");
             let txt_id = NodeId::from_context(&root.child(1, Key::none()));
             let mut bindings = BTreeMap::new();
-            if scenario == Scenario::DrawText {
+            if bound {
                 let shaped = pipeline
                     .shape(nexa_ui::layout::TextRequest {
-                        utf8: "Hello",
+                        utf8,
                         role: nexa_ui::layout::TextRole::Body,
-                        direction: nexa_ui::layout::TextDirection::Ltr,
+                        direction,
                         max_width: None,
                         metrics: pipeline.metrics_id(),
                     })
