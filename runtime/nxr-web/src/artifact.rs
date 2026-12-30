@@ -469,16 +469,18 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
         }
         if name == "present_native_leaf" {
             let _ = expect_str(
-                field("slot_kind")
-                    .ok_or_else(|| structural(format!("commands[{index}] missing `slot_kind`")))?,
+                field("slot_kind").ok_or_else(|| {
+                    structural(format!("commands[{index}] missing `slot_kind`"))
+                })?,
                 &format!("commands[{index}].slot_kind"),
             )?;
             native_leaf_count += 1;
         }
         if name == "text_placeholder" {
             let reason = expect_str(
-                field("reason")
-                    .ok_or_else(|| structural(format!("commands[{index}] missing `reason`")))?,
+                field("reason").ok_or_else(|| {
+                    structural(format!("commands[{index}] missing `reason`"))
+                })?,
                 &format!("commands[{index}].reason"),
             )?;
             if reason.is_empty() {

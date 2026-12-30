@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use nexa_ui::layout::{
     Direction, LayoutMeasurements, Lu, NodeId, Size, TextMetrics, Viewport, layout_committed,
 };
+use nexa_ui::layout::{TextDirection, TextRequest, TextRole};
 use nexa_ui::nav::{
     Animation, AnimationClock, Easing, TransitionKind, TransitionState, transition_transforms,
 };
@@ -22,7 +23,6 @@ use nexa_ui::render::display_list::{DisplayList, emit_display_list, emit_route_t
 use nexa_ui::render::scene::{Scene, TextBinding, build_scene};
 use nexa_ui::text::{FontScale, TextPipeline};
 use nexa_ui::{Context, Key, Node, PropValue, UiRuntime};
-use nexa_ui::layout::{TextDirection, TextRequest, TextRole};
 
 use crate::theme::ThemeSnapshot;
 
@@ -150,11 +150,7 @@ fn save_button(
 
 /// Column containing one bound `"Save"` button; returns the scene and the
 /// button's id (for focus).
-fn button_scene(
-    rt: &mut UiRuntime,
-    pipeline: &TextPipeline,
-    handle: u64,
-) -> (Scene, NodeId) {
+fn button_scene(rt: &mut UiRuntime, pipeline: &TextPipeline, handle: u64) -> (Scene, NodeId) {
     let root = Context::root();
     let btn_ctx = root.child(1, Key::none());
     let (btn, bindings) = save_button(rt, &btn_ctx, pipeline, handle);
@@ -249,12 +245,14 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
             let tf_id = NodeId::from_context(&root.child(1, Key::none()));
             m.set_intrinsic_size(
                 tf_id,
-                Size::new(Lu::from_dp(160.0).expect("dp"), Lu::from_dp(40.0).expect("dp")),
+                Size::new(
+                    Lu::from_dp(160.0).expect("dp"),
+                    Lu::from_dp(40.0).expect("dp"),
+                ),
             )
             .expect("intrinsic size");
             let ir = layout_committed(&tree, vp, &pipeline, &m).expect("layout");
-            let scene =
-                build_scene(&tree, &ir, &BTreeMap::new(), Direction::Ltr).expect("scene");
+            let scene = build_scene(&tree, &ir, &BTreeMap::new(), Direction::Ltr).expect("scene");
             emit_display_list(&scene, None)
         }
         Scenario::ClipBalance => {
@@ -313,8 +311,7 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
                 Direction::Ltr,
                 AnimationClock { now_ms: 100 },
             );
-            emit_route_transition(&exiting, &entering, None, &transforms, true)
-                .expect("transition")
+            emit_route_transition(&exiting, &entering, None, &transforms, true).expect("transition")
         }
     };
     ScenarioBuild { list, theme }
