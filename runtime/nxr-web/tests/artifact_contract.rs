@@ -1,0 +1,203 @@
+//! Host-side (Leg B) verification of the frame artifact: determinism,
+//! committed-fixture byte identity, fail-closed validation, and the
+//! metrics-identity gate. Runs on the host toolchain — no wasm required.
+
+use std::path::PathBuf;
+
+use nxr_web::artifact::{ArtifactError, check_metrics_id, parse_and_validate};
+use nxr_web::fixtures::{ALL, Scenario, build_scenario};
+use nxr_web::frame::{build_frame_artifact, frame, last_error, artifact_len, set_scenario};
+
+fn fixture_bytes(stem: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/web/fixtures")
+        .join(format!("{stem}.json"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+#[test]
+fn every_scenario_builds_and_validates() {
+    for scenario in ALL {
+        let artifact = build_frame_artifact(scenario, 0)
+            .unwrap_or_else(|e| panic!("{} builds: {e}", scenario.fixture_stem()));
+        let view = parse_and_validate(&artifact)
+            .unwrap_or_else(|e| panic!("{} validates: {e}", scenario.fixture_stem()));
+        assert_eq!(view.list_version, if scenario == Scenario::V2TransformOpacity { 2 } else { 1 });
+        assert!(view.metrics_id.starts_with("nexa-hb/1:"));
+        assert!(view.theme_tokens > 0);
+    }
+}
+
+#[test]
+fn committed_fixtures_are_byte_identical_to_regeneration() {
+    for scenario in ALL {
+        let artifact = build_frame_artifact(scenario, 0).expect("fixture builds");
+        let committed = fixture_bytes(scenario.fixture_stem());
+        assert_eq!(
+            committed, artifact,
+            "fixture {} drifted; regenerate with `cargo run -p nxr-web --example dump_fixtures`",
+            scenario.fixture_stem()
+        );
+    }
+}
+
+#[test]
+fn artifact_is_deterministic_across_calls() {
+    for scenario in ALL {
+        let a = build_frame_artifact(scenario, 0).expect("first");
+        let b = build_frame_artifact(scenario, 0).expect("second");
+        assert_eq!(a, b, "{} is not deterministic", scenario.fixture_stem());
+    }
+}
+
+#[test]
+fn draw_text_fixture_carries_the_section_6_5_payload() {
+    let artifact = build_frame_artifact(Scenario::DrawText, 0).expect("builds");
+    assert!(artifact.contains("\"cmd\":\"draw_text\""));
+    assert!(artifact.contains("\"lines\":[{\"baseline_y\":"));
+    assert!(artifact.contains("\"glyphs\":[{\"id\":"));
+    assert!(artifact.contains("\"cluster\":"));
+    let view = parse_and_validate(&artifact).expect("validates");
+    assert_eq!(view.draw_text_count, 1);
+}
+
+#[test]
+fn text_placeholder_fixture_has_fail_closed_reason() {
+    let artifact = build_frame_artifact(Scenario::TextPlaceholder, 0).expect("builds");
+    assert!(artifact.contains("\"cmd\":\"text_placeholder\""));
+    assert!(artifact.contains("\"reason\":\"no shaped text binding\""));
+}
+
+#[test]
+fn unknown_command_is_rejected() {
+    let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    let tampered = artifact.replacen("\"cmd\":\"fill_rect\"", "\"cmd\":\"warp_grid\"", 1);
+    let error = parse_and_validate(&tampered).unwrap_err();
+    assert!(matches!(error, ArtifactError::Structural(ref m) if m.contains("warp_grid")));
+}
+
+#[test]
+fn float_tokens_are_rejected() {
+    let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    let tampered = artifact.replacen("\"frame\":0,", "\"frame\":0.5,", 1);
+    let error = parse_and_validate(&tampered).unwrap_err();
+    assert!(matches!(error, ArtifactError::Json(ref e) if e.message.contains("floating-point")));
+}
+
+#[test]
+fn v2_scopes_validate_and_v1_rejects_v2_commands() {
+    let artifact = build_frame_artifact(Scenario::V2TransformOpacity, 0).expect("builds");
+    let view = parse_and_validate(&artifact).expect("v2 validates");
+    assert_eq!(view.list_version, 2);
+
+    let v1 = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    // Splice a v2 command into a v1 list: validation must refuse it.
+    let tampered = v1.replacen(
+        "\"commands\":[{",
+        "\"commands\":[{\"cmd\":\"push_opacity\",\"node\":\"n\",\"opacity_permille\":500},{",
+        1,
+    );
+    let error = parse_and_validate(&tampered).unwrap_err();
+    assert!(matches!(error, ArtifactError::Structural(ref m) if m.contains("list_version 1")));
+}
+
+#[test]
+fn unbalanced_scopes_are_rejected() {
+    let artifact = build_frame_artifact(Scenario::V2TransformOpacity, 0).expect("builds");
+    // Remove the first whole pop_opacity command object plus one separating
+    // comma; the remaining list has one unclosed opacity scope.
+    let needle = "{\"cmd\":\"pop_opacity\"";
+    let start = artifact.find(needle).expect("pop_opacity present");
+    let end = artifact[start..].find('}').map(|i| start + i + 1).expect("command end");
+    let mut end2 = end;
+    if artifact[end2..].starts_with(',') {
+        end2 += 1;
+    }
+    let tampered = format!("{}{}", &artifact[..start], &artifact[end2..]);
+    assert!(tampered.len() < artifact.len());
+    let error = parse_and_validate(&tampered).unwrap_err();
+    assert!(
+        matches!(error, ArtifactError::Structural(ref m) if m.contains("opacity")),
+        "expected opacity-scope balance error, got {error:?}"
+    );
+}
+
+#[test]
+fn metrics_id_mismatch_refuses_the_frame() {
+    let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    let tampered = artifact.replacen(
+        "\"metrics_id\":\"nexa-hb/1:",
+        "\"metrics_id\":\"nexa-hb/1:deadbeef",
+        1,
+    );
+    let error = check_metrics_id(
+        // What the engine built the scene with:
+        &build_scenario(Scenario::FillRect).list.viewport.metrics_id,
+        &tampered,
+    )
+    .unwrap_err();
+    assert!(matches!(error, ArtifactError::MetricsIdMismatch { .. }));
+}
+
+#[test]
+fn frame_publish_path_is_fail_visible_on_unknown_scenario() {
+    // Uses the thread-local path the wasm export uses.
+    set_scenario(9999);
+    assert!(last_error().contains("unknown scenario id 9999"));
+    // No scenario is selected: frame() refuses and says so.
+    assert!(!frame(0));
+    assert_eq!(artifact_len(), 0);
+    // A valid selection recovers and publishes bytes.
+    set_scenario(Scenario::FillRect.id());
+    assert!(frame(0));
+    assert!(artifact_len() > 0);
+}
+
+#[test]
+fn committed_fixture_set_matches_registered_scenarios() {
+    // Guards against fixture/example drift: every scenario has exactly one
+    // committed fixture and vice versa.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures");
+    let mut committed: Vec<String> = std::fs::read_dir(&dir)
+        .expect("fixtures dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    committed.sort();
+    let mut expected: Vec<String> = ALL
+        .iter()
+        .map(|s| format!("{}.json", s.fixture_stem()))
+        .collect();
+    expected.sort();
+    assert_eq!(committed, expected);
+}
+
+/// CJK + emoji never reach the web painter: the bundled shaper refuses
+/// unsupported characters with a typed error (§9E TXT-R-08), so the
+/// fail-closed contract for out-of-subset scripts is enforced at the engine.
+/// The painter's script-agnostic fail-closed (impl-1 fails every draw_text)
+/// is pinned separately in `tests/web/painter.test.mjs`.
+#[test]
+fn cjk_and_emoji_fail_closed_before_they_reach_the_painter() {
+    use nexa_ui::layout::{TextDirection, TextMetrics, TextRequest, TextRole};
+    use nexa_ui::text::{FontScale, TextPipeline, TextShapeError};
+
+    let pipeline = TextPipeline::bundled(FontScale::One).expect("bundled pipeline");
+    for bad in ["你好", "\u{1F44B}", "世界 👋"] {
+        let error = pipeline
+            .shape(TextRequest {
+                utf8: bad,
+                role: TextRole::Body,
+                direction: TextDirection::Ltr,
+                max_width: None,
+                metrics: pipeline.metrics_id(),
+            })
+            .expect_err("unsupported characters must refuse to shape");
+        match error {
+            TextShapeError::UnsupportedCharacter(_) | TextShapeError::UnsupportedControl(_) => {}
+            other => panic!("unexpected error for {bad:?}: {other:?}"),
+        }
+        let label = error.placeholder_label().expect("TXT-R-08 label");
+        assert!(label.starts_with("unsupported text"), "label: {label}");
+    }
+}

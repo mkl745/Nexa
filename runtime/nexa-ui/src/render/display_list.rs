@@ -13,7 +13,7 @@ use crate::render::scene::{
     Content, LeafPresentation, NativeSlotKind, Scene, SceneDiagnostic, SceneNode, escape_json,
     node_id_str,
 };
-use crate::text::ShapedText;
+use crate::text::{ShapedText, shaped::write_lines_json};
 
 /// Version of the canonical 9D display-list command set (RA §6.1).
 pub const LIST_VERSION: u32 = 1;
@@ -549,13 +549,20 @@ fn write_command_json(cmd: &Command, out: &mut String) {
             write_rect_json(*frame, out);
             let _ = write!(
                 out,
-                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"line_count\":{}}}",
+                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"line_count\":{},\"lines\":[",
                 escape_json(text),
                 dir.as_str(),
                 escape_json(&paint.0),
                 escape_json(shaped.metrics_id.0.as_str()),
                 shaped.line_count
             );
+            // Additive payload (design §6.5; ADR-0058/0060, PD-36/PD-37):
+            // per-line glyph runs in the same byte shape as
+            // `ShapedText::to_json`'s lines array. Additive only — commands
+            // without this field are untouched and `list_version` is
+            // unchanged.
+            write_lines_json(&shaped.lines, out);
+            out.push_str("]}");
         }
         Command::TextPlaceholder { node, rect, reason } => {
             let _ = write!(

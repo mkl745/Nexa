@@ -291,6 +291,79 @@ jobs:
           ls -la target/wasm32-unknown-unknown/release/wasm_probe.wasm
           file target/wasm32-unknown-unknown/release/wasm_probe.wasm || true
 
+  # PD-38 (Phase 13, 13D-impl-1, D2): full wasm32 build of the renderer
+  # crate on the pinned 1.100.1 channel (rustup, not the PyPI rustc bin —
+  # that is why the provisioning question lives here and not locally).
+  # Artifact-size reporting is informational only (D7: 8 MiB budget is
+  # informational; never a gate here).
+  web-wasm-build:
+    name: "13D web — nxr-web wasm32 release build (1.100.1)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: Add wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build the wasm cdylib (release, --locked)
+        run: cargo build --release --target wasm32-unknown-unknown -p nxr-web --locked
+      - name: Report artifact size (informational)
+        run: |
+          wasm=target/wasm32-unknown-unknown/release/nxr_web.wasm
+          ls -la "$wasm"
+          size=$(stat -c%s "$wasm")
+          if [ "$size" -gt 8388608 ]; then
+            echo "::warning title=13D artifact size::nxr_web.wasm is ${size} bytes (> 8 MiB informational budget, D7)"
+          else
+            echo "nxr_web.wasm: ${size} bytes (within the 8 MiB informational budget, D7)"
+          fi
+
+  # PD-38 (Phase 13, 13D-impl-1): Leg A — node recording-shim golden tests.
+  # Zero npm dependencies; uses the runner's preinstalled node and the
+  # committed fixtures (tests/web/fixtures). No new actions are introduced,
+  # so the Full-SHA pinning gate is unaffected. Committed fixtures are
+  # re-verified byte-identical against regeneration in the same job.
+  web-recording-shim:
+    name: "13D web (recording-shim) — node --test"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: Committed fixtures match regeneration (byte-identical)
+        run: cargo run --locked --example dump_fixtures -- --check
+      - name: Leg A — painter vs committed fixtures
+        run: |
+          node --version
+          cd tests/web && node --test painter.test.mjs
+
+  # PD-38 (Phase 13, 13D-impl-1, D3): pixel smoke CI-AUTHORITATIVE via
+  # Playwright + headless Chromium (npm installs are impossible in the
+  # local build sandbox; nothing here may run with continue-on-error —
+  # a provisioning or assertion failure fails the job and leaves the
+  # pixel gate UNMET, never silently green).
+  web-pixel:
+    name: "13D web (pixel smoke, CI-authoritative)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: Add wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build the wasm cdylib (release, --locked)
+        run: cargo build --release --target wasm32-unknown-unknown -p nxr-web --locked
+      - name: Install Playwright (lockfile-pinned)
+        run: |
+          cd tests/web
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Pixel smoke (scenarios 1, 2, 6, 4)
+        run: node tools/web/pixel_check.mjs
+
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
     name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)

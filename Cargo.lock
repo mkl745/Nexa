@@ -433,6 +433,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nxr-web"
+version = "0.1.0"
+dependencies = [
+ "nexa-ui 0.1.0",
+]
+
+[[package]]
 name = "rustybuzz"
 version = "0.20.1"
 dependencies = [

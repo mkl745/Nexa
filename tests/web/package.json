@@ -1,0 +1,9 @@
+{
+  "name": "nexa-web-verify",
+  "version": "0.0.0",
+  "private": true,
+  "description": "CI-only devDependencies for the 13D web renderer verify tooling (PD-38). Never installed locally for development; GitHub-hosted runners only. Not shipped (PD-6).",
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

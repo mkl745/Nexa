@@ -132,44 +132,52 @@ impl ShapedText {
             self.baseline.raw(),
             self.line_count
         ));
-        for (index, line) in self.lines.iter().enumerate() {
-            if index > 0 {
+        write_lines_json(&self.lines, &mut out);
+        out.push_str("]}");
+        out
+    }
+}
+
+/// Serializes the shaped lines array (`[{"baseline_y":N,..},..]`) into `out`.
+///
+/// Shared by [`ShapedText::to_json`] and the DisplayList `draw_text` glyph
+/// payload (design §6.5) so both byte-agree by construction.
+pub(crate) fn write_lines_json(lines: &[ShapedLine], out: &mut String) {
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"baseline_y\":{},\"advance\":{},\"runs\":[",
+            line.baseline_y.raw(),
+            line.advance.raw()
+        ));
+        for (run_index, run) in line.runs.iter().enumerate() {
+            if run_index > 0 {
                 out.push(',');
             }
             out.push_str(&format!(
-                "{{\"baseline_y\":{},\"advance\":{},\"runs\":[",
-                line.baseline_y.raw(),
-                line.advance.raw()
+                "{{\"face\":{},\"script\":\"{}\",\"level\":{},\"advance\":{},\"glyphs\":[",
+                run.face,
+                ScriptId(run.script.0),
+                run.level,
+                run.advance.raw()
             ));
-            for (run_index, run) in line.runs.iter().enumerate() {
-                if run_index > 0 {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+                if glyph_index > 0 {
                     out.push(',');
                 }
                 out.push_str(&format!(
-                    "{{\"face\":{},\"script\":\"{}\",\"level\":{},\"advance\":{},\"glyphs\":[",
-                    run.face,
-                    ScriptId(run.script.0),
-                    run.level,
-                    run.advance.raw()
+                    "{{\"id\":{},\"x\":{},\"y\":{},\"cluster\":{}}}",
+                    glyph.id,
+                    glyph.x.raw(),
+                    glyph.y.raw(),
+                    glyph.cluster
                 ));
-                for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                    if glyph_index > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&format!(
-                        "{{\"id\":{},\"x\":{},\"y\":{},\"cluster\":{}}}",
-                        glyph.id,
-                        glyph.x.raw(),
-                        glyph.y.raw(),
-                        glyph.cluster
-                    ));
-                }
-                out.push_str("]}");
             }
             out.push_str("]}");
         }
         out.push_str("]}");
-        out
     }
 }
 

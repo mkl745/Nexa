@@ -13,7 +13,7 @@
 
 mod fonts;
 mod sha256;
-mod shaped;
+pub(crate) mod shaped;
 mod typography;
 
 pub use fonts::{BundledFace, FONT_COUNT, FontLoadError, FontSlot, FontStack};

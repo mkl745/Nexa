@@ -35,6 +35,7 @@ members = [
     "runtime/nexa-platform",
     "runtime/nexa-ui",
     "runtime/nexa-ui-android",
+    "runtime/nxr-web",
     "backend/nexa-server",
     "tools/nexa-bench",
     "tools/nexa-preview",
@@ -88,6 +89,7 @@ nexa-preview = { path = "tools/nexa-preview" }
 nexa-db = { path = "runtime/nexa-db" }
 nexa-platform = { path = "runtime/nexa-platform" }
 nexa-ui = { path = "runtime/nexa-ui" }
+nxr-web = { path = "runtime/nxr-web" }
 unicode-ident = { path = "vendor/unicode-ident" }
 unicode-normalization = { path = "vendor/unicode-normalization" }
 # Phase 09 9E-impl: the ADR-0028 shaper closure plus the UAX #9/#14 implementations
