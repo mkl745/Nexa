@@ -144,7 +144,7 @@ fn structural(msg: impl Into<String>) -> ArtifactError {
     ArtifactError::Structural(msg.into())
 }
 
-fn expect_int<'j>(value: &'j Json, what: &str) -> Result<i64, ArtifactError> {
+fn expect_int(value: &Json, what: &str) -> Result<i64, ArtifactError> {
     value
         .as_int()
         .ok_or_else(|| structural(format!("{what} must be an integer")))
