@@ -229,9 +229,7 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
             let (utf8, direction): (&str, nexa_ui::layout::TextDirection) = match scenario {
                 Scenario::LigatureText => ("office", nexa_ui::layout::TextDirection::Ltr),
                 Scenario::ArabicRejection => ("مرحبا", nexa_ui::layout::TextDirection::Rtl),
-                Scenario::DevanagariPlaceholder => {
-                    ("नमस्ते", nexa_ui::layout::TextDirection::Ltr)
-                }
+                Scenario::DevanagariPlaceholder => ("नमस्ते", nexa_ui::layout::TextDirection::Ltr),
                 Scenario::BiDiRejection => {
                     ("hello שלום world", nexa_ui::layout::TextDirection::Ltr)
                 }
