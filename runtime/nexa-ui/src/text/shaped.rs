@@ -66,6 +66,10 @@ pub struct GlyphRun {
     pub glyphs: Vec<Glyph>,
     /// Sum of glyph advances, in LU (clamped fits are line-level, §9.1).
     pub advance: Lu,
+    /// Absolute UTF-8 byte range of this run in the request text
+    /// (13D-impl-2, ADR-0060 amendment: the painter slices the exact
+    /// per-cluster strings from it).
+    pub span: std::ops::Range<usize>,
 }
 
 /// One visual line of shaped text.
@@ -96,6 +100,10 @@ pub struct ShapedText {
     pub line_count: u32,
     /// Lines in visual top-to-bottom order.
     pub lines: Vec<ShapedLine>,
+    /// Role size in LU used for shaping (13D-impl-2, ADR-0060 amendment:
+    /// the web painter needs it to set `ctx.font`). Not part of
+    /// [`ShapedText::to_json`]; emitted command-side only.
+    pub size_lu: Lu,
 }
 
 impl ShapedText {
@@ -157,11 +165,13 @@ pub(crate) fn write_lines_json(lines: &[ShapedLine], out: &mut String) {
                 out.push(',');
             }
             out.push_str(&format!(
-                "{{\"face\":{},\"script\":\"{}\",\"level\":{},\"advance\":{},\"glyphs\":[",
+                "{{\"face\":{},\"script\":\"{}\",\"level\":{},\"advance\":{},\"span\":[{},{}],\"glyphs\":[",
                 run.face,
                 ScriptId(run.script.0),
                 run.level,
-                run.advance.raw()
+                run.advance.raw(),
+                run.span.start,
+                run.span.end
             ));
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 if glyph_index > 0 {
@@ -227,8 +237,10 @@ mod tests {
                         cluster: 0,
                     }],
                     advance: Lu::from_raw(640),
+                    span: 0..5,
                 }],
             }],
+            size_lu: Lu::from_raw(1024),
         }
     }
 
@@ -241,6 +253,7 @@ mod tests {
              \"width\":640,\"height\":1280,\"baseline\":900,\"line_count\":1,\
              \"lines\":[{\"baseline_y\":900,\"advance\":640,\
              \"runs\":[{\"face\":0,\"script\":\"Latn\",\"level\":0,\"advance\":640,\
+             \"span\":[0,5],\
              \"glyphs\":[{\"id\":36,\"x\":0,\"y\":0,\"cluster\":0}]}]}]}"
         );
         // Deterministic: identical bytes on a second render.

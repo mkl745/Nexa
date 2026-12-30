@@ -549,11 +549,12 @@ fn write_command_json(cmd: &Command, out: &mut String) {
             write_rect_json(*frame, out);
             let _ = write!(
                 out,
-                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"line_count\":{},\"lines\":[",
+                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"size_lu\":{},\"line_count\":{},\"lines\":[",
                 escape_json(text),
                 dir.as_str(),
                 escape_json(&paint.0),
                 escape_json(shaped.metrics_id.0.as_str()),
+                shaped.size_lu.raw(),
                 shaped.line_count
             );
             // Additive payload (design §6.5; ADR-0058/0060, PD-36/PD-37):
