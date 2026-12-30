@@ -27,7 +27,10 @@ fn main() {
                     println!("OK   {}", path.display());
                 }
                 Ok(_) => {
-                    eprintln!("STALE {} (regenerate with --example dump_fixtures)", path.display());
+                    eprintln!(
+                        "STALE {} (regenerate with --example dump_fixtures)",
+                        path.display()
+                    );
                     failed = true;
                 }
                 Err(error) => {
