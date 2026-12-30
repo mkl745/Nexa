@@ -36,8 +36,7 @@ fn family_for(slot: nexa_ui::text::FontSlot) -> &'static str {
 }
 
 fn base64_encode_into(bytes: &[u8], out: &mut String) {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut index = 0;
     while index < bytes.len() {
         let a = bytes[index] as u32;
@@ -125,11 +124,7 @@ pub fn base64_decode_ok(input: &str) -> bool {
     }
     for chunk in bytes.chunks(4) {
         let pad = if chunk[3] == b'=' {
-            if chunk[2] == b'=' {
-                2
-            } else {
-                1
-            }
+            if chunk[2] == b'=' { 2 } else { 1 }
         } else {
             0
         };
@@ -154,21 +149,30 @@ mod tests {
 
     #[test]
     fn base64_roundtrip_vectors() {
-        assert_eq!({
-            let mut s = String::new();
-            base64_encode_into(b"Man", &mut s);
-            s
-        }, "TWFu");
-        assert_eq!({
-            let mut s = String::new();
-            base64_encode_into(b"Ma", &mut s);
-            s
-        }, "TWE=");
-        assert_eq!({
-            let mut s = String::new();
-            base64_encode_into(b"M", &mut s);
-            s
-        }, "TQ==");
+        assert_eq!(
+            {
+                let mut s = String::new();
+                base64_encode_into(b"Man", &mut s);
+                s
+            },
+            "TWFu"
+        );
+        assert_eq!(
+            {
+                let mut s = String::new();
+                base64_encode_into(b"Ma", &mut s);
+                s
+            },
+            "TWE="
+        );
+        assert_eq!(
+            {
+                let mut s = String::new();
+                base64_encode_into(b"M", &mut s);
+                s
+            },
+            "TQ=="
+        );
     }
 
     #[test]
