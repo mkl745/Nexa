@@ -117,6 +117,10 @@ HARD GATE: zero commits this slice would be BLOCKED; this slice is docs/audit on
 
 13D is closed as scoped and observed. **No next sub-milestone is started.** PR #49 remains open for the owner. The only claims in this report are the ones CI observed at the named heads and the local rows explicitly marked local; everything else is recorded as a non-claim or a gap. Nothing here is rounded up.
 
-## Addendum (post-closure): CI observed at the closure head
+## Addendum (post-closure): CI observed at the closure head `c59c5c2`
 
-_Pending — to be appended after this closure commit's CI completes; nothing will be claimed beyond what it observes._
+At the closure commit `c59c5c2`, the triggered runs completed; every job is observed, nothing extrapolated:
+
+**Push `arena/7debe82d-nexa`:** Nexa CI `52849429528` — **success** (all ten jobs: Interop example; 13D web recording-shim; OQ-1 Rust Toolchain Provisioning Gate (1.100.1); 13D wasm32 toolchain probe; Feature-enabled 13B (tls, ws, reactor); 13D web pixel smoke (CI-authoritative); MSRV floor (1.97.0); 13D web nxr-web wasm32 release build; Docs, Links & Phase 1-2 Spikes; OQ-3 Android NDK r30 Experiment 9A **skipped by design**). Nexa Release Gates `52849429498` — **success** (SBOM + checksum manifest; Workflow supply-chain hygiene; Reproducibility; Supply chain (cargo audit + cargo deny); **Sanitizers — success**, i.e. the impl-1 §7 anomaly did not recur). **PR #49 (opened before 13D began):** Nexa CI `52849440181` — **success**; Nexa Release Gates `52849440381` — **success**; **Android 9G Integration `52849440170` — success**, all six legs: Build Nexa UI for Android; Build debug APK (API 35); **API 31 Canvas pixels + 9D input**; **API 26 reports shaped text unsupported**; **API 35 Canvas pixels + 9D input**; **API 30 reports shaped text unsupported**.
+
+This is a docs/audit-only head: `git diff --stat 0005c70..c59c5c2` = plan + report only; zero code changes, so the impl-4 `0005c70` job-level evidence (feature suites 84/134/89/158, artifact_contract 21/21, event_contract 27/27, fixtures 13/13 byte-stable) is inherited byte-for-byte by `c59c5c2` and is not re-measured here. Nothing in this report claims beyond the heads it names. **13D stays closed for the commissioned scope; Phase 13 is not closed; the next sub-milestone (13E blocked-resource / 13F gated) requires owner commission.**
