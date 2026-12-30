@@ -14,7 +14,12 @@
 //! event path, the a11y projection and `docs/ui/WEB_RENDERER.md` are
 //! 13D-impl-2/3/4 and are **not** implemented here.
 
-#![forbid(unsafe_code)]
+// Phase 13D hardening (PD-43): the only `unsafe` surface in this crate is the
+// WASM FFI boundary below (`#[unsafe(no_mangle)] pub extern "C"` entries,
+// each scoped with `#[allow(unsafe_code)]`); deny anything else. Zero
+// `unsafe {}` blocks, zero raw-pointer dereferences. Symbol visibility is
+// required by the host; the bodies are safe Rust.
+#![deny(unsafe_code)]
 
 pub mod artifact;
 pub mod capability;

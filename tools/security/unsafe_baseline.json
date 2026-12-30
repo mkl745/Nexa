@@ -779,7 +779,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 17,
+      "line": 18,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -787,7 +787,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 25,
+      "line": 27,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -795,7 +795,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 31,
+      "line": 34,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -803,7 +803,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 37,
+      "line": 41,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -811,7 +811,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 43,
+      "line": 48,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -819,7 +819,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 49,
+      "line": 55,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -827,7 +827,7 @@
     },
     {
       "path": "runtime/nxr-web/src/ffi.rs",
-      "line": 55,
+      "line": 62,
       "kind": "extern_c",
       "class": "bounded",
       "disposition": "accepted",
@@ -870,7 +870,7 @@
     "runtime/nexa-tls": "allow",
     "runtime/nexa-ui": "none",
     "runtime/nexa-ui-android": "deny",
-    "runtime/nxr-web": "forbid",
+    "runtime/nxr-web": "deny",
     "tools/nexa-bench": "none",
     "tools/nexa-preview": "none"
   }

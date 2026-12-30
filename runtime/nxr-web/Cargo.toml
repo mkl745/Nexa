@@ -13,8 +13,20 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[lints]
-workspace = true
+[lints.rust]
+# LINT EXCEPTION (WASM FFI boundary; Phase 13D, PD-43 — nexa-ui-android
+# Phase 09/10.5i precedent):
+# the workspace sets `unsafe_code = "forbid"`; exported C-ABI symbols require
+# `#[unsafe(no_mangle)]`, which that lint rejects. The exception is scoped to
+# THIS crate only. The crate contains zero `unsafe {}` blocks and zero raw
+# pointer dereferences. Returned bytes are pulled from the single exported
+# WASM linear memory by the JS host before the next export call (no pointers
+# retained across calls; single-threaded wasm). Every other workspace lint is
+# mirrored verbatim.
+unsafe_code = "allow"
+missing_debug_implementations = "warn"
+missing_docs = "allow"
+
 
 [dependencies]
 nexa-ui.workspace = true
