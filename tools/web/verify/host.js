@@ -44,6 +44,7 @@ import {
 } from "./events.mjs";
 import { DomNativeLeafManager } from "./proxy.mjs";
 import { AriaShadowLayer } from "./a11y.mjs";
+import { semanticsIdToSceneNodeId } from "./ids.mjs";
 
 const canvas = document.getElementById("canvas");
 const stage = document.getElementById("stage");
@@ -136,7 +137,14 @@ const manager = new DomNativeLeafManager({
 const a11y = new AriaShadowLayer({
   document,
   host: document.body,
-  getProxyEl: (nodeId) => manager.proxies.get(nodeId)?.el ?? null,
+  // The proxy manager keys TextField leaves by the DisplayList spelling
+  // (present_native_leaf `node`); the semantics tree uses the
+  // `context:...` spelling. Bridge the two serializations of the same
+  // committed-node identity (host-side codec; the artifact is untouched).
+  getProxyEl: (nodeId) => {
+    const sceneId = semanticsIdToSceneNodeId(nodeId);
+    return sceneId === null ? null : manager.proxies.get(sceneId)?.el ?? null;
+  },
   onBlurNode: (nodeId) => {
     if (a11y.focusedNodeId() === nodeId) {
       dispatchEventJson(focusEvent(false));

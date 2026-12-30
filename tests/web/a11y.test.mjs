@@ -442,3 +442,46 @@ test("fixture: input-edit projects text_input to the proxy (no layer element)", 
   assert.equal(proxy.getAttribute("role"), "textbox");
   assert.equal(proxy.getAttribute("aria-label"), "Search");
 });
+
+// The verify host bridges the two NodeId serializations (semantics IR
+// `context:…` vs scene/DisplayList `slot:key`) with a fail-closed codec
+// (tools/web/verify/ids.mjs). These tests pin that bridge.
+import { semanticsIdToSceneNodeId } from "../../tools/web/verify/ids.mjs";
+
+test("semanticsIdToSceneNodeId maps a single frame", () => {
+  assert.equal(semanticsIdToSceneNodeId("context:1@0"), "1:0");
+  assert.equal(semanticsIdToSceneNodeId("context:12@345"), "12:345");
+});
+
+test("semanticsIdToSceneNodeId maps nested frames", () => {
+  assert.equal(semanticsIdToSceneNodeId("context:1@0/2@3/4@5"), "1:0/2:3/4:5");
+});
+
+test("semanticsIdToSceneNodeId maps the synthetic root", () => {
+  assert.equal(semanticsIdToSceneNodeId("synthetic:root"), "synthetic_root");
+});
+
+test("semanticsIdToSceneNodeId fails closed on everything else", () => {
+  for (const bad of [
+    "context:root",
+    "context:",
+    "context:",
+    "context:@0",
+    "context:1@",
+    "context:1",
+    "context:a@b",
+    "context:1@b",
+    "context:-1@0",
+    "context:1@0//2@0",
+    "1:0",
+    "synthetic_root",
+    "garbage",
+    "CONTEXT:1@0",
+    "",
+  ]) {
+    assert.equal(semanticsIdToSceneNodeId(bad), null, `expected null for ${JSON.stringify(bad)}`);
+  }
+  assert.equal(semanticsIdToSceneNodeId(null), null);
+  assert.equal(semanticsIdToSceneNodeId(undefined), null);
+  assert.equal(semanticsIdToSceneNodeId(42), null);
+});

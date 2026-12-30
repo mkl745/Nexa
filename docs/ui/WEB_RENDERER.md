@@ -159,7 +159,11 @@ semantics surface, not a second UI — plus the proxy embodiment for
   synced `aria-label` from the engine-resolved label, `aria-disabled`,
   `tabindex`). A hidden duplicate textbox would be an unusable duplicate
   focus stop; the layer omits `text_input` nodes. Every other node gets
-  exactly one layer element.
+  exactly one layer element. The proxy manager keys leaves by the
+  DisplayList spelling (`1:0`) while the semantics tree spells the same
+  committed identity as `context:1@0`; the verify host bridges the two
+  serializations with a fail-closed codec
+  (`tools/web/verify/ids.mjs`; the artifact bytes are untouched).
 - Roles map 1:1: `button`→`role="button"`; `text`→`role="text"`;
   `heading`→`role="heading" aria-level="1"` (the v1 role vocabulary has no
   level — always 1); `image`→`role="img"`;
