@@ -1243,3 +1243,9 @@ unsupported surfaces are enumerated in
   String-payload event instead.
 - **Recorded per owner decision at the 13A closure (2026-12-26). Out of 13A
   scope; not fixed here; not claimed fixed.**
+
+## Phase 13D impl-1 addendum (2026-12-30): unsafe inventory bookkeeping (PD-40/PD-41/PD-42)
+
+- **Unsafe cap is 104/38 (PD-40, owner-ratified).** `runtime/nxr-web` exports 7 ABI symbols (`#[unsafe(no_mangle)] pub extern "C" fn nxr_web_*`) for the wasm pull boundary; the repository scanner counts FFI export definitions as `extern_c` sites, exactly as it counts the 5 JNI export symbols in `runtime/nexa-ui-android`. The 7 sites are baselined as FFI exports (`bounded`, `accepted`, PD-41). **Zero new unsafe operations** — no `unsafe` blocks/fns/impls in `nxr-web`, which is `#![forbid(unsafe_code)]`; the workspace `unsafe_code = "forbid"` lint is unchanged.
+- **OQ-INV-01 (DEFERRED, unresolved, non-blocking).** The scanner cannot distinguish FFI export definitions from `extern "C" {}` import declarations; both count as `extern_c` sites. Separating them (a distinct `ffi_export` kind) would reclassify existing baselined JNI records and move the cap below 97/37 — recorded as a potential future audit-tool improvement with its own ADR and commission; not done in 13D-impl-1 or impl-2; no gate is weakened meanwhile (`unsafe_inventory.py --check` enforces the baseline).
+- **97/37 references in earlier Phase-13 documents are historical** (PD-36 wording, design §2.5/§6/§9, ADR-0058 clause 5, ADR-0059 clause 9) and are superseded by PD-40; see the dated errata in ADR-0058/ADR-0059 and the design doc. This addendum is additive; nothing was removed.

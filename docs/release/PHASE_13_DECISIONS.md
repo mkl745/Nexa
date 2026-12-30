@@ -912,3 +912,95 @@ commission and PD record.
 **Non-effects of this record (PD-39).** The plan's pixel exit gate is
 unaffected (PD-38 rules); the recording-shim leg does not waive any
 existing test or gate; no OQ is resolved; this is not a parity claim.
+## PD-40 — Unsafe inventory cap ratification: 97/37 → 104/38 (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-30, 13D-impl-1 recovery commission).** The
+unsafe inventory cap is ratified at **104 sites / 38 crates**, superseding the
+97/37 figure quoted by the 13D design (§2.5/§6/§9), ADR-0058 clause 5, ADR-0059
+clause 9 and guardrail note, and this register's earlier PD-36 wording
+("expected delta zero new sites"). The delta is exactly **+7 `extern_c`
+scanner-counted FFI export symbols** (`#[unsafe(no_mangle)] pub extern "C" fn
+nxr_web_*` in `runtime/nxr-web/src/ffi.rs`): 0 `unsafe` blocks, 0 `unsafe fn`,
+0 `unsafe impl`, 0 unsafe operations of any kind. The crate keeps
+`#![forbid(unsafe_code)]`; the workspace `unsafe_code = "forbid"` lint is
+unchanged. `runtime/nxr-web` is added to the `crates` map in
+`tools/security/unsafe_baseline.json` as `forbid` (crate count 37 → 38).
+
+**Rationale.** The 13D design (line 108/113) claimed "zero new unsafe sites by
+construction (cap stays 97/37 — not consumed)" based on the absence of
+`extern "C" {}` import blocks. The repository scanner
+(`tools/security/unsafe_inventory.py`) counts **any** `extern "C"` item —
+export definitions included — exactly as it already counts the 5 JNI export
+symbols in `runtime/nexa-ui-android` (baselined as `bounded`/`accepted`).
+Implementation surfaced the conflict; the owner resolved it in this record,
+not by weakening the gate.
+
+**Why this is not a posture change.** (i) Zero new unsafe operations — the 7
+sites are ABI export symbols with safe bodies; (ii) precedent-exact: the
+cap already includes the 5 JNI exports the same way; (iii) the crate is
+mechanically forbidden from ever containing unsafe; (iv) the JS host pulls
+bytes from WASM before each subsequent call — no retained pointers (bounded
+host contract, PD-41); (v) CI gate (`unsafe_inventory.py --check`) stays
+enforced, now at 104/38.
+
+**Non-effects.** No existing site record is modified except by the additive
+baseline update (7 new records, PD-41). PD-18's "97/37" wording elsewhere in
+this register is historical and is superseded by this PD for all future
+13D work. PD-11 default preserved; PD-14 triggers preserved; PD-25 untouched;
+no new crates.io deps (PD-7); no frozen parser/sema/HIR edits.
+
+**Non-claims.** This is a bookkeeping correction ratified by the owner, not
+evidence of new risk admitted, not a weakening of any gate, and not a basis
+for any future cap extension.
+
+## PD-41 — "FFI export" class formalized for WASM/JNI boundary exports (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-30).** The class used for ABI export
+symbols that contain no unsafe operations is formalized as **FFI export**
+(scanner kind `extern_c`; record `class: bounded`, `disposition: accepted`).
+Each member carries the bounded host contract: **the host pulls the bytes
+(frame artifact / error string) out of WASM linear memory before the next
+export call; no pointers are retained across calls; single-threaded wasm;
+no JS-visible shared state beyond the one exported `memory`.**
+
+Members after this commit: the 5 JNI exports in `runtime/nexa-ui-android`
+(existing baseline, unchanged records) and the 7 wasm exports in
+`runtime/nxr-web/src/ffi.rs` (new records: `nxr_web_set_scenario`,
+`nxr_web_frame`, `nxr_web_artifact_len`, `nxr_web_artifact_ptr`,
+`nxr_web_frame_sequence`, `nxr_web_error_len`, `nxr_web_error_ptr`) — notes
+per site: "FFI export (PD-41): host pulls bytes before next call; no retained
+pointers; consistent with nexa-ui-android precedent."
+
+**PD-3 disposition (each of the 7 sites).** class `bounded`; disposition
+`accepted`; revisit criterion: if the host contract changes (host retains
+pointers across calls, streaming with held references, or any new export
+appearing), the site is re-classified in its own PD-3 record before merge.
+**PD-11 preserved.** No Critical/High results from this class; it adds no
+residual-risk acceptance (SECURITY_REVIEW.md §6–§8 unchanged in outcome).
+
+**Non-effects.** No import declarations (`extern "C" {}` blocks) are
+authorized by this class; adding one remains STOP → BLOCKED. The scanner is
+not modified by this PD (see PD-42).
+
+## PD-42 — Scanner refinement (separate FFI-export kind) deferred: OQ-INV-01 (13D-impl-1)
+
+**Decision (owner-approved, 2026-12-30).** Refining `unsafe_inventory.py` to
+emit a distinct `ffi_export` kind (export definitions excluded from the
+unsafe-site cap but still scanned and required to carry notes) is recorded
+and **deferred** as **OQ-INV-01 (DEFERRED, unresolved, non-blocking)** — a
+potential future audit-tool improvement with its own ADR and commission.
+It is explicitly NOT done in 13D-impl-1; Option 2 of the recovery commission
+was rejected because it would (a) reclassify the 5 baselined JNI records and
+move the cap below 97/37 in the opposite direction, and (b) change a shared
+audit tool mid-implementation. No action in impl-1 or impl-2. **OQ-INV-01 is a
+new deferred register entry; no OPEN OQ is resolved by this record** (OQ-UI-20
+stays DEFERRED; OQ-TXT-03 preserved; OQ-RND-* untouched).
+
+**KNOWN_LIMITATIONS.md** carries the matching limitation line (2026-12-30
+addendum): the scanner cannot distinguish FFI export definitions from import
+declarations by construction; both are counted as `extern_c` sites; the
+cap bookkeeping is enforced by the baseline, not by the scanner.
+
+**Non-effects.** `unsafe_inventory.py` byte-identical to its pre-impl-1 state;
+`test_unsafe_inventory.py` unchanged; the CI gate remains
+`unsafe_inventory.py --check` at 104/38 (PD-40).

@@ -54,3 +54,8 @@ Revisit (with a new ADR + owner sign-off) if: (i) a second interactive web consu
 ## Non-goals
 
 No implementation; no pixel claim; no app-runtime; no a11y parity; no IME; no new OQ resolution; no ADR acceptance; no gate removal; no frozen-stage edit; no publication.
+
+
+---
+
+**ERRATUM (2026-12-30, PD-40/PD-41/PD-42).** Clause 5's "Unsafe inventory stays **97/37**; no PD-3 disposition or cap move required" is superseded: the cap is ratified at **104/38** by PD-40 — the 7 `nxr_web_*` wasm export symbols are baselined as FFI exports (`bounded`, `accepted`, PD-41). Zero new unsafe *operations*; `unsafe_code = "forbid"` unchanged; the scanner is unchanged; the JS pull boundary and no-import-block construction are unchanged. Scanner-refinement (a separate FFI-export kind) is deferred as OQ-INV-01 (PD-42). The acceptance scope of this ADR (impl-1 only) is unchanged.

@@ -49,3 +49,8 @@ Only via a new ADR + owner PD-7 record for each new crate: (i) `wasm-bindgen` fo
 ## Implementation plan
 
 Fold into 13D-impl-1 (crate skeleton, exports, buffer protocol, CI job proposal, `cargo check --target` gate, reproducibility check) — no separate session.
+
+
+---
+
+**ERRATUM (2026-12-30, PD-40/PD-41/PD-42).** All references to "97/37" in this ADR (clause 9's gate wording and the guardrails note) are superseded by PD-40: the inventory cap is ratified at **104/38**. The 7 `nxr_web_*` FFI export symbols (`#[unsafe(no_mangle)] pub extern "C" fn`, no unsafe bodies) are baselined as FFI exports (`bounded`, `accepted`, PD-41; revisit criterion: host retains pointers / streaming with held references ⇒ re-classify before merge). The construction claim (no `extern "C" {}` import blocks; zero new unsafe operations; `forbid`) is unchanged in substance; the "zero new sites" bookkeeping wording was inaccurate against the repository scanner, which counts export definitions — corrected by PD-40 with owner ratification. Scanner refinement deferred as OQ-INV-01 (PD-42); not BLOCKED. The acceptance scope (impl-1 only) is unchanged.
