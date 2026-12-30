@@ -349,7 +349,7 @@ jobs:
       - name: Leg A — painter vs committed fixtures
         run: |
           node --version
-          cd tests/web && node --test painter.test.mjs events.test.mjs proxy.test.mjs
+          cd tests/web && node --test painter.test.mjs events.test.mjs proxy.test.mjs a11y.test.mjs
 
   # PD-38 (Phase 13, 13D-impl-1, D3): pixel smoke CI-AUTHORITATIVE via
   # Playwright + headless Chromium (npm installs are impossible in the

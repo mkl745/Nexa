@@ -21,18 +21,29 @@
 //     editing mechanics — RND-R-11);
 //   * outcome markers on `window.__nxa_outcomes` / `__nxa_last_outcome`
 //     (the CI pixel smoke asserts these structurally for scenarios
-//     12/13; font rasterization is never asserted — PD-38).
+//     12/13; font rasterization is never asserted — PD-38);
+// ---------------------------------------------------------------------------
+// 13D-impl-4 (design §9):
+//   * the visually-hidden ARIA shadow layer (a11y.mjs) — one element per
+//     semantic node except text_input (embodied by the proxy),
+//     canvas aria-hidden="true", roles/labels/aria-disabled per §9, tab
+//     order = engine focus_order via tabindex = focus_order + 1;
+//   * focus sync both ways — artifact → DOM focus() on the focused
+//     node's element; DOM blur → the engine via focusEvent(false) only
+//     while the held artifact still marks the node focused.
 
 import { paintFrame } from "./painter.mjs";
 import { loadArtifactFaces } from "./faces.mjs";
 import {
   clickEvent,
   keyEvent,
+  focusEvent,
   domKeyToGrammar,
   densityFromDevicePixelRatio,
   clientOffsetToEnginePx,
 } from "./events.mjs";
 import { DomNativeLeafManager } from "./proxy.mjs";
+import { AriaShadowLayer } from "./a11y.mjs";
 
 const canvas = document.getElementById("canvas");
 const stage = document.getElementById("stage");
@@ -108,14 +119,33 @@ async function main() {
     return outcome;
   };
 
-  // Verify-host-only hint (default false): renders password proxies.
-  // The artifact carries no secrecy signal in v0.1.
-  const manager = new DomNativeLeafManager({
-    document,
-    stage,
-    dispatch: dispatchEventJson,
-    secretHint: params.get("secret") === "1",
-  });
+// Verify-host-only hint (default false): renders password proxies.
+// The artifact carries no secrecy signal in v0.1.
+const manager = new DomNativeLeafManager({
+  document,
+  stage,
+  dispatch: dispatchEventJson,
+  secretHint: params.get("secret") === "1",
+});
+
+// 13D-impl-4: the visually-hidden ARIA shadow layer (design §9). One
+// element per semantic node, except text_input nodes — those are embodied
+// by the proxy (the host-owned editing surface). A DOM blur on a host
+// element mirrors back into the engine only while the latest held artifact
+// still marks that node focused (no synthetic focus stealing).
+const a11y = new AriaShadowLayer({
+  document,
+  host: document.body,
+  getProxyEl: (nodeId) => manager.proxies.get(nodeId)?.el ?? null,
+  onBlurNode: (nodeId) => {
+    if (a11y.focusedNodeId() === nodeId) {
+      dispatchEventJson(focusEvent(false));
+    }
+  },
+  onDiagnostic: (diagnostic) => {
+    console.info("[nxr-web] a11y diagnostic", diagnostic);
+  },
+});
 
   async function buildFrame() {
     const ok = exports_.nxr_web_frame(nowMs);
@@ -147,18 +177,28 @@ async function main() {
         console.info("[nxr-web]", d.kind, d);
       },
     });
+    // 13D-impl-4: project the semantics into the visually-hidden ARIA
+    // layer and sync DOM focus (design §9). Throws on any structural
+    // defect — the caller refuses the frame (fail-closed).
+    const a11yStats = a11y.apply(artifact);
 
     window.__nxa_frame_done = 1;
     window.__nxa_error = null;
     window.__nxa_faces_loaded = facesLoaded;
     window.__nxa_command_count = result.commandCount;
     window.__nxa_diagnostics = result.diagnostics;
+    window.__nxa_a11y = {
+      nodes: a11yStats.nodes,
+      diagnostics: a11yStats.diagnostics,
+      focusedNode: a11yStats.focusedNode,
+    };
     window.__nxa_frame_sequence = Number(exports_.nxr_web_frame_sequence());
     setInfo(
       `scenario=${scenario} frame=${result.frame} list_version=${result.listVersion}\n` +
         `commands=${result.commandCount} ${result.widthPx}x${result.heightPx}px\n` +
         `faces=${facesLoaded}\n` +
         `diagnostics=${result.diagnostics.length} ${JSON.stringify(result.diagnostics.map((d) => d.kind))}\n` +
+        `a11y=${a11yStats.nodes} nodes (focused=${a11yStats.focusedNode ?? "none"})\n` +
         `theme=${artifact.theme_id} metrics=${artifact.list.viewport.metrics_id.slice(0, 24)}…`
     );
   }

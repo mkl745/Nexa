@@ -425,7 +425,7 @@ fn scripted_clock_replay_is_byte_identical() {
         session
             .dispatch_event_json(r#"{"kind":"key","key":"enter"}"#)
             .unwrap();
-        let list = encode_artifact(&session.list, &session.theme, 7);
+        let list = encode_artifact(&session.list, &session.theme, &session.semantics, 7);
         let state = session.text_field_state.as_ref().expect("bound").get();
         let clicks = session.button_clicks.get().to_string();
         (list, state, clicks)
@@ -634,4 +634,148 @@ fn event_grammar_rejects_structural_defects() {
         session.dispatch_event_json(r#"{"kind":"key","key":"tab"}"#),
         Ok(1)
     );
+}
+
+// --- Focus sync: the artifact's semantics track engine focus (13D-impl-4;
+// --- design §9; ADR-0058 amendment §4) ---
+
+fn focused_roles_json(artifact: &str) -> Vec<String> {
+    fn collect<'j>(node: &'j nxr_web::json::Json, out: &mut Vec<&'j str>) {
+        let obj = node.as_obj().expect("semantics node is an object");
+        let get = |key: &str| {
+            obj.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v)
+                .unwrap_or_else(|| panic!("semantics node missing `{key}`"))
+        };
+        let state = get("state").as_obj().expect("state is an object");
+        let focused = state
+            .iter()
+            .find(|(k, _)| k == "focused")
+            .map(|(_, v)| v)
+            .expect("state has `focused`");
+        if matches!(focused, nxr_web::json::Json::Bool(true)) {
+            out.push(get("role").as_str().expect("role is a string"));
+        }
+        for child in get("children").as_arr().expect("children is an array") {
+            collect(child, out);
+        }
+    }
+    let root = nxr_web::json::parse(artifact).expect("artifact parses");
+    let obj = root.as_obj().expect("artifact is an object");
+    let semantics = obj
+        .iter()
+        .find(|(k, _)| k == "semantics")
+        .map(|(_, v)| v)
+        .expect("semantics key present");
+    let root_node = semantics
+        .as_obj()
+        .expect("semantics is an object")
+        .iter()
+        .find(|(k, _)| k == "root")
+        .map(|(_, v)| v)
+        .expect("semantics has `root`");
+    let mut out = Vec::new();
+    collect(root_node, &mut out);
+    out.into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn artifact_semantics_track_the_focus_round_trip() {
+    let mut session = build_session(Scenario::InputEdit);
+    let artifact = encode_artifact(&session.list, &session.theme, &session.semantics, 0);
+    assert_eq!(
+        focused_roles_json(&artifact),
+        Vec::<String>::new(),
+        "sessions start unfocused (A11Y §6.3)"
+    );
+    // Tab → the first focusable node in preorder receives focus (the
+    // bound TextField), outcome 1 ⇒ the host would re-frame.
+    assert_eq!(
+        session
+            .dispatch_event_json(r#"{"kind":"key","key":"tab"}"#)
+            .unwrap(),
+        1
+    );
+    let artifact = encode_artifact(&session.list, &session.theme, &session.semantics, 1);
+    assert_eq!(
+        focused_roles_json(&artifact),
+        vec!["text_input".to_string()],
+        "the artifact's projection marks the TextField focused"
+    );
+    // Tab → next focusable (the Go button).
+    assert_eq!(
+        session
+            .dispatch_event_json(r#"{"kind":"key","key":"tab"}"#)
+            .unwrap(),
+        1
+    );
+    let artifact = encode_artifact(&session.list, &session.theme, &session.semantics, 2);
+    assert_eq!(
+        focused_roles_json(&artifact),
+        vec!["button".to_string()],
+        "focus moved in engine preorder"
+    );
+    // The host's blur mirror (DOM blur ⇒ Focus{focused:false}) clears
+    // engine focus; the projection follows.
+    assert_eq!(
+        session
+            .dispatch_event_json(r#"{"kind":"focus","focused":false}"#)
+            .unwrap(),
+        1
+    );
+    let artifact = encode_artifact(&session.list, &session.theme, &session.semantics, 3);
+    assert_eq!(
+        focused_roles_json(&artifact),
+        Vec::<String>::new(),
+        "blur mirror clears the projection's focused flag"
+    );
+}
+
+#[test]
+fn disabled_button_semantics_project_aria_relevant_flags() {
+    let session = build_session(Scenario::DisabledButton);
+    let artifact = encode_artifact(&session.list, &session.theme, &session.semantics, 0);
+    let root = nxr_web::json::parse(&artifact).expect("parses");
+    let obj = root.as_obj().expect("artifact is an object");
+    let semantics_root = obj
+        .iter()
+        .find(|(k, _)| k == "semantics")
+        .map(|(_, v)| v)
+        .expect("semantics key present")
+        .as_obj()
+        .expect("semantics is an object")
+        .iter()
+        .find(|(k, _)| k == "root")
+        .map(|(_, v)| v)
+        .expect("semantics has `root`");
+    fn contains_disabled_button(node: &nxr_web::json::Json) -> bool {
+        let obj = node.as_obj().expect("node");
+        let get = |key: &str| {
+            obj.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v)
+                .expect("key")
+        };
+        let role = get("role").as_str().unwrap_or("");
+        let state = get("state").as_obj().expect("state");
+        let disabled = state
+            .iter()
+            .find(|(k, _)| k == "disabled")
+            .map(|(_, v)| v)
+            .expect("disabled");
+        if role == "button" && matches!(disabled, nxr_web::json::Json::Bool(true)) {
+            return true;
+        }
+        get("children")
+            .as_arr()
+            .expect("children")
+            .iter()
+            .any(contains_disabled_button)
+    }
+    assert!(
+        contains_disabled_button(semantics_root),
+        "disabled button projects disabled:true"
+    );
+    assert!(artifact.contains("\"focusable\":false"));
 }

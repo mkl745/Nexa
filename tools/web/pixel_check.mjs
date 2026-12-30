@@ -13,6 +13,11 @@
 //      (never font rasterization — PD-38). Scenarios 12/13 additionally
 //      assert structural native-leaf facts only (proxy presence/bbox,
 //      outcome markers) — never pixels of the DOM overlay;
+//   4b. (13D-impl-4) scenarios 2 and 12 additionally assert the a11y shadow
+//      layer structurally: canvas aria-hidden, layer presence/visibility,
+//      the artifact-focused node holding DOM focus, the proxy carrying the
+//      textbox role/tabindex, and the genuine-blur mirror — never pixels,
+//      never font rasterization.
 //   5. asserts the fail-closed diagnostics for rejected text nodes (magenta
 //      placeholder — deterministic) and their absence for admitted ones;
 //   6. asserts the faces manifest loads (`window.__nxa_faces_loaded === 10`);
@@ -44,7 +49,7 @@ const MIME = {
 
 function stage() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nxr-web-verify-"));
-  for (const file of ["index.html", "host.js", "painter.mjs", "faces.mjs", "events.mjs", "proxy.mjs"]) {
+  for (const file of ["index.html", "host.js", "painter.mjs", "faces.mjs", "events.mjs", "proxy.mjs", "a11y.mjs"]) {
     fs.copyFileSync(path.join(repoRoot, "tools/web/verify", file), path.join(dir, file));
   }
   fs.copyFileSync(WASM, path.join(dir, "nxr_web.wasm"));
@@ -186,6 +191,35 @@ async function main() {
       const expected = hexToRgba(artifact.theme[ring.paint]);
       const ok = JSON.stringify(bar) === JSON.stringify(expected);
       record("focus ring top-bar pixel == FOCUS_RING token", ok, `got ${bar}, want ${expected}`);
+      // 13D-impl-4 (design §9; structural only, never pixels): canvas is
+      // hidden from AT; the visually-hidden layer carries the semantics;
+      // the starting-focused button holds DOM focus with tabindex 1.
+      const a11y = await page.evaluate(() => {
+        const canvas = document.getElementById("canvas");
+        const layer = document.getElementById("nxr-a11y-layer");
+        const focused = document.activeElement;
+        return {
+          canvasHidden: canvas?.getAttribute("aria-hidden") === "true",
+          layerPresent: layer !== null,
+          layerHidden: layer?.getAttribute("aria-hidden") === "false",
+          focusedRole: focused?.getAttribute("role") ?? null,
+          focusedNode: focused?.getAttribute("data-nxr-node") ?? null,
+          focusedTabindex: focused?.getAttribute("tabindex") ?? null,
+          summary: window.__nxa_a11y ?? null,
+        };
+      });
+      record("scenario=focus: canvas is aria-hidden", a11y.canvasHidden, JSON.stringify(a11y));
+      record("scenario=focus: ARIA layer present and not aria-hidden", a11y.layerPresent && a11y.layerHidden, JSON.stringify(a11y));
+      record(
+        "scenario=focus: the initially-focused node holds DOM focus (role=button, tabindex=1)",
+        a11y.focusedRole === "button" && a11y.focusedNode !== null && a11y.focusedTabindex === "1",
+        JSON.stringify(a11y),
+      );
+      record(
+        "scenario=focus: a11y summary exposed (nodes >= 2, focused set)",
+        a11y.summary !== null && a11y.summary.nodes >= 2 && typeof a11y.summary.focusedNode === "string",
+        JSON.stringify(a11y.summary),
+      );
       record("no page errors (scenario=focus)", errors.length === 0, errors.join("; "));
       await page.close();
     }
@@ -303,6 +337,36 @@ async function main() {
         Number(after) >= Number(before) + 1,
         `frame_sequence ${before} -> ${after}`,
       );
+      // 13D-impl-4 (design §9): Tab moves engine focus into the TextField;
+      // the proxy carries the textbox role and receives DOM focus. A
+      // genuine DOM blur (clicking empty page space) mirrors back as
+      // Focus{focused:false} and the projection clears.
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(
+        "document.activeElement && document.activeElement.classList.contains('nxr-native-leaf')",
+        null,
+        { timeout: 10000 },
+      );
+      const proxyA11y = await page.evaluate(() => {
+        const el = document.querySelector("input.nxr-native-leaf");
+        return {
+          role: el?.getAttribute("role") ?? null,
+          label: el?.getAttribute("aria-label") ?? null,
+          tabindex: el?.getAttribute("tabindex") ?? null,
+          active: document.activeElement === el,
+        };
+      });
+      record(
+        "scenario=input-edit: Tab focuses the proxy (role=textbox, aria-label, tabindex=1)",
+        proxyA11y.role === "textbox" && proxyA11y.label === "Search" && proxyA11y.tabindex === "1" && proxyA11y.active,
+        JSON.stringify(proxyA11y),
+      );
+      await page.mouse.click(4, 4); // body padding — blurs the proxy
+      await page.waitForFunction("window.__nxa_a11y && window.__nxa_a11y.focusedNode === null", null, {
+        timeout: 10000,
+      });
+      const cleared = await page.evaluate("window.__nxa_a11y.focusedNode");
+      record("scenario=input-edit: genuine blur clears engine focus (projection has no focused node)", cleared === null, String(cleared));
       record("no page errors (scenario=input-edit)", errors.length === 0, errors.join("; "));
       record("no structural error (scenario=input-edit)", (await page.evaluate("window.__nxa_error")) === null, String(await page.evaluate("window.__nxa_error")));
       await page.close();

@@ -349,3 +349,144 @@ fn cjk_and_emoji_fail_closed_before_they_reach_the_painter() {
         assert!(label.starts_with("unsupported text"), "label: {label}");
     }
 }
+
+// --- Semantics projection (13D-impl-4; design §9; ADR-0058 amendment §1) ---
+
+fn collect_focused<'j>(node: &'j nxr_web::json::Json, out: &mut Vec<&'j str>) {
+    let obj = node.as_obj().expect("semantics node is an object");
+    let get = |key: &str| {
+        obj.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("semantics node missing `{key}`"))
+    };
+    let state = get("state").as_obj().expect("state is an object");
+    let focused = state
+        .iter()
+        .find(|(k, _)| k == "focused")
+        .map(|(_, v)| v)
+        .expect("state has `focused`");
+    if matches!(focused, nxr_web::json::Json::Bool(true)) {
+        out.push(get("role").as_str().expect("role is a string"));
+    }
+    for child in get("children").as_arr().expect("children is an array") {
+        collect_focused(child, out);
+    }
+}
+
+fn focused_roles(artifact: &str) -> Vec<String> {
+    let root = nxr_web::json::parse(artifact).expect("artifact parses");
+    let root = root.as_obj().expect("artifact is an object");
+    let semantics = root
+        .iter()
+        .find(|(k, _)| k == "semantics")
+        .map(|(_, v)| v)
+        .expect("semantics key present")
+        .as_obj()
+        .expect("semantics is an object")
+        .to_vec();
+    let root_node = semantics
+        .iter()
+        .find(|(k, _)| k == "root")
+        .map(|(_, v)| v)
+        .expect("semantics has `root`");
+    let mut out = Vec::new();
+    collect_focused(root_node, &mut out);
+    out.into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn every_scenario_carries_the_semantics_projection() {
+    for scenario in ALL {
+        let artifact = build_frame_artifact(scenario, 0).expect("builds");
+        assert!(
+            artifact.contains(
+                ",\"semantics\":{\"version\":1,\"layout_version\":1,\"viewport_dir\":\"ltr\","
+            ),
+            "{}: artifact must carry the engine semantics document",
+            scenario.fixture_stem()
+        );
+        let view = parse_and_validate(&artifact).expect("validates");
+        assert!(
+            view.semantics_node_count >= 1,
+            "{}: at least one semantic node",
+            scenario.fixture_stem()
+        );
+    }
+}
+
+#[test]
+fn semantics_bytes_are_the_engines_canonical_json() {
+    // No second serializer exists in this crate: the spliced bytes must be
+    // exactly `SemanticsIr::to_json()` from the same build.
+    let build = nxr_web::fixtures::build_scenario(Scenario::FocusIndicator);
+    let artifact = build_frame_artifact(Scenario::FocusIndicator, 0).expect("builds");
+    let spliced = format!("\"semantics\":{}", build.semantics.to_json());
+    assert!(
+        artifact.contains(&spliced),
+        "artifact must splice the engine's canonical semantics bytes verbatim"
+    );
+}
+
+#[test]
+fn semantics_focus_state_matches_the_scenarios_initial_focus() {
+    // FocusIndicator starts focused on its button; every other scenario
+    // starts unfocused (fixtures keep the engine's §6.3 initial state).
+    assert_eq!(
+        focused_roles(&build_frame_artifact(Scenario::FocusIndicator, 0).expect("builds")),
+        vec!["button".to_string()]
+    );
+    for scenario in ALL {
+        if scenario == Scenario::FocusIndicator {
+            continue;
+        }
+        assert_eq!(
+            focused_roles(&build_frame_artifact(scenario, 0).expect("builds")),
+            Vec::<String>::new(),
+            "{}: starts unfocused",
+            scenario.fixture_stem()
+        );
+    }
+}
+
+#[test]
+fn semantics_tampering_fails_closed() {
+    let artifact = build_frame_artifact(Scenario::FillRect, 0).expect("builds");
+    // (a) missing key entirely — the spliced document is the last top-level
+    // key, so strip it and re-close the object.
+    let at = artifact.find(",\"semantics\":").expect("semantics present");
+    let stripped = format!("{}}}", &artifact[..at]);
+    let err = parse_and_validate(&stripped).expect_err("missing semantics must refuse the frame");
+    assert!(
+        format!("{err}").contains("semantics"),
+        "error names the semantics key, got {err}"
+    );
+    // (b) unknown role outside the closed v1 vocabulary
+    let bad = artifact.replace("\"role\":\"button\"", "\"role\":\"widget\"");
+    parse_and_validate(&bad).expect_err("unknown role must fail closed");
+    // (c) focused flag that is not a JSON boolean
+    let bad = artifact.replace("\"focused\":false", "\"focused\":\"false\"");
+    parse_and_validate(&bad).expect_err("non-boolean focused must fail closed");
+    // (d) live regions are not in v0.1 — checked/expanded/busy must be null
+    let bad = artifact.replace("\"checked\":null", "\"checked\":true");
+    parse_and_validate(&bad).expect_err("non-null checked must fail closed");
+    // (e) focus_order is null or a non-negative integer
+    let bad = artifact.replace("\"focus_order\":0", "\"focus_order\":-1");
+    parse_and_validate(&bad).expect_err("negative focus_order must fail closed");
+    // (f) unsupported semantics version
+    let bad = artifact.replace(
+        "\"semantics\":{\"version\":1",
+        "\"semantics\":{\"version\":2",
+    );
+    parse_and_validate(&bad).expect_err("semantics version 2 must fail closed");
+}
+
+#[test]
+fn view_reports_semantics_node_and_diagnostic_counts() {
+    let view =
+        parse_and_validate(&build_frame_artifact(Scenario::FocusIndicator, 0).expect("builds"))
+            .expect("validates");
+    // container (root-anchor) + the button — two nodes, no diagnostics.
+    assert_eq!(view.semantics_node_count, 2);
+    assert_eq!(view.semantics_diagnostics_count, 0);
+}

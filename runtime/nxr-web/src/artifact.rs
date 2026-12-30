@@ -10,18 +10,22 @@
 //!  "faces":[{"index":0,"slot":"sans-latin","weight":400,"sha256":"...",
 //!            "family":"Nexa Noto Sans","bytes":"<base64>"}, ...],
 //!  "faces_license":"<OFL-1.1 text>",
-//!  "list":{...DisplayList::to_json()...}}
+//!  "list":{...DisplayList::to_json()...},
+//!  "semantics":{...SemanticsIr::to_json()...}}
 //! ```
 //!
 //! The `list` sub-document is produced by the engine's canonical writer
 //! (`DisplayList::to_json`) and spliced verbatim — no second implementation
 //! of the command grammar exists in this crate, so the host-facing byte form
 //! can only drift by changing the engine (which is exactly what the golden
-//! fixtures detect). Validation (`parse_and_validate`) re-parses the whole
-//! artifact and fails closed on any structural defect.
+//! fixtures detect). `semantics` (13D-impl-4, design §9) is likewise spliced
+//! verbatim from the engine's canonical Semantics IR writer — no second
+//! serializer, no re-derivation. Validation (`parse_and_validate`) re-parses
+//! the whole artifact and fails closed on any structural defect.
 
 use std::fmt;
 
+use nexa_ui::a11y::SemanticsIr;
 use nexa_ui::render::display_list::DisplayList;
 
 use crate::capability::capability_table;
@@ -97,6 +101,11 @@ pub struct ArtifactView {
     pub native_leaf_count: usize,
     /// Faces carried by the artifact (always 10 in this version).
     pub face_count: usize,
+    /// Semantic nodes carried by the projection (design §9).
+    pub semantics_node_count: usize,
+    /// Diagnostics carried by the projection (engine §5.2; never invented
+    /// by the host).
+    pub semantics_diagnostics_count: usize,
 }
 
 const KNOWN_COMMANDS: [&str; 12] = [
@@ -121,9 +130,187 @@ const V2_COMMANDS: [&str; 4] = [
     "pop_opacity",
 ];
 
+const SEMANTICS_ROLES: [&str; 7] = [
+    "button",
+    "text_input",
+    "text",
+    "heading",
+    "image",
+    "scroll_view",
+    "container",
+];
+/// Hard cap on semantic-tree recursion (defends the validator itself).
+const SEMANTICS_MAX_DEPTH: usize = 64;
+
+fn semantics_field<'j>(obj: &'j [(String, Json)], key: &str) -> Option<&'j Json> {
+    obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn semantics_field_req<'j>(
+    obj: &'j [(String, Json)],
+    key: &str,
+    what: &str,
+) -> Result<&'j Json, ArtifactError> {
+    semantics_field(obj, key).ok_or_else(|| structural(format!("{what} missing `{key}`")))
+}
+
+fn expect_bool(value: &Json, what: &str) -> Result<bool, ArtifactError> {
+    match value {
+        Json::Bool(b) => Ok(*b),
+        _ => Err(structural(format!("{what} must be a boolean"))),
+    }
+}
+
+/// `null` or a JSON string — the shape every optional label-ish field
+/// must take in the A11Y §3.1 schema.
+fn opt_null_or_string(value: Option<&Json>, what: &str) -> Result<(), ArtifactError> {
+    match value {
+        None | Some(Json::Null) | Some(Json::Str(_)) => Ok(()),
+        _ => Err(structural(format!("{what} must be null or a string"))),
+    }
+}
+
+/// Validate the semantics projection (design §9; A11Y §3.1 schema).
+/// Returns `(node_count, diagnostics_count)`.
+fn check_semantics(obj: &[(String, Json)]) -> Result<(usize, usize), ArtifactError> {
+    let what = "semantics";
+    let version = expect_int(
+        semantics_field_req(obj, "version", what)?,
+        "semantics.version",
+    )?;
+    if version != 1 {
+        return Err(structural(format!(
+            "unsupported semantics version {version}"
+        )));
+    }
+    let layout_version = expect_int(
+        semantics_field_req(obj, "layout_version", what)?,
+        "semantics.layout_version",
+    )?;
+    if layout_version < 1 {
+        return Err(structural("semantics.layout_version must be >= 1"));
+    }
+    let dir = expect_str(
+        semantics_field_req(obj, "viewport_dir", what)?,
+        "semantics.viewport_dir",
+    )?;
+    if dir != "ltr" && dir != "rtl" {
+        return Err(structural(format!(
+            "semantics.viewport_dir `{dir}` is not ltr|rtl"
+        )));
+    }
+    let root = expect_obj(semantics_field_req(obj, "root", what)?, "semantics.root")?;
+    let mut node_count = 0usize;
+    check_semantics_node(root, "semantics.root", 0, &mut node_count)?;
+    let diagnostics = expect_arr(
+        semantics_field_req(obj, "diagnostics", what)?,
+        "semantics.diagnostics",
+    )?;
+    for (index, diagnostic) in diagnostics.iter().enumerate() {
+        let d_what = format!("semantics.diagnostics[{index}]");
+        let obj = expect_obj(diagnostic, &d_what)?;
+        let node = expect_str(
+            semantics_field_req(obj, "node", &d_what)?,
+            &format!("{d_what}.node"),
+        )?;
+        if node.is_empty() {
+            return Err(structural(format!("{d_what}.node must not be empty")));
+        }
+        let _ = expect_str(
+            semantics_field_req(obj, "message", &d_what)?,
+            &format!("{d_what}.message"),
+        )?;
+    }
+    Ok((node_count, diagnostics.len()))
+}
+
+fn check_semantics_node(
+    obj: &[(String, Json)],
+    what: &str,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<(), ArtifactError> {
+    if depth >= SEMANTICS_MAX_DEPTH {
+        return Err(structural(format!(
+            "{what} exceeds {SEMANTICS_MAX_DEPTH} levels"
+        )));
+    }
+    *nodes += 1;
+    let id = expect_str(semantics_field_req(obj, "id", what)?, &format!("{what}.id"))?;
+    if id.is_empty() {
+        return Err(structural(format!("{what}.id must not be empty")));
+    }
+    let role = expect_str(
+        semantics_field_req(obj, "role", what)?,
+        &format!("{what}.role"),
+    )?;
+    if !SEMANTICS_ROLES.contains(&role) {
+        return Err(structural(format!(
+            "{what}.role `{role}` is not in the closed v1 vocabulary"
+        )));
+    }
+    for key in ["label", "hint", "value"] {
+        opt_null_or_string(semantics_field(obj, key), &format!("{what}.{key}"))?;
+    }
+    let state = expect_obj(
+        semantics_field_req(obj, "state", what)?,
+        &format!("{what}.state"),
+    )?;
+    let _disabled = expect_bool(
+        semantics_field_req(state, "disabled", &format!("{what}.state"))?,
+        &format!("{what}.state.disabled"),
+    )?;
+    let _focused = expect_bool(
+        semantics_field_req(state, "focused", &format!("{what}.state"))?,
+        &format!("{what}.state.focused"),
+    )?;
+    // Live regions are not in v0.1 (design §9/§17): checked/expanded/busy
+    // exist in the schema but must be null in every v1 emission.
+    for key in ["checked", "expanded", "busy"] {
+        match semantics_field(state, key) {
+            None | Some(Json::Null) => {}
+            _ => {
+                return Err(structural(format!(
+                    "{what}.state.{key} must be null in v0.1 (live regions unsupported)"
+                )));
+            }
+        }
+    }
+    let _focusable = expect_bool(
+        semantics_field_req(obj, "focusable", what)?,
+        &format!("{what}.focusable"),
+    )?;
+    match semantics_field(obj, "focus_order") {
+        None | Some(Json::Null) => {}
+        Some(Json::Int(v)) if *v >= 0 => {}
+        _ => {
+            return Err(structural(format!(
+                "{what}.focus_order must be null or a non-negative integer"
+            )));
+        }
+    }
+    let children = expect_arr(
+        semantics_field_req(obj, "children", what)?,
+        &format!("{what}.children"),
+    )?;
+    for (index, child) in children.iter().enumerate() {
+        let child_what = format!("{what}.children[{index}]");
+        let child_obj = expect_obj(child, &child_what)?;
+        check_semantics_node(child_obj, &child_what, depth + 1, nodes)?;
+    }
+    Ok(())
+}
+
 /// Encode a frame artifact by splicing the engine's canonical list JSON.
+/// `semantics` (design §9) is spliced verbatim from the engine's canonical
+/// Semantics IR writer — additive key; `artifact_version` stays 1.
 #[must_use]
-pub fn encode_artifact(list: &DisplayList, theme: &ThemeSnapshot, frame_sequence: u64) -> String {
+pub fn encode_artifact(
+    list: &DisplayList,
+    theme: &ThemeSnapshot,
+    semantics: &SemanticsIr,
+    frame_sequence: u64,
+) -> String {
     let mut out = String::from("{\"artifact_version\":1,\"frame\":");
     out.push_str(&frame_sequence.to_string());
     out.push_str(",\"capabilities\":");
@@ -147,6 +334,11 @@ pub fn encode_artifact(list: &DisplayList, theme: &ThemeSnapshot, frame_sequence
     write_json_string(crate::faces::faces_license(), &mut out);
     out.push_str(",\"list\":");
     out.push_str(&list.to_json());
+    out.push_str(",\"semantics\":");
+    // Additive (13D-impl-4; design §9; ADR-0058 amendment): the engine's
+    // canonical Semantics IR document, spliced verbatim — the host never
+    // re-derives roles, labels, or focus order.
+    out.push_str(&semantics.to_json());
     out.push('}');
     out
 }
@@ -338,6 +530,12 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
     if faces_license.is_empty() {
         return Err(structural("faces_license must not be empty"));
     }
+
+    // Semantics projection (design §9; ADR-0058 impl-4 amendment §1):
+    // additive key, required since 13D-impl-4. Fail-closed on any schema
+    // violation — the host never paints or focuses an unchecked projection.
+    let semantics = expect_obj(get("semantics")?, "semantics")?;
+    let (semantics_node_count, semantics_diagnostics_count) = check_semantics(semantics)?;
 
     let theme = expect_obj(get("theme")?, "theme")?;
     for (token, value) in theme {
@@ -677,6 +875,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
         text_placeholder_count,
         native_leaf_count,
         face_count: faces.len(),
+        semantics_node_count,
+        semantics_diagnostics_count,
     })
 }
 

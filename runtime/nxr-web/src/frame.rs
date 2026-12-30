@@ -26,7 +26,7 @@ pub fn build_frame_artifact(
     frame_sequence: u64,
 ) -> Result<String, ArtifactError> {
     let build = build_scenario(scenario);
-    let artifact = encode_artifact(&build.list, &build.theme, frame_sequence);
+    let artifact = encode_artifact(&build.list, &build.theme, &build.semantics, frame_sequence);
     // Gate: the artifact's metrics identity must match the pipeline's
     // expected identity. In-tree both sides come from the same bundled
     // pipeline so this always agrees; the gate exists for tampered or
@@ -91,7 +91,12 @@ pub fn frame(now_ms: u64) -> bool {
             return false;
         };
         let session_artifact = crate::event::with_session(|session| {
-            encode_artifact(&session.list, &session.theme, state.sequence)
+            encode_artifact(
+                &session.list,
+                &session.theme,
+                &session.semantics,
+                state.sequence,
+            )
         });
         match session_artifact
             .map(Ok)

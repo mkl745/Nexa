@@ -35,12 +35,16 @@ use crate::theme::ThemeSnapshot;
 
 /// Result of building one scenario: the list plus the theme snapshot used
 /// to paint it (and the text pipeline identity — kept for diagnostics).
+/// The semantics projection accompanies every artifact (design §9).
 #[derive(Clone, Debug)]
 pub struct ScenarioBuild {
     /// Deterministic display list for the scenario.
     pub list: DisplayList,
     /// Theme the engine resolved tokens against.
     pub theme: ThemeSnapshot,
+    /// Engine Semantics IR (A11Y §3.1), built at the scenario's initial
+    /// focus — the projection the artifact carries (design §9).
+    pub semantics: SemanticsIr,
 }
 
 /// The fixture set: seven impl-1 scenarios (design §12 impl-1), the four
@@ -277,8 +281,13 @@ pub struct Session {
     pub theme: ThemeSnapshot,
     /// Committed scene (the dispatch target).
     pub scene: Scene,
-    /// Semantics IR for focus order (derived preorder; focus-independent).
-    semantics: SemanticsIr,
+    /// Semantics IR (A11Y §3.1); rebuilt on every focus re-emission so the
+    /// artifact's projection never lags the list (design §9).
+    pub semantics: SemanticsIr,
+    /// Committed tree (retained so the projection can be rebuilt).
+    tree: Node,
+    /// The committed layout IR the tree accompanies (projection input).
+    ir: nexa_ui::layout::LayoutIr,
     /// Current display list (re-emitted on focus change).
     pub list: DisplayList,
     /// Engine focus (None = unfocused).
@@ -317,9 +326,18 @@ fn emit_list(
 
 impl Session {
     /// Re-emit the display list at the session's current focus (mirrors
-    /// the 10.5i `set_focus` re-emission).
+    /// the 10.5i `set_focus` re-emission). The semantics projection is
+    /// rebuilt alongside so the artifact carries the same focus state the
+    /// list paints (design §9 — the DOM focus sync consumes it).
     pub fn refresh_list(&mut self) {
         self.list = emit_list(self.transition.as_ref(), &self.scene, self.focus.as_ref());
+        self.semantics = build_semantics(
+            &self.tree,
+            &self.ir,
+            Direction::Ltr,
+            self.focus.as_ref(),
+            self.pipeline.metrics_id(),
+        );
     }
 
     /// Set engine focus, dispatching Focus notifications to the old and new
@@ -880,7 +898,18 @@ pub fn build_scenario(scenario: Scenario) -> ScenarioBuild {
     let counts = counters();
     let arm = build_arm(scenario, &pipeline, &counts);
     let list = emit_list(arm.transition.as_ref(), &arm.scene, arm.focus.as_ref());
-    ScenarioBuild { list, theme }
+    let semantics = build_semantics(
+        &arm.tree,
+        &arm.ir,
+        Direction::Ltr,
+        arm.focus.as_ref(),
+        pipeline.metrics_id(),
+    );
+    ScenarioBuild {
+        list,
+        theme,
+        semantics,
+    }
 }
 
 /// Build one live session (the verify/dispatch path). Starts unfocused
@@ -913,6 +942,8 @@ pub fn build_session(scenario: Scenario) -> Session {
         theme,
         scene: arm.scene,
         semantics,
+        tree: arm.tree,
+        ir: arm.ir,
         list,
         focus: arm.focus,
         text_field_state: arm.text_field_state,
