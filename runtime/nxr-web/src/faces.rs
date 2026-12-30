@@ -181,7 +181,12 @@ mod tests {
         assert!(json.contains("\"family\":\"Nexa Noto Sans\""));
         assert!(json.contains("\"sha256\":\""));
         assert!(base64_decode_ok(
-            json.split("\"bytes\":\"").nth(1).unwrap().split('"').next().unwrap()
+            json.split("\"bytes\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
         ));
     }
 

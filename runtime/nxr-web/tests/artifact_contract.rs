@@ -93,7 +93,10 @@ fn artifact_embeds_the_bundled_faces_and_ofl_text() {
         slots.push(get("slot").as_str().expect("slot").to_owned());
         let sha = get("sha256").as_str().expect("sha256");
         assert_eq!(sha.len(), 64);
-        assert!(sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(
+            sha.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
         let bytes = get("bytes").as_str().expect("bytes");
         assert!(nxr_web::faces::base64_decode_ok(bytes));
         assert!(!get("family").as_str().expect("family").is_empty());
@@ -101,8 +104,16 @@ fn artifact_embeds_the_bundled_faces_and_ofl_text() {
     assert_eq!(
         slots,
         [
-            "sans-latin", "sans-latin", "sans-arabic", "sans-arabic", "sans-hebrew",
-            "sans-hebrew", "sans-devanagari", "sans-devanagari", "sans-thai", "sans-thai"
+            "sans-latin",
+            "sans-latin",
+            "sans-arabic",
+            "sans-arabic",
+            "sans-hebrew",
+            "sans-hebrew",
+            "sans-devanagari",
+            "sans-devanagari",
+            "sans-thai",
+            "sans-thai"
         ]
     );
     let license = root
@@ -258,7 +269,9 @@ fn draw_text_metrics_mismatch_is_refused_before_the_painter() {
     // Tamper only the draw_text command's metrics_id (its occurrence follows
     // the viewport's in the canonical byte order). The artifact-internal
     // gate (ADR-0060 amendment §4(ii)) refuses the frame.
-    let viewport_at = artifact.find("\"metrics_id\":\"nexa-hb/1:").expect("viewport id");
+    let viewport_at = artifact
+        .find("\"metrics_id\":\"nexa-hb/1:")
+        .expect("viewport id");
     let cmd_at = artifact[viewport_at + 1..]
         .find("\"metrics_id\":\"nexa-hb/1:")
         .map(|i| viewport_at + 1 + i)
@@ -269,7 +282,9 @@ fn draw_text_metrics_mismatch_is_refused_before_the_painter() {
         &artifact[cmd_at + "\"metrics_id\":\"nexa-hb/1:".len()..]
     );
     let error = parse_and_validate(&tampered).unwrap_err();
-    assert!(matches!(error, ArtifactError::Structural(ref m) if m.contains("draw_text metrics_id")));
+    assert!(
+        matches!(error, ArtifactError::Structural(ref m) if m.contains("draw_text metrics_id"))
+    );
 }
 
 #[test]
