@@ -16,6 +16,15 @@ section or a bullet, so it is checked rather than trusted:
   resolve questions, so an invented id is a defect).
 
     python3 tools/release/ui_inventory_check.py --check
+
+Additive extension (13D-impl-4, 2026-12-30): the new
+"Phase 13D impl-4 addendum …" section of `KNOWN_LIMITATIONS.md` is now a
+qualifying section so the web renderer a11y projection is itemised like every
+other UI limitation source. The Phase 13D impl-1/impl-2/impl-3 addenda are
+deliberately NOT qualified here (unchanged 12G scope); they can join the
+enumeration only by owner ratification. `SURFACES` gains `web-renderer` (the
+13D wasm Canvas-2D web renderer host). Nothing was removed or relaxed; all
+existing rows and self-tests are unchanged.
 """
 
 from __future__ import annotations
@@ -29,8 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 KNOWN_LIMITATIONS = REPO_ROOT / "docs" / "release" / "KNOWN_LIMITATIONS.md"
 INVENTORY = REPO_ROOT / "docs" / "release" / "UI_CAPABILITY_INVENTORY.md"
 
-UI_SECTION = re.compile(r"Phase\s+(09|10|10\.5)")
-SURFACES = {"all-renderers", "preview-only", "device-only", "host-runner"}
+UI_SECTION = re.compile(r"Phase\s+(09|10|10\.5)|Phase 13D impl-4")
+SURFACES = {"all-renderers", "preview-only", "device-only", "host-runner", "web-renderer"}
 BULLET = re.compile(r"^[-*] ")
 # An item marker is "N)" at the start of the cell or right after a "; " separator,
 # so a number that merely ends a sentence fragment (… Unicode 15.0.0) is not a marker.
