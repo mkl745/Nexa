@@ -341,9 +341,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             | "text_placeholder" => {
                 // All five carry a `rect` (x/y/w/h integers).
                 check_rect(
-                    field("rect").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `rect`"))
-                    })?,
+                    field("rect")
+                        .ok_or_else(|| structural(format!("commands[{index}] missing `rect`")))?,
                     &format!("commands[{index}].rect"),
                 )?;
             }
@@ -354,19 +353,17 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
                     &format!("commands[{index}].frame"),
                 )?;
                 let line_count = expect_int(
-                    field("line_count")
-                        .ok_or_else(|| {
-                            structural(format!("commands[{index}] missing `line_count`"))
-                        })?,
+                    field("line_count").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `line_count`"))
+                    })?,
                     &format!("commands[{index}].line_count"),
                 )?;
                 // Additive §6.5 payload (impl-1 requirement): the glyph
                 // payload must be present so no host re-derives geometry.
                 let lines = expect_arr(
-                    field("lines")
-                        .ok_or_else(|| {
-                            structural(format!("commands[{index}] missing `lines` payload"))
-                        })?,
+                    field("lines").ok_or_else(|| {
+                        structural(format!("commands[{index}] missing `lines` payload"))
+                    })?,
                     &format!("commands[{index}].lines"),
                 )?;
                 if line_count >= 0 && (lines.len() as i64) != line_count {
@@ -379,9 +376,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "draw_image_placeholder" => {
                 check_rect(
-                    field("rect").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `rect`"))
-                    })?,
+                    field("rect")
+                        .ok_or_else(|| structural(format!("commands[{index}] missing `rect`")))?,
                     &format!("commands[{index}].rect"),
                 )?;
                 let _ = expect_str(
@@ -392,9 +388,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "push_transform" | "push_opacity" => {
                 let node = expect_str(
-                    field("node").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `node`"))
-                    })?,
+                    field("node")
+                        .ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
                     &format!("commands[{index}].node"),
                 )?
                 .to_owned();
@@ -430,9 +425,8 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
             }
             "pop_transform" | "pop_opacity" | "pop_clip" => {
                 let node = expect_str(
-                    field("node").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `node`"))
-                    })?,
+                    field("node")
+                        .ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
                     &format!("commands[{index}].node"),
                 )?;
                 let stack = if name == "pop_transform" {
@@ -460,31 +454,30 @@ pub fn parse_and_validate(input: &str) -> Result<ArtifactView, ArtifactError> {
 
         if name == "push_clip" {
             let node = expect_str(
-                field("node").ok_or_else(|| {
-                        structural(format!("commands[{index}] missing `node`"))
-                    })?,
+                field("node")
+                    .ok_or_else(|| structural(format!("commands[{index}] missing `node`")))?,
                 &format!("commands[{index}].node"),
             )?;
             clip_stack.push(node.to_owned());
         }
         if name == "present_native_leaf" {
             let _ = expect_str(
-                field("slot_kind").ok_or_else(|| {
-                    structural(format!("commands[{index}] missing `slot_kind`"))
-                })?,
+                field("slot_kind")
+                    .ok_or_else(|| structural(format!("commands[{index}] missing `slot_kind`")))?,
                 &format!("commands[{index}].slot_kind"),
             )?;
             native_leaf_count += 1;
         }
         if name == "text_placeholder" {
             let reason = expect_str(
-                field("reason").ok_or_else(|| {
-                    structural(format!("commands[{index}] missing `reason`"))
-                })?,
+                field("reason")
+                    .ok_or_else(|| structural(format!("commands[{index}] missing `reason`")))?,
                 &format!("commands[{index}].reason"),
             )?;
             if reason.is_empty() {
-                return Err(structural(format!("commands[{index}]: empty placeholder reason")));
+                return Err(structural(format!(
+                    "commands[{index}]: empty placeholder reason"
+                )));
             }
             text_placeholder_count += 1;
         }
