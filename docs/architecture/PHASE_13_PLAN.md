@@ -398,6 +398,31 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   `reports/PHASE_13_13D_DESIGN_REPORT.md`. Not dependent on 13C
   impl-3/impl-4 (deferred/unstarted). (Additive pointer; no technical
   change to this section.)
+- **13D status (2026-12-30, 13D-impl-5 closure session).** The 13D
+  sub-phase is **COMPLETE for the commissioned scope** (impl-1..impl-5)
+  at head `0005c70` (+ the impl-5 closure commit `reports/PHASE_13_13D_REPORT.md`);
+  CI observed green at the 13D heads — impl-1 `515c6e1` (with one recorded
+  Sanitizers single-execution environment-flake failure, siblings passed),
+  impl-2 `59f38d5`, impl-3 `fafb6f5` (`28381cb` report head: all five
+  green), impl-4 `8be7cde` (both push workflows + PR workflows green;
+  **Android 9G API-35 red once — signature-classified emulator flake at
+  `8be7cde`, green at `2cc49ff`/`0005c70` with zero code change**), impl-4
+  report heads `2cc49ff` and `0005c70` (**all five runs green**). Pixel
+  gate is **CI-authoritative only (PD-38)**; no local pixel claim exists.
+  Parity smoke is subset-scoped, **no parity claim** (§4 of the closure
+  report: the shared Android/web fixture corpus named in D5/D6 was never
+  commissioned; parity = identity of implementation + both-hosts CI
+  green). Normative docs: `docs/ui/WEB_RENDERER.md` (impl-4). Sub-phase
+  closure audit: `reports/PHASE_13_13D_REPORT.md`. **Phase 13 is NOT
+  closed.** Next sub-milestone per the assumed order: **13E/13F**
+  (Priority 2) — 13E (iOS) is **BLOCKED-resource** (macOS runner + Xcode
+  + simulator; owner authorization required; PD-9 in force); 13F
+  (Desktop, Linux first) is the next eligible item, gated by a first-step
+  availability check (Linux CI display-less smoke: Xvfb/headless
+  framebuffer; Wayland/X11 choice recorded in an ADR; PD-7 for any
+  candidate crate). Owner commission required — this status line starts
+  nothing. (Additive status pointer; no technical change to this
+  section.)
 
 ### 13E — iOS pixel renderer (Priority 2; resource-blocked)
 
