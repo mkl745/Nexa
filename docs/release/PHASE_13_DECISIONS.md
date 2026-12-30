@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-39)
+# Phase 13 Owner Decisions (PD-15 … PD-44)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28); 13D-impl-1 session brief, 2026-12-29 (PD-36…PD-39).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28); 13D-impl-1 session brief, 2026-12-29 (PD-36…PD-39); 13D-impl-3 session brief, 2026-12-30 (PD-44).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -1024,3 +1024,85 @@ The workspace `unsafe_code = "forbid"` lint is unchanged; every other member kee
 **Non-effects.** No new unsafe sites (7 stay 7). No `extern "C" {}` import blocks authorized; adding one remains STOP → BLOCKED. No other crate's lint status changes (17 → 16 forbid-class). Scanner not modified; scanner refinement remains deferred as OQ-INV-01 (PD-42). No frozen parser/sema/HIR edits; no new crates.io deps (PD-7); no history rewrite; no tag changes.
 
 **Numbering note.** This record is PD-43. PD-42 remains the committed 2026-12-30 scanner-refinement deferral (OQ-INV-01, `4e08aaa`) and is untouched. The recovery commission anticipated "PD-42/PD-43"; since PD-42 was already consumed, the option-1 ratification lands as PD-43 per the additive-record convention (same pattern as PD-40's errata landing as dated additive notes rather than rewrites). The design document carries the matching additive errata at the normative lines (boundary item 1, the PD-40 amendment line, §10.2 Leg B, §11.1, §15 item 12).
+
+## PD-44 — Unsafe inventory cap ratification: 104/38 → 106/38 (13D-impl-3)
+
+**Decision (owner-approved, 2026-12-30, 13D-impl-3 commission — Option 1).** The
+unsafe inventory cap is ratified at **106 sites / 38 crates**, superseding the
+104/38 figure (PD-40 errata) everywhere it is cited, for exactly the two new
+`#[unsafe(no_mangle)] pub extern "C" fn` FFI export sites that the
+design-mandated `dispatch_event` wasm boundary (ADR-0058 clause 4; design §3.3
+point 6, §8, §12 impl-3 row) requires:
+
+1. `nxr_web_event_reserve(len: u32) -> u32` — returns the byte offset of the
+   crate's thread-local event-staging buffer for a `len`-byte event write;
+   `0` when `len` exceeds the staging capacity or is unusable (fail-visible;
+   host refuses to send the event). The host writes the event JSON there
+   before the next call; no pointer crosses as an argument; Rust reads only
+   its own `thread_local!` buffer.
+2. `nxr_web_dispatch_event(len: u32) -> u32` — consumes the first `len` bytes
+   of the staged buffer as the event JSON (`click` | `text_edit` | `submit` |
+   `focus` | `key`); runs the engine-side path (px→LU via `px_to_lu`; reverse
+   paint-order hit test including ADR-0052 v2 inverse translation scopes;
+   `dispatch_input`, i.e. ADR-0051 write-then-dispatch for `TextEdit`;
+   stale-target discard) and returns an outcome code (`0` no-op, `1` consumed
+   + re-frame requested, `2` dropped disabled, `3` stale target discarded,
+   `4` bound value not writable, `5` unmapped input, `6` error — the error
+   text is available via the existing `nxr_web_error_len`/`nxr_web_error_ptr`
+   exports; no third export is introduced).
+
+**PD-3 disposition (both sites).** class `bounded`; disposition `accepted` —
+**pre-cedent-exact with the 7 wasm FFI export sites ratified by PD-40/PD-41**:
+FFI export symbols with safe bodies, no unsafe operations; the host
+(writes/pulls the bytes) interacts with linear memory only before the next
+export call; no pointers are retained across calls; single-threaded wasm; no
+JS-visible shared state beyond the one exported `memory`. Revisit criterion
+(unchanged from PD-40/PD-41): if the host contract changes (host retains
+pointers across calls, streaming with held references, or any further export
+appearing), the affected site is re-classified in its own PD-3 record before
+merge — any additional site beyond these two is STOP → BLOCKED.
+
+**Why this is proportional and non-optional.** `dispatch_event` is mandated by
+the accepted design (the event path cannot exist without it; the pull
+boundary forbids JS-side hit-testing/dispatch — ADR-0058 clause 4 — and forbids
+`extern "C" {}` import blocks — PD-7/design §3.2). No zero-new-site compliant
+mechanism exists: by-value integer-only events cannot carry the `TextEdit`
+value `String`; overloading the frame-artifact buffer as event staging would
+silently change an existing export's documented contract, corrupt artifact
+bytes between host polls, and panic (trap) on a hostile `len` instead of
+refusing; JS-side decision logic violates ADR-0058 clause 4 outright. The two
+sites are the minimum possible (a reserve/offset export plus the dispatcher);
+no third export is introduced (dirty/outcome signaling is folded into the
+return code; detail text uses the existing error exports).
+
+**Bookkeeping.** `tools/security/unsafe_baseline.json` gains exactly 2
+records (`runtime/nxr-web/src/ffi.rs`, kind `extern_c`, class `bounded`,
+disposition `accepted`, notes per this record) when the sites land — the
+scanner is tree-state-based, so the records and the regenerated
+`docs/release/UNSAFE_INVENTORY.md` are committed **in the same atomic commit
+as the code** (a docs-only commit cannot carry truthful records for sites not
+yet in the tree; the `--check` gate is green at every commit). Crate count
+stays **38**; forbid-class stays **16/38**; the workspace
+`unsafe_code = "forbid"` lint is unchanged; `runtime/nxr-web` keeps the
+PD-43 scoped exception (`deny` + per-site `#[allow(unsafe_code)]` on exactly
+the FFI export sites — the two new sites follow the same pattern); the
+scanner (`tools/security/unsafe_inventory.py`) is unchanged. **Zero new
+unsafe operations of any kind** — both sites are ABI export symbols with safe
+bodies.
+
+**Rationale (owner-ratified).** Same class as the 7 already baselined in
+PD-40/PD-41; +2 sites for a genuine functional requirement; the rejected
+alternatives are genuinely non-viable; PD-40 capped the 7 wasm FFI exports at
+104/38 — PD-44 extends the identical posture to 2 more sites of the same
+boundary class for the input/DOM slice; the revisit criterion is unchanged.
+
+**Non-effects.** No `extern "C" {}` import blocks authorized (adding one
+remains STOP → BLOCKED). No other site's record is modified. The capability
+table is unchanged (`native_slots: false` preserved; DOM native leaves are
+host-owned overlays, never engine-painted content). OQ-UI-20 (DEFERRED) and
+OQ-INV-01 (DEFERRED, non-blocking) are untouched. No frozen parser/sema/HIR
+edits; no new crates.io deps (PD-7); `Cargo.lock` untouched; no new in-tree
+crypto beyond PD-25; PD-11 (freeze default), PD-14 (F-12D-04), PD-2
+(safe-subset wording), PD-19 (thread-per-connection), PD-17 (kqueue)
+preserved. PR #49 merge remains owner-only; `v0.1.0-rc.1` tag unmoved; the
+recovery branch untouched. Not a release/marketing/comparative claim.
