@@ -470,6 +470,31 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   nothing added to `Cargo.lock`; zero-dep fallbacks documented in the
   ADRs. 13F remains **not started**; macOS/Windows stay `planned`-only.
   (Additive status pointer; no technical change to this section.)
+- **13F-closure status (2026-12-31, 13F-impl-4 closure session).** The 13F
+  sub-phase is **COMPLETE for the commissioned scope** (impl-1..impl-4) at the
+  13F-impl-4 closure head (normative doc commit `d077444`; closure audit
+  commit `26e8421`; this status line on top). Normative consumer doc:
+  `docs/ui/DESKTOP_RENDERER.md` (design remains the rationale). CI observed
+  green at the implementation heads — impl-1 report head `6498ddf`, impl-2
+  `edb5990`, impl-3 evidence head `75fff18` and closure head `45e23bb` (all
+  runs green at `45e23bb`, incl. the `13F desktop (xvfb-run)` leg with the
+  `clicks=1` grep and the golden re-check); the impl-4 heads are docs-only,
+  re-verified locally (tests 48/48, clippy exit 0 on both pinned channels,
+  golden match `c23f0e9c79cdf1ee` regenerated exactly once at impl-2 as a
+  reviewed act, unsafe 106/39 Δ0, frozen stages zero diff, `Cargo.lock` zero
+  `source =` additions). Parity: structural + bit-identical geometry holds
+  **by construction** (no shared corpus commissioned; design F14 deferred);
+  pixel/text-rasterization/AT-SPI/window-decorations claims are documented
+  non-claims (normative doc §6–§9). Sub-phase closure audit:
+  `reports/PHASE_13_13F_REPORT.md`. **Phase 13 is NOT closed.** Next
+  sub-milestone per the assumed order (§3): **13G (LLVM or Cranelift backend;
+  Priority 3)** — not commissionable without an owner decision: it requires
+  its own ADR **and a PD-5 revisit** before any code (§5.13G). 13H
+  (benchmarks vs Flutter/Kotlin; Stage 7 method) follows 13G; 13E (iOS)
+  remains BLOCKED-resource (PD-9 — no macOS runner/Xcode/simulator; owner
+  authorization required); 13C impl-3/impl-4 remain deferred (PD-31);
+  13I/13J not reached. Owner commission required — this status line starts
+  nothing. (Additive status pointer; no technical change to this section.)
 
 ### 13G — LLVM or Cranelift backend (Priority 3; PD-5 revisit)
 
