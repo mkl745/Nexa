@@ -1,4 +1,4 @@
-# Phase 13 Owner Decisions (PD-15 … PD-44)
+# Phase 13 Owner Decisions (PD-15 … PD-47)
 
 > Recorded 2026-12-28 at the start of the **13B-impl-1** commission
 > (`arena/7debe82d-nexa`, HEAD `a6f2767` at record time). These are
@@ -8,7 +8,7 @@
 > ADR: `docs/decisions/ADR-0053-async-reactor-tls-websocket.md` (Proposed →
 > Accepted for 13B-impl-1 scope only, per that session's commission).
 >
-> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28); 13D-impl-1 session brief, 2026-12-29 (PD-36…PD-39); 13D-impl-3 session brief, 2026-12-30 (PD-44).
+> Authority: release owner, 13B-impl-1 session brief, 2026-12-28 (PD-15…PD-19); 13B-impl-2 session brief, 2026-12-28 (PD-20); 13B-impl-3 session brief, 2026-12-28 (PD-21…PD-24); 13B-impl-3 (continuation) session brief, 2026-12-28 (PD-25); 13B-impl-4 session brief, 2026-12-29 (PD-26); 13B-impl-5 session brief, 2026-12-30 (PD-27…PD-28); 13D-impl-1 session brief, 2026-12-29 (PD-36…PD-39); 13D-impl-3 session brief, 2026-12-30 (PD-44); 13F-impl-1 session brief, 2026-12-31 (PD-45…PD-47).
 
 PD-15 … PD-19 answer the five open questions recorded in ADR-0053
 ("Open questions"). They are binding for 13B-impl-1…13B-impl-5.
@@ -1106,3 +1106,73 @@ crypto beyond PD-25; PD-11 (freeze default), PD-14 (F-12D-04), PD-2
 (safe-subset wording), PD-19 (thread-per-connection), PD-17 (kqueue)
 preserved. PR #49 merge remains owner-only; `v0.1.0-rc.1` tag unmoved; the
 recovery branch untouched. Not a release/marketing/comparative claim.
+
+## PD-45 — 13F scope ratification: ADR-0061/0062/0063 accepted for 13F-impl-1 scope only (X11-first desktop renderer)
+
+**Decision (owner-approved, 2026-12-31, 13F-impl-1 commission — pre-approval F1/F2/F3/F7/F8/F9/F13/F14).** ADR-0061 (Linux display subsystem — X11-first), ADR-0062 (software CPU rendering backend) and ADR-0063 (Linux text pipeline) are **Accepted — 13F-impl-1 scope only**, effective this commission, recorded piecewise exactly as the 13A–13D precedent. No carry-over beyond impl-1; acceptance of any later slice (impl-2 text port, impl-3 input, impl-4 closure/docs) requires its own commission.
+
+The impl-1 slice authorized by this record is exactly:
+
+1. New crate `runtime/nexa-desktop` (crate name per F7 — the design left `runtime/nexa-ui-desktop` vs `runtime/nexa-ui-linux` open; the owner picked **`nexa-desktop`**, matching the `nexa-ui-android` runtime-crate pattern; verify binary **`nexa-desktop-verify`**, `--verify` mode, no CLI surface change).
+2. The software (CPU) framebuffer painter: integer `RGBA8` buffer, hand-written `fill_rect` / clip (push/pop) / v2 translation (push/pop) / permille opacity scopes; balanced-scope validation with fail-visible errors; **no GPU claim anywhere** (plan §5.13F non-goal).
+3. X11 presentation via **`x11rb`** (PD-46 vendoring): window creation, `XPutImage` presentation path (X11 core; the safe-FFI-free path). **MIT-SHM is deferred**: the safe-Rust path to a writable shared mapping (e.g. `rustix::mm`) ends in raw-pointer dereferences that the workspace `unsafe_code = "forbid"` lint must reject; MIT-SHM therefore requires a future PD-3 disposition + cap decision, or a crate that wraps it safely. impl-1 ships **XPutImage only**; MIT-SHM is a documented follow-up, not a silent omission. (F13 observed: the fallback holds; proceed-and-document was the owner-ratified disposition.)
+4. The verify harness: `nexa-desktop-verify --verify` builds the bundled end-to-end 9B/9C/9D/9F fixture (same composition as the Android verify app: title/button/two labels/TextField), renders it into a window, prints `NEXA_DESKTOP_OK nodes=… dl_cmds=…` (+ counts), exit 0. `--dump-framebuffer <path>` dumps the RGBA buffer + JSON metadata (FNV-1a + sha256) for CI evidence.
+5. The framebuffer golden contract (PD-47) and the buffer-side determinism check (FNV-1a; cross-checked against the design session's scratch value `2af71b05503ffe25` for the identical paint recipe in `tools/verify/framebuffer_check.py`).
+6. Unsupported-in-impl-1 commands (`DrawText`, `TextPlaceholder`, image/native-leaf placeholders, v2 balance failures) render the **labelled placeholder posture** (visible distinct paint + diagnostics counter) and never silently disappear (RND-INV-11). Text rasterization is NOT in impl-1 (PD-46 records why); the placeholder is the fail-closed stand-in until the impl-2 text port is commissioned.
+7. CI job `13F desktop (headless X11 smoke)` per PD-47 (Nexa CI only; Xvfb; never `continue-on-error`).
+
+**Explicitly not authorized by this record:** the 13F-impl-2 text port (blocked; see PD-46), 13F-impl-3 (input/keyboard/pointer/resize/focus dispatch — per design §12), 13F-impl-4 (docs/closure), any Wayland or winit path, any packaging, any GPU/EGL/Vulkan, any a11y/AT-SPI capability (F6 recorded as non-claim; see KNOWN_LIMITATIONS 13F-impl-1 addendum), any release/marketing/comparative claim.
+
+**F-decisions recorded here (owner pre-approvals, 2026-12-31 commission text):** F1 (X11-first ratified) ✓; F2 (software backend ratified; `tiny-skia` rejected for v1) ✓; F3 (ADR-0063 ratified as design intent; the impl-1 slice implements none of it — see PD-46) ✓; F6 (a11y non-claim ratified — no AT-SPI/ATK; keyboard operability smoke-observed only; documentation obligations land at impl-4) ✓; F7 (crate name `runtime/nexa-desktop`) ✓; F8 (non-claim lines ratified: window decorations WM-owned; macOS/Windows `planned`-only; Wayland documented follow-up, never claimed otherwise) ✓; F9 (native posture ratified: no wasm in 13F; Rust staticlib into the native process; Backend-0 C11 for apps as usual) ✓; F10 (`tools/verify/framebuffer_check.py` proposed — adopted) ✓; F11/F8-golden (golden corpus interpretation: reuse `tests/web/fixtures/v2-transform-opacity.json` as a **read-only** engine-artifact scenario input for desktop painter tests; desktop framebuffer goldens are desktop-specific and committed under the desktop crate; `tests/web/fixtures/` untouched; the v11 Compact/Pro twin pair is NOT required for impl-1 — it pins web artifact serialization, not the desktop path) ✓; F13 (MIT-SHM unavailable ∧ XPutImage holds ⇒ proceed-and-document) ✓; F14 (shared Android↔desktop corpus: **deferred**, identical to D5/D6 handling in 13D) ✓.
+
+**Baselines preserved:** frozen parser/sema/HIR untouched (zero diff vs `15229c38`); unsafe cap **106/38** unchanged (Δ0); PD-7 lockfile = workspace path deps only (PD-46); PD-25 in-tree SHA-1 scope untouched; PD-19 (thread-per-connection; reactor unused) untouched; PD-17 (kqueue blocked-resource; no claim) untouched; PD-14 (F-12D-04) untouched; PD-2 (safe-subset wording) preserved; PD-11 (freeze default) preserved; OQ-UI-20 / OQ-INV-01 (DEFERRED) untouched; 13C impl-3/impl-4 (DEFERRED, PD-31) untouched; 13E (PD-9 blocked-resource) untouched; 13H (deferred) untouched; tag `v0.1.0-rc.1` unmoved; PR #49 merge owner-only; recovery branch untouched.
+
+## PD-46 — PD-7 sign-off: vendored X11/display stack for 13F (13F-impl-1) — swash 0.2.11 exception recorded
+
+**Decision (owner-approved, 2026-12-31, 13F-impl-1 commission — pre-approval F4).** PD-7 sign-off is granted for the **vendored path-dependency** stack that 13F-impl-1 adds; `Cargo.lock` contains workspace path entries only; **no crates.io fetch occurs anywhere** (sandbox and CI). Pins and provenance (all fetched 2026-12-31 from GitHub/codeload at the named tags; `sha256sum` of each served tarball recorded below):
+
+| Crate | Version | Upstream tag | sha256 of `codeload.github.com/<owner>/<repo>/tar.gz/refs/tags/<tag>` | License |
+|---|---|---|---|---|
+| `x11rb` | 0.14.0 | `v0.14.0` @ `psychon/x11rb` (e215c90b) | `f2213c5d19c7aae7c26cdcda713b55ff56bdb7bd2288dcbd4b6ff604d875cf05` | MIT OR Apache-2.0 |
+| `x11rb-protocol` | 0.14.0 | (same tarball) | (same) | MIT OR Apache-2.0 |
+| `rustix` | 1.0.8 | `v1.0.8` @ `bytecodealliance/rustix` | `e37252aae81ccf4da2934e89954ef414db1395732f0ae563e53302283e348ce5` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `linux-raw-sys` | 0.9.4 | `v0.9.4` @ `sunfishcode/linux-raw-sys` | `1bce6ee20062984b775c9f289a992d76945643b5fa56f323e3750ae371466118` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `libc` | 0.2.168 | `0.2.168` @ `rust-lang/libc` | `6b48fe3c9edc24db64545c32b02e28b3a17b1c799e3b0c70f046481bfbd28bd4` | MIT OR Apache-2.0 |
+| `errno` | 0.3.10 | `v0.3.10` @ `lambda-fairy/rust-errno` | `9d65bd25e4e31062c494bd5e70ffd5158db55995759bfbd9f6554f560b1511cd` | MIT OR Apache-2.0 |
+| `gethostname` | (in-tree shim, `1.0.0`) | n/a — see below | n/a | MIT OR Apache-2.0 |
+| `bitflags` | 2.10.0 | reused `vendor/text-shaper/bitflags` | (see `vendor/text-shaper/README.md`) | MIT OR Apache-2.0 |
+
+**Why this closure and not less.** `x11rb`'s mandatory graph forces `rustix` (unconditional, `default-features = false; features std,event,fs,net,system` — the blocking-`poll` path) and `gethostname` (unconditional); `rustix` forces `linux-raw-sys` (linux-raw backend, default) and `bitflags` (no default features); `linux-raw-sys` and the non-linux `libc` backend entries drag `libc` into the *resolution* graph on all platforms (lockfile is platform-independent); `errno` is required in the resolve graph (target-specific optional elsewhere). MIT-SHM presentation was **not** taken (PD-45 item 3). No `allow-unsafe-code`/`dl-libxcb` feature is used.
+
+**Assembly-only patches applied (no behavioral/source changes):**
+1. Registry→path wiring of every entry above (mirroring `vendor/text-shaper/README.md` patch 1); feature sets verbatim (x11rb default + `shm` per F4/design proposal; rustix `std,event,fs,net,system`).
+2. `rustix`: `[dev-dependencies]` stripped (build-material rule); `[target.'cfg(windows)'.*]` sections removed (Linux-first v1; re-add from upstream for a port); both `libc`/`errno` target entries point at `../libc`/`../errno`.
+3. `errno`: `cfg(windows)`/`cfg(wasi)`/`cfg(hermit)` dependency sections removed (same rule).
+4. `libc` and `linux-raw-sys`: unmodified upstream sources (dev-dependencies of a non-member leaf are ignored by the resolver; `libc` keeps its own manifest verbatim; `linux-raw-sys` unchanged).
+5. **`gethostname` was NOT fetchable anywhere reachable**: upstream `swsnr/gethostname.rs` lives on Codeberg — TLS EOF (same egress class as `deb.debian.org`); crates.io unreachable (TLS EOF); GitHub search confirms no canonical mirror with the needed tags. Per the vendoring convention (and to keep this build honest), **`vendor/gethostname` is an in-tree Linux compatibility shim** implementing exactly the one function x11rb calls (`gethostname::gethostname() -> OsString`) by reading `/proc/sys/kernel/hostname` (trimmed; `"localhost"` fallback). It contains zero `unsafe`, zero I/O beyond one read, and no network. **Revisit:** if the owner later permits a networked build or a reachable mirror of the true crate, replace the shim with byte-identical upstream + record sha256; the shim is a documented deviation, not silence.
+6. `bitflags` is the existing vendored 2.10.0 — no second copy.
+
+**Verification at pin (1.100.1 PyPI wheels, offline, `CARGO_NET_OFFLINE=true`):** `cargo check` of a probe crate depending on vendored x11rb (`shm` feature) completes; the vendored tree parses and resolves with zero crates.io access; `x11rb::connect` executes and fails identically with/without `$DISPLAY` (expected). MSRV 1.97 evidence delegates to CI MSRV (1.97.0 PyPI wheel unavailable — same as 13D). License table: all permissive; no copyleft; Unicode-3.0 unaffected (not in this set). No build script invokes a C compiler; no C/C++ sources are built.
+
+**swash 0.2.11 — UNSOLVABLE HERE, recorded as the impl-2 blocker (NOT a silent substitution).** ADR-0063 proposes swash 0.2.11 (2026-12-14). Availability, checked 2026-12-31: (i) `dfrg/swash` GitHub tags stop at `v0.2.6` (ls-remote; **no v0.2.7…v0.2.11 tags exist upstream**); (ii) `static.crates.io`, `index.crates.io`, `crates.io/api` all fail with TLS EOF (egress allowlist); (iii) Codeberg unreachable. The newest fetchable swash source is **v0.2.6** (sha256 of tarball `e29192ed5c84c73a6d8b593b9cc5ec63e4e86d3f1cf222e8ee4deec291fd9e97`). **No non-vendored swash of any version is added silently.** Per F4's swash fallback clause: text rasterization is **excluded from 13F-impl-1** (which per design §12 carries no text anyway; design §12 places the text port at impl-2). **Owner decision required for impl-2** (next commission): (a) accept `swash v0.2.6` as the pin (recorded delta vs 0.2.11: verify the 0.2.7…0.2.11 deltas on next networked build; swash is not in the shaped-text path, only glyph coverage), (b) hold impl-2 for a crates.io-capable build environment, (c) authorize the zero-dep placeholder-text posture (ADR-0062 Alternative F). impl-1 proceeds without swash and without text.
+
+**Bookkeeping.** `Cargo.lock` gains workspace **path** entries only (zero `source =` lines beyond the existing ones); `[workspace] exclude` gains `vendor/x11rb`, `vendor/x11rb-protocol`, `vendor/rustix`, `vendor/linux-raw-sys`, `vendor/libc`, `vendor/errno`, `vendor/gethostname`; `[workspace.dependencies]` gains path entries with their commented provenance; scanner (`tools/security/unsafe_inventory.py`) unmodified; cap **106/38** unchanged — the vendored tree is not workspace members (shaper precedent) and is outside the cap's scope, as ADR-0028 recorded for the shaper.
+
+**Non-effects.** No frozen parser/sema/HIR edits. No new unsafe operations (Δ0; our crate adds none). PD-2/11/14/25 preserved. OQ-INV-01 unaffected. Tag unmoved; PR #49 owner-only.
+
+## PD-47 — CI policy for the 13F desktop smoke: Xvfb display-less job, Nexa CI only, never continue-on-error (13F-impl-1)
+
+**Decision (owner-approved, 2026-12-31, 13F-impl-1 commission — pre-approval F5/F10).** The new CI job in `.github/workflows/ci.yml`:
+
+- **Name:** `13F desktop (headless X11 smoke) — xvfb-run`.
+- **Placement:** **Nexa CI (`ci.yml`) only** (design proposal accepted); Release Gates unchanged; no existing job weakened, renamed, or removed (MSRV 1.97.0, OQ-1 1.100.1, Android 9G, 13D web legs, recording-shim, Docs/Links — all untouched).
+- **Legs (additive):**
+  1. `cargo test --locked -p nexa-desktop` (workspace gate, both baselines implicitly) — runs the buffer-side determinism test (FNV-1a vs committed constant) and the structural/fail-closed unit tests (Leg-A equivalent). No X server needed.
+  2. Buffer golden check (no X required): `cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer /tmp/nexa-frame.rgba` then `python3 tools/verify/framebuffer_check.py /tmp/nexa-frame.rgba` — recomputes FNV-1a (and sha256) and compares with the committed golden (`runtime/nexa-desktop/tests/framebuffer_golden.v1.json`).
+  3. Window leg (CI-authoritative): `xvfb-run -a cargo run --locked -p nexa-desktop --bin nexa-desktop-verify` under headless Xvfb — creates the window, paints the scenario, presents, asserts `NEXA_DESKTOP_OK` on stdout, then dumps the framebuffer and re-checks the golden. **Never `continue-on-error`; any failure fails the job** (PD-38 pattern). Runner-image evidence that Xvfb is present on `ubuntu-latest`: `actions/runner-images` release notes list `xvfb 2:21.1.12-1ubuntu1.8/.9` (Ubuntu 24.04 image lists) and `xvfb 2:21.1.22-1ubuntu1.2` (Ubuntu 26.04 / `ubuntu26` lists) — see Phase 13F design report §4; **observed at this job's head only after the first run**.
+- **Evidence artifact:** `desktop-smoke-evidence/` (framebuffer dump + `desktop-marker.log` + `framebuffer_check` output) uploaded always (failure diagnosis), mirroring `nexa-verify-evidence-*`.
+- **Failure posture:** if Xvfb cannot provision or the window leg fails, this report records the exact error/annotation and the 13F display gate is **UNMET** (PASSED_WITH_DOCUMENTED_LIMITATIONS) — never a silent green, never a weakened fence (owner F5; PD-38).
+- **Golden contract:** the golden pins *this* host/toolchain/renderer bytes only; it is not a pixel-parity instrument, not a cross-distro claim, not a text-rasterization claim, and never evidence of a11y or performance behavior. Regeneration is an explicit reviewed act (`--write-golden`-style change, own commit, documented in the impl report).
+- **F10 tool:** `tools/verify/framebuffer_check.py` (Python stdlib only — `hashlib`/`json`/`sys`), takes a dump path (or `-` for stdin), recompute, compare, exit 0/1 with `::error` lines on mismatch (android-pixel-evidence.py annotation pattern). Not committed as product code; it's a verifier, like `tools/verify/android-pixel-evidence.py`.
+
+**Non-effects.** No gate removed; no workflow other than `ci.yml` touched; Android 9G and 13D legs unchanged; `UNSAFE_INVENTORY`/`unsafe_inventory.py` unmodified; unsafe cap **106/38** (Δ0); PD-7 lockfile = path entries only (PD-46); tag unmoved; PR #49 open; recovery branch untouched.

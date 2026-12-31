@@ -1,6 +1,6 @@
 # ADR-0061: Linux desktop display subsystem — X11-first (core protocol + MIT-SHM blit), Wayland documented as a gated follow-up (Phase 13F)
 
-- **Status:** **Proposed** (2026-12-31, 13F-design session; owner sign-off required before 13F-impl-1 — decision F1 in `reports/PHASE_13_13F_DESIGN_REPORT.md` §11).
+- **Status:** **Accepted — 13F-impl-1 scope only** (2026-12-31, owner; PD-45). Scope: the 13F-impl-1 slice exactly — the X11 present path via `x11rb` (`XPutImage`; MIT-SHM deferred pending a safe-mapping mechanism or a PD-3/cap decision — never reached via FFI in this slice), core protocol events + `GetKeyboardMapping` wiring reserved for impl-3, the `runtime/nexa-desktop` crate and `nexa-desktop-verify` harness, the CI-authoritative Xvfb smoke (PD-47), and the committed FNV-1a framebuffer golden. Authorizes no window decorations decision change, no Wayland leg, no packaging, and no impl-2/3/4 work.
 - **Date:** 2026-12-31 (UTC)
 - **Related:** `docs/architecture/PHASE_13_13F_DESKTOP_RENDERER_DESIGN.md` (§3, §10); `PHASE_13_PLAN.md` §5.13F; ADR-0058 (second dispatcher precedent); ADR-0035 (Android reference); ADR-0024/ADR-0052 (DisplayList v2 translation/opacity scopes — axis-aligned); PD-7/PD-19/PD-38; plan non-goals (no Wayland/X11 parity claim; software framebuffer only; macOS/Windows out of scope)
 - **Resolves (proposed):** which window-system protocol the v0.1 Linux desktop renderer binds to, how the framebuffer reaches the window, and what CI can verify display-less

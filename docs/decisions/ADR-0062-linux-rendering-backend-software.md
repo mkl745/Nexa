@@ -1,6 +1,6 @@
 # ADR-0062: Linux desktop rendering backend — software (CPU) rasterization into an integer-LU framebuffer; no GPU claim (Phase 13F)
 
-- **Status:** **Proposed** (2026-12-31, 13F-design session; owner sign-off required before 13F-impl-1 — decision F2 in `reports/PHASE_13_13F_DESIGN_REPORT.md` §11).
+- **Status:** **Accepted — 13F-impl-1 scope only** (2026-12-31, owner; PD-45). Scope: the impl-1 software painter (integer `RGBA8`, hand-written rect/clip/v2-translate/permille-opacity, balanced scopes, fail-visible) and the no-GPU posture. Text rasterization is explicitly NOT in impl-1 (PD-46: swash 0.2.11 unfetchable; `TextPlaceholder`-substitute at paint time); the swash/coverage decision remains binding design intent for impl-2, gated on the PD-46 owner decision (pin v0.2.6 / wait / zero-dep placeholder option).
 - **Date:** 2026-12-31 (UTC)
 - **Related:** `docs/architecture/PHASE_13_13F_DESKTOP_RENDERER_DESIGN.md` (§3, §6); ADR-0061 (display); ADR-0063 (text); ADR-0024/ADR-0052 (DisplayList v1+v2); ADR-0058/0060 (web analogues); PD-7/PD-38; plan §5.13F non-goals (no GPU claim; software framebuffer only)
 - **Resolves (proposed):** how DisplayList commands become pixels on Linux desktop (backend), and which — if any — crates are added

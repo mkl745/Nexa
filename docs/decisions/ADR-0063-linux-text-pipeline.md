@@ -1,6 +1,6 @@
 # ADR-0063: Linux desktop text pipeline — 9E-measured shaped runs rasterized from the bundled faces; fail-closed subset; no parity claim (Phase 13F)
 
-- **Status:** **Proposed** (2026-12-31, 13F-design session; owner sign-off required before 13F-impl-2 — decision F3/F6 in `reports/PHASE_13_13F_DESIGN_REPORT.md` §11).
+- **Status:** **Accepted — 13F-impl-1 scope only** (2026-12-31, owner; PD-45) as *binding design intent*; impl-1 implements **none** of it (no text port; `DrawText` paints the labelled placeholder). The subset rule, fail-closed placeholder, and sha256 startup face gate remain the contract for impl-2, which is blocked on PD-46 (swash 0.2.11 unfetchable in the 13F-impl-1 sandbox; options recorded there). No text claim of any kind exists at impl-1.
 - **Date:** 2026-12-31 (UTC)
 - **Related:** `docs/architecture/PHASE_13_13F_DESKTOP_RENDERER_DESIGN.md` (§5); ADR-0060 (web text port — same subset and fail-closed rule); ADR-0062 (backend); ADR-0025/ADR-0028 (HarfBuzz/rustybuzz; host-draws-measured-glyphs); `docs/ui/GRAPHICS_TYPOGRAPHY.md` (TXT-R-01/03/05/08); ADR-0058/0061/0062; PD-38
 - **Resolves (proposed):** which bytes rasterize the engine-shaped glyphs on Linux desktop, and what is claimed about the result
