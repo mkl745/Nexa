@@ -75,7 +75,10 @@ fn fill_rect_paints_in_device_pixels() {
 #[test]
 fn clip_restricts_painting() {
     let commands = vec![
-        Command::PushClip { node: node(), rect: rect(0, 0, 64, 64) },
+        Command::PushClip {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+        },
         Command::FillRect {
             node: node(),
             rect: rect(0, 0, 8192, 8192),
@@ -99,14 +102,22 @@ fn clip_restricts_painting() {
 #[test]
 fn transform_scope_offsets_then_restores() {
     let commands = vec![
-        Command::PushTransform { node: node(), offset_x_lu: 64, offset_y_lu: 128 },
+        Command::PushTransform {
+            node: node(),
+            offset_x_lu: 64,
+            offset_y_lu: 128,
+        },
         Command::FillRect {
             node: node(),
             rect: rect(0, 0, 64, 64),
             paint: TokenId::new("primary"),
         },
         Command::PopTransform { node: node() },
-        Command::FillRect { node: node(), rect: rect(0, 0, 64, 64), paint: TokenId::new("error") },
+        Command::FillRect {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+            paint: TokenId::new("error"),
+        },
     ];
     let fb = paint(&list(commands)).expect("paint succeeds");
     assert_eq!(
@@ -124,8 +135,15 @@ fn transform_scope_offsets_then_restores() {
 #[test]
 fn opacity_scope_composes_floor_permille() {
     let commands = vec![
-        Command::PushOpacity { node: node(), opacity_permille: 500 },
-        Command::FillRect { node: node(), rect: rect(0, 0, 64, 64), paint: TokenId::new("error") },
+        Command::PushOpacity {
+            node: node(),
+            opacity_permille: 500,
+        },
+        Command::FillRect {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+            paint: TokenId::new("error"),
+        },
         Command::PopOpacity { node: node() },
     ];
     let fb = paint(&list(commands)).expect("paint succeeds");
@@ -136,9 +154,19 @@ fn opacity_scope_composes_floor_permille() {
 #[test]
 fn nested_opacity_scopes_multiply_floor() {
     let commands = vec![
-        Command::PushOpacity { node: node(), opacity_permille: 500 },
-        Command::PushOpacity { node: node(), opacity_permille: 500 },
-        Command::FillRect { node: node(), rect: rect(0, 0, 64, 64), paint: TokenId::new("error") },
+        Command::PushOpacity {
+            node: node(),
+            opacity_permille: 500,
+        },
+        Command::PushOpacity {
+            node: node(),
+            opacity_permille: 500,
+        },
+        Command::FillRect {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+            paint: TokenId::new("error"),
+        },
         Command::PopOpacity { node: node() },
         Command::PopOpacity { node: node() },
     ];
@@ -149,7 +177,10 @@ fn nested_opacity_scopes_multiply_floor() {
 
 #[test]
 fn pop_without_push_fails_visibly() {
-    let err = paint(&list(vec![Command::PopClip { node: node() }])).expect_err("must fail");
+    let commands = vec![Command::PopClip {
+        node: node(),
+    }];
+    let err = paint(&list(commands)).expect_err("must fail");
     assert_eq!(
         err,
         PaintError::UnbalancedScope {
@@ -161,7 +192,10 @@ fn pop_without_push_fails_visibly() {
 
 #[test]
 fn unterminated_scope_fails_visibly() {
-    let commands = vec![Command::PushClip { node: node(), rect: rect(0, 0, 64, 64) }];
+    let commands = vec![Command::PushClip {
+        node: node(),
+        rect: rect(0, 0, 64, 64),
+    }];
     let err = paint(&list(commands)).expect_err("must fail");
     assert!(matches!(err, PaintError::UnterminatedScopes { .. }));
 }
@@ -170,8 +204,13 @@ fn unterminated_scope_fails_visibly() {
 fn scope_closed_by_different_node_fails_visibly() {
     let other = NodeId::from_path([NodeIdFrame { slot: 7, key: 9 }]);
     let commands = vec![
-        Command::PushClip { node: node(), rect: rect(0, 0, 64, 64) },
-        Command::PopClip { node: other.clone() },
+        Command::PushClip {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+        },
+        Command::PopClip {
+            node: other.clone(),
+        },
     ];
     let err = paint(&list(commands)).expect_err("must fail");
     assert_eq!(
@@ -192,8 +231,8 @@ fn image_placeholder_is_labeled_never_silent() {
         paint: TokenId::new("outline"),
     }];
     let theme = Theme::light();
-    let mut painter = nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192))
-        .expect("init");
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192)).expect("init");
     painter.paint(&list(commands)).expect("paint succeeds");
     let (_fb, stats) = painter.finish().expect("balanced");
     assert_eq!(stats.placeholders, 1);
