@@ -704,3 +704,15 @@ impl DesktopSession {
         self.close_requested = true;
     }
 }
+impl std::fmt::Debug for DesktopSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DesktopSession")
+            .field("viewport", &self.viewport)
+            .field("focus", &self.focus)
+            .field("dirty", &self.dirty)
+            .field("close_requested", &self.close_requested)
+            .field("cursor", &self.cursor)
+            .finish()
+    }
+}
