@@ -156,6 +156,27 @@ One docs-only commit: design doc + ADR-0064/0065/0066/0067 + ADR index rows + PD
 
 13G design and its feasibility check are complete as commissioned. **Nothing is implemented; no ADR is accepted; 13G-impl-1 is not started; Phase 13 is not closed.** The LLVM leg is stated plainly: locally impossible, CI-only, and only after an uncommissioned probe job — no claim in this report outruns that. The next action is the owner's G1–G12 response; until then this track is closed at design stage.
 
-## Addendum (post-commit): CI observed at the report head
+## Addendum (post-commit): CI observed at the report head `e10c8d2`
 
-*(Filled in after push — conclusion-level API observation only; no log bytes quoted.)*
+Conclusion-level API observation (2026-12-31, after push `c50e7d8..e10c8d2`); no log bytes quoted; job-level conclusions observed via `actions/jobs`.
+
+**Push (head `e10c8d2`):**
+
+| Run | Workflow | Result |
+|---|---|---|
+| 53009707824 | Nexa CI (push) | **FAILURE** — 11 jobs: 10 green incl. `Docs, Links & Phase 1-2 Spikes`, `Feature-enabled 13B`, `13F desktop (headless X11 smoke) — xvfb-run`, `13D web pixel smoke`, `13D wasm32` (probe + release build), `OQ-1`, `OQ-3` (skipped by design); **`MSRV floor (1.97.0) - fmt, clippy -D warnings, unit+integration tests` = failure** — job steps: MSRV fmt scoped gate ✓, MSRV clippy ✓, **MSRV unit+integration tests ✗** (step 7) |
+| 53009707841 | Nexa Release Gates (push) | **success** |
+
+**PR #49 (same head `e10c8d2`):**
+
+| Run | Workflow | Result |
+|---|---|---|
+| 53009713034 | Nexa CI (PR) | **success** — all eleven jobs green, **including `MSRV floor (1.97.0)`** |
+| 53009712969 | Nexa Release Gates (PR) | **success** |
+| 53009713033 | Android 9G Integration (PR) | **success** |
+
+**Diagnosis (honest).** The diff `c50e7d8..e10c8d2` is **docs-only** (9 Markdown files; listed in §12). No Rust/Python/JS/YAML file changed; no test reads the changed files (grep-verified); local `cargo test --locked --workspace --tests` on the pinned 1.97.0 toolchain is green (146 "test result: ok" groups, zero failures). The identical workflow file produced an all-green push run at `c50e7d8`. The PR-event run at this same head observes MSRV fmt+clippy+tests **success**. The single red step (push-event MSRV unit+integration tests) therefore presents as **transient/environmental, not as a deterministic effect of this commit**.
+
+**Limitations honestly recorded.** (1) CI job logs are not downloadable from this environment (EOF-blocked) — the failing test binary or reason is **not** identified locally and is not claimed. (2) API rerun of the failed run was refused by the platform (`gh run rerun 53009707824` → "run … cannot be rerun; its workflow file may be broken") — the cause of the *rerun refusal* is also unknown and is not speculated about further. (3) No fix was applied (nothing to fix — docs-only head); no laundering possible — the failure stays on the record of `e10c8d2`'s push run. (4) Re-observation happens via this addendum's commit; if the fresh push run is green, the MSRV step's red at `e10c8d2` is conclusively flake-class; if it fails again at the same step, that pattern is reported as-is and this milestone halts on the CI gate.
+
+**Not done:** nothing in this addendum re-opens the diagnosis; no workflow file is edited; branch protections, gates and `continue-on-error` settings are untouched.
