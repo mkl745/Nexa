@@ -531,6 +531,15 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   exit-gate `docs/spec/BACKENDS.md` does not exist — proposed
   `docs/compiler/BACKENDS.md` at impl-3 (G10). **13G is NOT started; Phase 13 is NOT
   closed.** (Additive status pointer; no technical change to this section.)
+- **13G-impl-1 commission (2026-12-31).** Owner pre-approvals applied: PD-49
+  records G1–G12 resolutions, PD-7 sign-off for the exact ADR-0065 closure + the two
+  `deny.toml` additions (`Apache-2.0 WITH LLVM-exception`, `Unlicense`), and ADR-0064/
+  0065/0066/0067 **Accepted — 13G-impl-1 scope only** (no carryover; impl-2+ need their
+  own commissions). `--backend=cranelift` opt-in; Backend-0 remains default/RC; unsafe
+  Δ0 (new crate `#![forbid(unsafe_code)]`); CI policy = one new `13G cranelift build+
+  differential` job (Nexa CI, never `continue-on-error`, BLOCKED-resource until observed
+  green). **13G-impl-1 implements: crate skeleton + vendored closure + opt-in flag +
+  hello-world differential + CI leg — nothing more.** (Additive status pointer.)
 - **Non-goals.** No default-backend switch; no Cranelift claim of
   production readiness; no replacement of C11 emission.
 

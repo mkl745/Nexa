@@ -1,6 +1,6 @@
 # ADR-0066: Backend-1 interface — CLIF lowering of `VerifiedMir`, unchanged runtime C ABI, shared symbol mangling, honest debug-map boundary (Phase 13G, Proposed)
 
-- **Status:** **Proposed** (2026-12-31, design session; NOT accepted).
+- **Status:** **Accepted — 13G-impl-1 scope only** (2026-12-31, owner pre-approval commission; PD-49). G3: trap mapping = explicit abort-symbol calls (design-recommended). G4: differential execution = `cranelift-object` + system `cc` + subprocess (AOT+subprocess, Δ0); in-process JIT transmute NOT commissioned (impl-3 owner-gated). G8: differential harness location = `compiler/nexa-codegen-cranelift/tests/`. G9: NO additive telemetry field — `CodegenOutput` unchanged; harness times externally. (Previously: Proposed, 2026-12-31 design session.)
 - **Date:** 2026-12-31 (UTC)
 - **Related:** ADR-0064/0065/0067; `compiler/nexa-codegen/src/lib.rs` (`CodegenBackend`, `CODEGEN_ABI_VERSION = 1`); `compiler/nexa-codegen-c/src/{emit.rs,debug_map.rs}`; `runtime/nxr-core/nxr_core.h`; `docs/compiler/CODEGEN.md`; ADR-0003; ADR-0045 (Stage-D1 honesty rule)
 - **Resolves (proposed):** how MIR becomes Cranelift IR and where Backend-1 plugs into the existing contract

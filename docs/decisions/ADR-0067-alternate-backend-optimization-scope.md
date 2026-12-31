@@ -1,6 +1,6 @@
 # ADR-0067: Backend-1 optimization scope — CLIF `opt_level=none` first; MIR O0/O1/O2 unchanged upstream; no performance claims until Stage 7 (Phase 13G, Proposed)
 
-- **Status:** **Proposed** (2026-12-31, design session; NOT accepted).
+- **Status:** **Accepted — 13G-impl-1 scope only** (2026-12-31, owner pre-approval commission; PD-49). impl-1 runs CLIF `opt_level=none`; MIR pipeline untouched; `opt_level=speed` NOT commissioned; no performance claim of any kind. (Previously: Proposed, 2026-12-31 design session.)
 - **Date:** 2026-12-31 (UTC)
 - **Related:** ADR-0064/0065/0066; `nexa-mir::optimize_mir` (O0/O1/O2 + re-verification); ADR-0018 (performance measurement method, Stage-7 method for claims); plan §5.13G (exit gates, §13H boundary); PHASE_13_PLAN §5.13H
 - **Resolves (proposed):** what optimization Backend-1 applies, at which slice, and what may never be claimed before 13H

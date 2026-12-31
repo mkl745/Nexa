@@ -1,6 +1,6 @@
 # ADR-0065: Backend-1 dependency set — GitHub codeload vendoring at pinned tags/commits; exact closure for owner PD-7 sign-off (Phase 13G, Proposed)
 
-- **Status:** **Proposed** (2026-12-31, design session; NOT accepted). The entire closure below is a **PD-7 proposal for owner sign-off before 13G-impl-1** (decision G5). Nothing here is added to `Cargo.lock` by this ADR.
+- **Status:** **Accepted — 13G-impl-1 scope only** (2026-12-31, owner pre-approval commission; PD-49). G5: PD-7 sign-off GRANTED for **exactly the closure tabled below** (17 internal path-vendored crates from `bytecodealliance/wasmtime` tag `v51.0.0` + 20 external pinned path entries incl. `cranelift-object`+`gimli`; 37 path entries in `Cargo.lock`, additive only, zero `source =`) **and the two `deny.toml` allow-list additions** (`Apache-2.0 WITH LLVM-exception`, `Unlicense`) — executed in the 13G-impl-1 commit. G6: `--cap-lints=warn` via `.cargo/config.toml` (assembly-only; vendored manifests keep upstream bytes). (Previously: Proposed, 2026-12-31 design session.)
 - **Date:** 2026-12-31 (UTC)
 - **Related:** ADR-0064 (backend choice); ADR-0066/0067; PD-7 (dependency sign-off); PD-46 (+2026-12-31 amendment) — the vendoring recipe this ADR reuses verbatim; PD-47 (CI posture); `deny.toml`; plan §9.4
 - **Resolves (proposed):** the exact crate set, pins, licenses, sizes, and provenance exceptions for Backend-1

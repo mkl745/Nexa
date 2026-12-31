@@ -1,6 +1,6 @@
 # ADR-0064: Alternate native backend (Backend-1) — Cranelift-first, LLVM as gated follow-up; opt-in `--backend=` flag; Backend-0 stays default (Phase 13G)
 
-- **Status:** **Proposed** (2026-12-31, design session; NOT accepted). Acceptance is an owner decision (G1/G2) recorded at the next commission; no implementation is authorized by this ADR.
+- **Status:** **Accepted — 13G-impl-1 scope only** (2026-12-31, owner pre-approval commission; PD-49). G1: Cranelift-first ratified; G2: backend = Cranelift, `--backend=cranelift` opt-in, LLVM follow-up NOT commissioned. Piecewise acceptance per 13A–13F precedent; **no carryover beyond impl-1** — impl-2+ require their own commissions. (Previously: Proposed, 2026-12-31 design session.)
 - **Date:** 2026-12-31 (UTC)
 - **Related:** `docs/architecture/PHASE_13_13G_ALTERNATE_BACKEND_DESIGN.md` (§3, §4); ADR-0003 (tiered backend strategy); ADR-0065 (dependency set + vendoring); ADR-0066 (interface/ABI); ADR-0067 (optimization scope); plan §5.13G/§9.4; PD-5 (historical); PD-48 (this session's PD-5 revisit record); PD-7 (dependency sign-off gate); PD-46 (vendoring recipe); PD-47 (CI posture pattern)
 - **Resolves (proposed):** which alternate backend Backend-1 is, and the flag/default posture
