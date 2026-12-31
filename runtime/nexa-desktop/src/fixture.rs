@@ -169,10 +169,11 @@ pub fn build_fixture() -> Result<(DisplayListArtifacts, Framebuffer, PaintStats)
     );
 
     let theme = Theme::light();
-    let mut painter =
-        Painter::new(&theme, FIXTURE_DENSITY, fixture_width, fixture_height)
-            .map_err(|error| format!("painter init: {error}"))?;
-    painter.paint(&display_list).map_err(|error| error.to_string())?;
+    let mut painter = Painter::new(&theme, FIXTURE_DENSITY, fixture_width, fixture_height)
+        .map_err(|error| format!("painter init: {error}"))?;
+    painter
+        .paint(&display_list)
+        .map_err(|error| error.to_string())?;
     let (framebuffer, stats) = painter.finish().map_err(|error| error.to_string())?;
 
     let artifacts = DisplayListArtifacts {

@@ -146,8 +146,18 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 /// button/surface remains visible), 1px solid magenta inner border, a
 /// per-type diagnostic in the marker. Fail-closed stand-in until the real
 /// surface lands (text: 13F-impl-2; native slots: later slices). RND-INV-11.
-const PLACEHOLDER_FILL: Rgba8 = Rgba8 { r: 0xff, g: 0x00, b: 0xff, a: 0x80 };
-const PLACEHOLDER_EDGE: Rgba8 = Rgba8 { r: 0xff, g: 0x00, b: 0xff, a: 0xff };
+const PLACEHOLDER_FILL: Rgba8 = Rgba8 {
+    r: 0xff,
+    g: 0x00,
+    b: 0xff,
+    a: 0x80,
+};
+const PLACEHOLDER_EDGE: Rgba8 = Rgba8 {
+    r: 0xff,
+    g: 0x00,
+    b: 0xff,
+    a: 0xff,
+};
 
 /// What one paint pass recorded beyond the pixels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -184,7 +194,12 @@ struct Rect64 {
 
 impl Rect64 {
     const fn full(width: u32, height: u32) -> Self {
-        Self { x0: 0, y0: 0, x1: width as i64, y1: height as i64 }
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: width as i64,
+            y1: height as i64,
+        }
     }
 
     fn intersect(self, other: Self) -> Self {
@@ -203,9 +218,17 @@ impl Rect64 {
 
 #[derive(Clone, Debug)]
 enum OpenScope {
-    Clip { node: NodeId },
-    Transform { node: NodeId, dx_lu: i32, dy_lu: i32 },
-    Opacity { node: NodeId },
+    Clip {
+        node: NodeId,
+    },
+    Transform {
+        node: NodeId,
+        dx_lu: i32,
+        dy_lu: i32,
+    },
+    Opacity {
+        node: NodeId,
+    },
 }
 
 impl OpenScope {
@@ -219,9 +242,7 @@ impl OpenScope {
 
     fn node(&self) -> &NodeId {
         match self {
-            Self::Clip { node, .. }
-            | Self::Transform { node, .. }
-            | Self::Opacity { node } => node,
+            Self::Clip { node, .. } | Self::Transform { node, .. } | Self::Opacity { node } => node,
         }
     }
 }
@@ -251,9 +272,11 @@ impl<'a> Painter<'a> {
             kind: "viewport",
             node: "root".to_owned(),
         })?;
-        let surface = theme.color(&nexa_ui::graphics::TokenId::new("surface")).map_err(|d| {
-            PaintError::UnknownPaintToken { token: d.token.to_string() }
-        })?;
+        let surface = theme
+            .color(&nexa_ui::graphics::TokenId::new("surface"))
+            .map_err(|d| PaintError::UnknownPaintToken {
+                token: d.token.to_string(),
+            })?;
         let fb = Framebuffer::new_black(width, height);
         let mut painter = Self {
             theme,
@@ -279,7 +302,11 @@ impl<'a> Painter<'a> {
         for command in &list.commands {
             self.stats.commands += 1;
             match command {
-                Command::FillRect { node: _, rect, paint } => {
+                Command::FillRect {
+                    node: _,
+                    rect,
+                    paint,
+                } => {
                     let color = self.paint_color(paint)?;
                     let device = self.device_rect(*rect);
                     let opacity = self.effective_opacity();
@@ -288,14 +315,19 @@ impl<'a> Painter<'a> {
                 Command::PushClip { node, rect } => {
                     let device = self.device_rect(*rect);
                     self.clip_stack.push(device);
-                    self.scope_stack.push(OpenScope::Clip { node: node.clone() });
+                    self.scope_stack
+                        .push(OpenScope::Clip { node: node.clone() });
                 }
                 Command::PopClip { node } => {
                     self.pop_scope("clip", node)?;
                     // clip_stack mirrors push order of clip scopes only.
                     let _ = self.clip_stack.pop();
                 }
-                Command::PushTransform { node, offset_x_lu, offset_y_lu } => {
+                Command::PushTransform {
+                    node,
+                    offset_x_lu,
+                    offset_y_lu,
+                } => {
                     self.translate_x = self.translate_x.saturating_add(*offset_x_lu);
                     self.translate_y = self.translate_y.saturating_add(*offset_y_lu);
                     self.scope_stack.push(OpenScope::Transform {
@@ -311,16 +343,24 @@ impl<'a> Painter<'a> {
                         self.translate_y = self.translate_y.saturating_sub(dy_lu);
                     }
                 }
-                Command::PushOpacity { node, opacity_permille } => {
+                Command::PushOpacity {
+                    node,
+                    opacity_permille,
+                } => {
                     let value = (*opacity_permille).min(1000);
                     self.opacity_stack.push(value);
-                    self.scope_stack.push(OpenScope::Opacity { node: node.clone() });
+                    self.scope_stack
+                        .push(OpenScope::Opacity { node: node.clone() });
                 }
                 Command::PopOpacity { node } => {
                     self.pop_scope("opacity", node)?;
                     let _ = self.opacity_stack.pop();
                 }
-                Command::FocusIndicator { node: _, rect, paint } => {
+                Command::FocusIndicator {
+                    node: _,
+                    rect,
+                    paint,
+                } => {
                     let color = self.paint_color(paint)?;
                     let device = self.device_rect(*rect);
                     let opacity = self.effective_opacity();
@@ -386,7 +426,11 @@ impl<'a> Painter<'a> {
     /// (the node on the matching pop command). Scopes of other kinds
     /// interposed between the push and this pop are left untouched.
     fn pop_scope(&mut self, kind: &'static str, node: &NodeId) -> Result<OpenScope, PaintError> {
-        let Some(index) = self.scope_stack.iter().rposition(|scope| scope.kind() == kind) else {
+        let Some(index) = self
+            .scope_stack
+            .iter()
+            .rposition(|scope| scope.kind() == kind)
+        else {
             return Err(PaintError::UnbalancedScope {
                 kind,
                 node: node.to_string(),
@@ -402,9 +446,11 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_color(&self, paint: &nexa_ui::graphics::TokenId) -> Result<Rgba8, PaintError> {
-        self.theme.color(paint).map_err(|d| PaintError::UnknownPaintToken {
-            token: d.token.to_string(),
-        })
+        self.theme
+            .color(paint)
+            .map_err(|d| PaintError::UnknownPaintToken {
+                token: d.token.to_string(),
+            })
     }
 
     fn device_rect(&self, rect: Rect) -> Rect64 {
@@ -492,10 +538,30 @@ impl<'a> Painter<'a> {
         opacity_permille: u32,
     ) {
         let t = i64::from(thickness);
-        let top = Rect64 { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y0 + t };
-        let bottom = Rect64 { x0: rect.x0, y0: rect.y1 - t, x1: rect.x1, y1: rect.y1 };
-        let left = Rect64 { x0: rect.x0, y0: rect.y0 + t, x1: rect.x0 + t, y1: rect.y1 - t };
-        let right = Rect64 { x0: rect.x1 - t, y0: rect.y0 + t, x1: rect.x1, y1: rect.y1 - t };
+        let top = Rect64 {
+            x0: rect.x0,
+            y0: rect.y0,
+            x1: rect.x1,
+            y1: rect.y0 + t,
+        };
+        let bottom = Rect64 {
+            x0: rect.x0,
+            y0: rect.y1 - t,
+            x1: rect.x1,
+            y1: rect.y1,
+        };
+        let left = Rect64 {
+            x0: rect.x0,
+            y0: rect.y0 + t,
+            x1: rect.x0 + t,
+            y1: rect.y1 - t,
+        };
+        let right = Rect64 {
+            x0: rect.x1 - t,
+            y0: rect.y0 + t,
+            x1: rect.x1,
+            y1: rect.y1 - t,
+        };
         for edge in [top, bottom, left, right] {
             self.fill_rect_px(edge, color, opacity_permille);
         }
