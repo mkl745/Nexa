@@ -179,7 +179,7 @@ pub fn present_once(framebuffer: &Framebuffer, title: &str) -> Result<(), Presen
 #[cfg(target_endian = "little")]
 fn rgba_to_zpixmap(rgba: &[u8], _depth: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     out
