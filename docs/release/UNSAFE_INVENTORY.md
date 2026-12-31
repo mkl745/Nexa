@@ -22,13 +22,13 @@
 
 ## 1. Totals
 
-- Crates scanned: **38** (`compiler`, `runtime`, `backend`, `tools` roots)
+- Crates scanned: **39** (`compiler`, `runtime`, `backend`, `tools` roots)
 - `unsafe { }` blocks: **79**
 - `unsafe fn`: **1**
 - `unsafe extern "C" fn` pointer *types*: **1**
 - `unsafe impl`: **4**
 - `extern "C"` items: **21**
-- Crates with `#![forbid(unsafe_code)]`: **16 / 38** (`compiler/nexa-adapter`, `compiler/nexa-agent`, `compiler/nexa-build`, `compiler/nexa-cbind`, `compiler/nexa-codegen`, `compiler/nexa-codegen-c`, `compiler/nexa-edit`, `compiler/nexa-ffi`, `compiler/nexa-lsp`, `compiler/nexa-pkg`, `compiler/nexa-plugin`, `compiler/nexa-recovery`, `runtime/nexa-async`, `runtime/nexa-http`, `runtime/nexa-net`, `runtime/nexa-runtime-core`)
+- Crates with `#![forbid(unsafe_code)]`: **16 / 39** (`compiler/nexa-adapter`, `compiler/nexa-agent`, `compiler/nexa-build`, `compiler/nexa-cbind`, `compiler/nexa-codegen`, `compiler/nexa-codegen-c`, `compiler/nexa-edit`, `compiler/nexa-ffi`, `compiler/nexa-lsp`, `compiler/nexa-pkg`, `compiler/nexa-plugin`, `compiler/nexa-recovery`, `runtime/nexa-async`, `runtime/nexa-http`, `runtime/nexa-net`, `runtime/nexa-runtime-core`)
 
 ## 2. Per-crate status
 
@@ -61,6 +61,7 @@
 | `compiler/nexa-token` | 0 | 0 | 0 | 0 | none |
 | `runtime/nexa-async` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-db` | 25 | 0 | 1 | 2 | deny |
+| `runtime/nexa-desktop` | 0 | 0 | 0 | 0 | none |
 | `runtime/nexa-http` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-net` | 0 | 0 | 0 | 0 | forbid |
 | `runtime/nexa-platform` | 3 | 0 | 0 | 2 | allow |

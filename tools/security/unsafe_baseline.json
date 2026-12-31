@@ -878,6 +878,7 @@
     "compiler/nexa-token": "none",
     "runtime/nexa-async": "forbid",
     "runtime/nexa-db": "deny",
+    "runtime/nexa-desktop": "none",
     "runtime/nexa-http": "forbid",
     "runtime/nexa-net": "forbid",
     "runtime/nexa-platform": "allow",

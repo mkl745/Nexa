@@ -1287,4 +1287,5 @@ unsupported surfaces are enumerated in
 - **The headless CI leg is Xvfb (display-less), Nexa CI only** (PD-47). The Xvfb leg is **never** allowed to run with `continue-on-error`; if it cannot provision, the 13F display gate is recorded UNMET (PASSED_WITH_DOCUMENTED_LIMITATIONS), not green.
 - **The committed golden pins this build on this runner only** (FNV-1a of the RGBA dump); it is not evidence of pixel parity, cross-distro rendering, or text correctness of any kind.
 - **Input path, resize handling beyond relayout, and pointer dispatch are impl-3** — nothing about keyboard/mouse/resize is claimed at impl-1.
+- **Unsafe cap: 106 sites / 39 scanned crates** (PD-44 site cap unchanged, Δ0; `runtime/nexa-desktop` added to the scan with **0** sites — `UNSAFE_INVENTORY.md` regenerated; the "38" in PD-44 refers to the ratification-time crate set, which grew by one zero-site crate).
 - **Native leaves:** v0.1 desktop paints labelled placeholders for `PresentNativeLeaf` (engine-owned fallback posture); no OS-native widget embedding exists in 13F v0.1.
