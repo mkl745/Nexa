@@ -47,7 +47,10 @@ impl fmt::Display for PresentError {
                 f,
                 "X11 screen has depth {depth}; 13F-impl-1 requires 24/32-bit TrueColor (set a TrueColor visual or use a different X server)"
             ),
-            Self::BigEndianHost => write!(f, "host is not little-endian; ZPixmap swizzle for depth 24/32 not implemented (documented limitation)"),
+            Self::BigEndianHost => write!(
+                f,
+                "host is not little-endian; ZPixmap swizzle for depth 24/32 not implemented (documented limitation)"
+            ),
             Self::Protocol(msg) => write!(f, "X11 protocol error: {msg}"),
             Self::NoPaintEvent => write!(f, "X11 connection closed before any Paintable event"),
         }

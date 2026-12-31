@@ -22,7 +22,12 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
 }
 
 fn viewport() -> DisplayListViewport {
-    DisplayListViewport { width_raw: 8192, height_raw: 8192, dir: Direction::Ltr, metrics_id: "test/v1".to_owned() }
+    DisplayListViewport {
+        width_raw: 8192,
+        height_raw: 8192,
+        dir: Direction::Ltr,
+        metrics_id: "test/v1".to_owned(),
+    }
 }
 
 fn node() -> NodeId {
@@ -53,35 +58,67 @@ fn fnv1a64_known_vectors() {
 
 #[test]
 fn fill_rect_paints_in_device_pixels() {
-    let fill = Command::FillRect { node: node(), rect: rect(128, 64, 64, 64), paint: TokenId::new("primary") };
+    let fill = Command::FillRect {
+        node: node(),
+        rect: rect(128, 64, 64, 64),
+        paint: TokenId::new("primary"),
+    };
     let fb = paint(&list(vec![fill])).expect("paint succeeds");
     assert_eq!(px(&fb, 2, 1), [0x1b, 0x5e, 0x9b, 0xff]);
-    assert_eq!(px(&fb, 0, 0), [0xff, 0xff, 0xff, 0xff], "outside the fill keeps the surface colour");
+    assert_eq!(
+        px(&fb, 0, 0),
+        [0xff, 0xff, 0xff, 0xff],
+        "outside the fill keeps the surface colour"
+    );
 }
 
 #[test]
 fn clip_restricts_painting() {
     let commands = vec![
         Command::PushClip { node: node(), rect: rect(0, 0, 64, 64) },
-        Command::FillRect { node: node(), rect: rect(0, 0, 8192, 8192), paint: TokenId::new("primary") },
+        Command::FillRect {
+            node: node(),
+            rect: rect(0, 0, 8192, 8192),
+            paint: TokenId::new("primary"),
+        },
         Command::PopClip { node: node() },
     ];
     let fb = paint(&list(commands)).expect("paint succeeds");
-    assert_eq!(px(&fb, 0, 0), [0x1b, 0x5e, 0x9b, 0xff], "inside the clip is painted");
-    assert_eq!(px(&fb, 1, 0), [0xff, 0xff, 0xff, 0xff], "outside the clip is untouched");
+    assert_eq!(
+        px(&fb, 0, 0),
+        [0x1b, 0x5e, 0x9b, 0xff],
+        "inside the clip is painted"
+    );
+    assert_eq!(
+        px(&fb, 1, 0),
+        [0xff, 0xff, 0xff, 0xff],
+        "outside the clip is untouched"
+    );
 }
 
 #[test]
 fn transform_scope_offsets_then_restores() {
     let commands = vec![
         Command::PushTransform { node: node(), offset_x_lu: 64, offset_y_lu: 128 },
-        Command::FillRect { node: node(), rect: rect(0, 0, 64, 64), paint: TokenId::new("primary") },
+        Command::FillRect {
+            node: node(),
+            rect: rect(0, 0, 64, 64),
+            paint: TokenId::new("primary"),
+        },
         Command::PopTransform { node: node() },
         Command::FillRect { node: node(), rect: rect(0, 0, 64, 64), paint: TokenId::new("error") },
     ];
     let fb = paint(&list(commands)).expect("paint succeeds");
-    assert_eq!(px(&fb, 1, 2), [0x1b, 0x5e, 0x9b, 0xff], "translated fill lands at (1,2)");
-    assert_eq!(px(&fb, 0, 0), [0xb3, 0x26, 0x1e, 0xff], "after pop the next fill is untranslated");
+    assert_eq!(
+        px(&fb, 1, 2),
+        [0x1b, 0x5e, 0x9b, 0xff],
+        "translated fill lands at (1,2)"
+    );
+    assert_eq!(
+        px(&fb, 0, 0),
+        [0xb3, 0x26, 0x1e, 0xff],
+        "after pop the next fill is untranslated"
+    );
 }
 
 #[test]
@@ -113,7 +150,13 @@ fn nested_opacity_scopes_multiply_floor() {
 #[test]
 fn pop_without_push_fails_visibly() {
     let err = paint(&list(vec![Command::PopClip { node: node() }])).expect_err("must fail");
-    assert_eq!(err, PaintError::UnbalancedScope { kind: "clip", node: node().to_string() });
+    assert_eq!(
+        err,
+        PaintError::UnbalancedScope {
+            kind: "clip",
+            node: node().to_string(),
+        }
+    );
 }
 
 #[test]
@@ -131,7 +174,13 @@ fn scope_closed_by_different_node_fails_visibly() {
         Command::PopClip { node: other.clone() },
     ];
     let err = paint(&list(commands)).expect_err("must fail");
-    assert_eq!(err, PaintError::UnbalancedScope { kind: "clip", node: other.to_string() });
+    assert_eq!(
+        err,
+        PaintError::UnbalancedScope {
+            kind: "clip",
+            node: other.to_string(),
+        }
+    );
 }
 
 #[test]
@@ -143,31 +192,45 @@ fn image_placeholder_is_labeled_never_silent() {
         paint: TokenId::new("outline"),
     }];
     let theme = Theme::light();
-    let mut painter = nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192)).expect("init");
+    let mut painter = nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192))
+        .expect("init");
     painter.paint(&list(commands)).expect("paint succeeds");
     let (_fb, stats) = painter.finish().expect("balanced");
     assert_eq!(stats.placeholders, 1);
-    assert_eq!(stats.diagnostics, vec!["desktop-placeholder-image".to_owned()]);
+    assert_eq!(
+        stats.diagnostics,
+        vec!["desktop-placeholder-image".to_owned()]
+    );
 }
 
 #[test]
 fn fixture_is_deterministic() {
     let (first, _) = paint_fixture().expect("fixture paints");
     let (second, _) = paint_fixture().expect("fixture paints again");
-    assert_eq!(first, second, "fixture paint must be byte-identical across runs");
+    assert_eq!(
+        first, second,
+        "fixture paint must be byte-identical across runs"
+    );
 }
 
 #[test]
 fn fixture_matches_committed_golden() {
     let (report, fb) = paint_fixture().expect("fixture paints");
-    let golden_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/framebuffer_golden.v1.json");
+    let golden_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/framebuffer_golden.v1.json"
+    );
     let golden = std::fs::read_to_string(golden_path).expect("golden is committed");
     let expected_fnv = golden
         .split("\"fnv1a64\": \"")
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .expect("golden carries fnv1a64");
-    assert_eq!(format!("{:016x}", report.framebuffer_fnv1a64), expected_fnv, "golden FNV-1a drift (PD-47)");
+    assert_eq!(
+        format!("{:016x}", report.framebuffer_fnv1a64),
+        expected_fnv,
+        "golden FNV-1a drift (PD-47)"
+    );
     assert_eq!(fnv1a64(fb.pixels()), report.framebuffer_fnv1a64);
     assert_eq!(fb.width(), 320);
     assert_eq!(fb.height(), 480);
@@ -207,5 +270,9 @@ fn placeholder_is_visibly_distinct_from_surface() {
     let surface = px(&fb, 3, 4);
     let placeholder = px(&fb, 2, 2);
     assert_ne!(surface, placeholder);
-    assert_eq!(placeholder, [0xff, 0x7f, 0xff, 0xff], "interior keeps the translucent placeholder field");
+    assert_eq!(
+        placeholder,
+        [0xff, 0x7f, 0xff, 0xff],
+        "interior keeps the translucent placeholder field"
+    );
 }

@@ -113,7 +113,10 @@ impl fmt::Display for PaintError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnbalancedScope { kind, node } => {
-                write!(f, "display list unbalanced: pop_{kind} without enclosing push for node {node}")
+                write!(
+                    f,
+                    "display list unbalanced: pop_{kind} without enclosing push for node {node}"
+                )
             }
             Self::UnterminatedScopes { open } => {
                 write!(f, "display list ended with scopes still open: {open}")
@@ -326,9 +329,8 @@ impl<'a> Painter<'a> {
                         .shape(&nexa_ui::graphics::TokenId::new("border_width"))
                         .map(|lu| lu.raw())
                         .unwrap_or(64);
-                    let thickness = u32::try_from(lu_to_px(Lu::from_raw(thickness_lu), self.density))
-                        .unwrap_or(1)
-                        .max(1);
+                    let thickness_px = lu_to_px(Lu::from_raw(thickness_lu), self.density);
+                    let thickness = u32::try_from(thickness_px).unwrap_or(1).max(1);
                     self.stroke_rect_px(device, thickness, color, opacity);
                 }
                 Command::DrawText { node: _, frame, .. } => {
@@ -482,7 +484,13 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn stroke_rect_px(&mut self, rect: Rect64, thickness: u32, color: Rgba8, opacity_permille: u32) {
+    fn stroke_rect_px(
+        &mut self,
+        rect: Rect64,
+        thickness: u32,
+        color: Rgba8,
+        opacity_permille: u32,
+    ) {
         let t = i64::from(thickness);
         let top = Rect64 { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y0 + t };
         let bottom = Rect64 { x0: rect.x0, y0: rect.y1 - t, x1: rect.x1, y1: rect.y1 };
