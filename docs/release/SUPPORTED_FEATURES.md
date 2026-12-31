@@ -1,10 +1,13 @@
 # Supported Features — Source-Only Release Candidate Scope
 
 > **Document status:** Created in Phase 12B (2026-12-25) per decision PD-1
-> (`docs/release/PHASE_12_DECISIONS.md`). Refreshed with fresh run evidence
-> by 12G/12H; until then every row cites its existing evidence pointer.
-> **Release claim:** **none yet.** This document defines what a future
-> source-only RC *would* support. No RC exists; Phase 12 is `INCOMPLETE`.
+> (`docs/release/PHASE_12_DECISIONS.md`). Refreshed in **Phase 12G**
+> (evidence ledger: `reports/PHASE_12_12G_REPORT.md` §5–§8) and **Phase
+> 12H** (2026-12-26, release decision: `reports/PHASE_12_REPORT.md`).
+> **Release claim:** see `reports/PHASE_12_REPORT.md` — this inventory
+> describes what the source-only RC claims, row by row, with the evidence
+> that backs each claim at the claiming head. If no RC is declared there,
+> this document describes the would-be RC scope only.
 > **Related:** `docs/release/COMPATIBILITY_MATRIX.md`,
 > `docs/release/CLAIM_MATRIX.md`, `docs/release/KNOWN_LIMITATIONS.md`,
 > `docs/release/PHASE_12_PLAN.md` §7.3.
@@ -38,17 +41,17 @@ Memory-safety wording is the PD-2 safe-subset claim (see
 
 | Feature | Status (RC) | Evidence pointer | Limitations / owner |
 |---|---|---|---|
-| Language Core — Compact + Pro surfaces, one semantic model | Implemented (PD-2 wording) | `reports/PHASE_11_REPORT.md` §8–§9; baseline suites (§2 of 12B report) | Fenced Core debts P0.1/P0.2/P0.3/P1.1 + E0920 gates are explicit non-claims; frozen parser/sema/HIR |
+| Language Core — Compact + Pro surfaces, one semantic model | Implemented (PD-2 wording) | Baselines green at the 12G/12H head (1.97.0: 1,248/0/128; 1.100.1: 1,318/0/164); `reports/PHASE_12_12G_REPORT.md` §12 | Fenced Core debts P0.1/P0.2/P0.3/P1.1 + E0920 gates are explicit non-claims; frozen parser/sema/HIR |
 | Backend-0 (C11) native codegen | Implemented — sole RC backend (PD-5) | `compiler/nexa-codegen-c`; Phase 05/11 reports | LLVM/Cranelift out of scope (PD-5) |
 | `nxr-core` runtime | Implemented | `runtime/nexa-runtime-core` suites | See `KNOWN_LIMITATIONS.md` |
 | `nxr-server` (HTTP/1.1, SQLite, async) | Implemented (bounded) | `backend/nexa-server`, `runtime/nexa-http`/`nexa-db`/`nexa-async` suites | Thread-per-connection (ADR-0018/0019); no load/chaos evidence yet (12E) |
-| `nxr-mobile` Android (Canvas renderer) | Partially implemented | `.github/workflows/android-9g.yml` emulator runs (API 26/30/31/35 x86_64; older head — refresh is 12G) | Emulator-only; **no physical-device claim** (PD-1/PD-9) |
+| `nxr-mobile` Android (Canvas renderer) | Partially implemented | `.github/workflows/android-9g.yml` emulator runs at the 12G head — run `51968395913` and `51969492078` (6/6 jobs; APK ≤6,106,592 B); one API 35 input-job flake observed and documented (A-12G-07) | Emulator-only; **no physical-device claim** (PD-1/PD-9); compiler target row stays `planned` |
 | C ABI interop + NIDL | Implemented | `adapters/c-abi` (`verification = "verified"`); Interop CI job | SysV x86_64 scope per adapter manifest |
 | CLI (`new/init/check/build/run/test/fmt/clean/doctor/targets/…`) | Implemented | `compiler/nexa/tests/cli_tests.rs`; CI smoke flow | Whole-file `nexa fmt` refuses commented files (PD-10 fail-closed; `OQ-EDT-01` remains OPEN) |
 | LSP Stages L1+L2 (stdio) | Implemented | `compiler/nexa-lsp`; `docs/tooling/LSP_DEBUGGER_PROFILER.md` | Warm index / native DAP timing open (`OQ-LSP-01/02`); D2 → `E0847` |
 | Agent serve (read default, write-gated) | Implemented (v1 bounded) | `compiler/nexa-agent`, `compiler/nexa-edit`; ADR-0009/0034/0041 | `OQ-AGT-01/02/03`, `OQ-EDT-02` preserved OPEN |
 | NACR Stages A–E | Implemented (safe subset) | `compiler/nexa-recovery`; `docs/compiler/RECOVERY_ENGINE.md` | `OQ-REC-01/02` preserved OPEN |
-| Package manager (local/offline) | Implemented (local only) | `compiler/nexa-pkg`; `docs/tooling/PACKAGE_MANAGER.md` | No public registry (PD-1); `OQ-PKG-02`, `OQ-REG-01/02` OPEN |
+| Package manager (local/offline) | Implemented (local only) | `compiler/nexa-pkg`; `docs/tooling/PACKAGE_MANAGER.md` | No public registry (PD-1); `OQ-REG-01/02` OPEN; `OQ-PKG-02` resolved by PD-13 (universal optional-dep locking, 12D) |
 | Studio (headless) | Prototype (read-only boundary) | `docs/tooling/STUDIO.md` | Browser mutation / inspector transport not delivered |
 | Preview: TUI / SVG / screenshot / Web viewer | Implemented as preview | `tools/nexa-preview`; Phase 10 reports | Screenshot is SVG-only; PNG exits 2 honestly (`OQ-PRV-01` OPEN) |
 | Interop adapters beyond C ABI | Experimental / Designed — **not RC-supported claims** | `adapters/*/adapter.toml`; `COMPATIBILITY_MATRIX.md` | `python-embedded` experimental; JNI/Flutter/Kotlin/React-Native/WASM-host designed only |

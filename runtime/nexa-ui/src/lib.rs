@@ -2026,6 +2026,122 @@ fn collect_post_order_hooks(
     }
 }
 
+/// ADR-0051 (13C-textfield): explicit write of a `String` value into the
+/// slot `handle` (`PropValue::State`, the 1-based state-arena index; `0` =
+/// null).
+///
+/// Mirrors `State::set`: `assert_write_allowed` (panics on reentrant
+/// same-slot write during render/with), value replaced, owner context
+/// dirty-marked. Failure (unknown handle, non-`String` slot, destroyed
+/// slot, panic-during-borrow) is reported, never silently swallowed.
+///
+/// `Err(())` is returned for every recoverable failure mode; the caller
+/// (input dispatch) drops the input rather than calling the handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextfieldValueWriteError {
+    /// Slot index out of range or destroyed.
+    UnknownHandle,
+    /// Slot is not a `String` slot.
+    WrongType,
+}
+
+impl UiRuntime {
+    /// Encode the state arena handle carried by `PropValue::State` for
+    /// `state` (the C ABI's 1-based index convention; `None` if the slot is
+    /// not live in this runtime's arena).
+    #[must_use]
+    pub fn state_prop_handle<T: 'static>(&self, state: &State<T>) -> Option<Handle> {
+        let cell = Rc::clone(&state.cell) as Rc<dyn Any>;
+        self.states
+            .iter()
+            .position(|rec| Rc::ptr_eq(&rec.cell, &cell))
+            .map(|i| i as u64 + 1)
+    }
+
+    /// ADR-0051 pre-dispatch write for `TextEdit`: copy `value` into the
+    /// bound `State<String>` slot. See [`TextfieldValueWriteError`].
+    pub(crate) fn textfield_value_write(
+        &self,
+        handle: Handle,
+        value: &str,
+    ) -> Result<(), TextfieldValueWriteError> {
+        if handle == 0 {
+            return Err(TextfieldValueWriteError::UnknownHandle);
+        }
+        let Some(rec) = self.states.get((handle - 1) as usize) else {
+            return Err(TextfieldValueWriteError::UnknownHandle);
+        };
+        let Ok(cell) = Rc::clone(&rec.cell).downcast::<RefCell<StateCell<String>>>() else {
+            return Err(TextfieldValueWriteError::WrongType);
+        };
+        // Mirror `State::set`: reentrant writes panic, exactly as the
+        // `RefCell` guard in `get_mut()` would for the typed path.
+        self.dependencies.assert_write_allowed();
+        *cell.borrow_mut().get_mut() = value.to_owned();
+        self.dependencies
+            .mark_dirty(&Context::from_path(rec.ctx.clone()));
+        Ok(())
+    }
+
+    /// Resolve the current strings of bound `TextField` slots in `committed`
+    /// (ADR-0051, §5 of the resolution contract). Read-only and one-shot;
+    /// deterministic: same committed tree + same slot contents ⇒ identical
+    /// map ⇒ byte-identical output of the `*_with_values` builders.
+    ///
+    /// Slots that cannot be resolved (null/unknown handle, non-`String`
+    /// slot, destroyed slot) are omitted from the map — the caller treats
+    /// the absence as `value: None`, matching the default builders.
+    #[must_use]
+    pub fn resolved_text_values(
+        &self,
+        committed: &Node,
+    ) -> BTreeMap<crate::layout::NodeId, String> {
+        let mut out = BTreeMap::new();
+        let mut stack: Vec<&Node> = vec![committed];
+        while let Some(node) = stack.pop() {
+            for child in &node.children {
+                stack.push(child);
+            }
+            if node.kind != "TextField" {
+                continue;
+            }
+            let Some(PropValue::State(handle)) = node
+                .props
+                .iter()
+                .find(|(name, _)| name == "value")
+                .map(|(_, value)| value)
+            else {
+                continue;
+            };
+            if *handle == 0 {
+                continue;
+            }
+            let Some(rec) = self.states.get((*handle - 1) as usize) else {
+                continue;
+            };
+            let Ok(cell) = Rc::clone(&rec.cell).downcast::<RefCell<StateCell<String>>>() else {
+                continue;
+            };
+            let Ok(cell) = cell.try_borrow() else {
+                continue;
+            };
+            let Some(value) = cell.value.clone() else {
+                continue;
+            };
+            out.insert(crate::layout::NodeId::from_context(&node.ctx), value);
+        }
+        out
+    }
+}
+
+impl Context {
+    /// Reconstruct a context from its frame path (ADR-0051; used only for
+    /// dirty marking of the slot owner by the pre-dispatch write path).
+    pub(crate) fn from_path(path: Vec<(u64, Key)>) -> Self {
+        Self { path }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

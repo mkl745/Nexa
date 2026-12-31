@@ -1,0 +1,28 @@
+[package]
+name = "synstructure"
+version = "0.14.0"
+authors = ["Nika Layzell <nika@thelayzells.com>"]
+edition = "2018"
+rust-version = "1.71"
+description = "Helper methods and macros for custom derives"
+documentation = "https://docs.rs/synstructure"
+repository = "https://github.com/mystor/synstructure"
+readme = "README.md"
+license = "MIT"
+keywords = ["syn", "macros", "derive", "expand_substructure", "enum"]
+
+include = ["src/**/*", "Cargo.toml", "README.md", "LICENSE"]
+
+[features]
+default = ["proc-macro"]
+proc-macro = ["proc-macro2/proc-macro", "syn/proc-macro", "quote/proc-macro"]
+
+[dependencies]
+proc-macro2 = { path = "../proc-macro2", version = "1.0.113", default-features = false }
+quote = { path = "../quote", version = "1.0.47", default-features = false }
+
+[dependencies.syn]
+path = "../syn"
+version = "3.0.14"
+default-features = false
+features = ["derive", "parsing", "printing", "clone-impls", "visit", "extra-traits"]

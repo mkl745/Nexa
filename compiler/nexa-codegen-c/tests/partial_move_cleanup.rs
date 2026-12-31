@@ -116,11 +116,13 @@ fn instrument_pending_await(c: &mut String, parent: &nexa_mir::MirFn) {
         .expect("await assignment must end with a newline");
     c.insert_str(line_end, "\n    fr->await_0.poll = nx_p1_pending_poll;");
     let definitions = "\nstatic int nx_p1_pending_poll(void *env, bool cancelled) {\n    (void)env;\n    (void)cancelled;\n    return NX_UI_TASK_PENDING;\n}\n";
-    let marker = "/* === Function definitions === */";
-    let helper_at = c
-        .find(marker)
-        .unwrap_or_else(|| panic!("missing generated function-definition marker `{marker}`"));
-    c.insert_str(helper_at, definitions);
+    if !c.contains("static int nx_p1_pending_poll") {
+        let marker = "/* === Function definitions === */";
+        let helper_at = c
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing generated function-definition marker `{marker}`"));
+        c.insert_str(helper_at, definitions);
+    }
 }
 
 fn run_at(tag: &str, opt_level: OptLevel) -> Result<(), String> {
@@ -143,7 +145,64 @@ struct Holder { name: String, remainder: String }
 struct Inner { first: String, second: String }
 struct Nested { inner: Inner, tail: String }
 
-pub fn move_then_drop_remainder() -> () {
+    pub fn reinit_whole_local_after_partial_move() -> () {
+        let mut holder: Holder = Holder {
+            name: String::from("reinit-moved"),
+            remainder: String::from("reinit-remainder"),
+        }
+        let moved: String = holder.name
+        holder = Holder {
+            name: String::from("reinit-new"),
+            remainder: String::from("reinit-new-remainder"),
+        }
+        let moved_length: Usize = moved.len_bytes()
+    }
+
+    pub fn reinit_projected_moved_leaf() -> () {
+        let mut holder: Holder = Holder {
+            name: String::from("reinit-proj-moved"),
+            remainder: String::from("reinit-proj-remainder"),
+        }
+        let moved: String = holder.name
+        holder.name = String::from("reinit-proj-new")
+        let moved_length: Usize = moved.len_bytes()
+    }
+
+    pub fn reinit_keeps_sibling_use() -> () {
+        let mut holder: Holder = Holder {
+            name: String::from("reinit-sib-moved"),
+            remainder: String::from("reinit-sib-remainder"),
+        }
+        let moved: String = holder.name
+        holder.name = String::from("reinit-sib-new")
+        let sibling_length: Usize = holder.remainder.len_bytes()
+        let moved_length: Usize = moved.len_bytes()
+    }
+
+    pub fn reinit_one_edge_only(borrow choose: Bool) -> () {
+        let mut holder: Holder = Holder {
+            name: String::from("reinit-branch-moved"),
+            remainder: String::from("reinit-branch-remainder"),
+        }
+        let moved: String = holder.name
+        if choose {
+            holder.name = String::from("reinit-branch-new")
+        }
+        let moved_length: Usize = moved.len_bytes()
+    }
+
+    pub async fn cancel_after_reinit() -> () {
+        let mut holder: Holder = Holder {
+            name: String::from("async-reinit-moved"),
+            remainder: String::from("async-reinit-remainder"),
+        }
+        let moved: String = holder.name
+        holder.name = String::from("async-reinit-new")
+        let moved_length: Usize = moved.len_bytes()
+        let ignored: () = ready().await
+    }
+
+    pub fn move_then_drop_remainder() -> () {
     let holder: Holder = Holder {
         name: String::from("basic-moved"),
         remainder: String::from("basic-remainder"),
@@ -282,12 +341,28 @@ pub component StateTransfer() {
         .future_ty;
     let future_c_name = format!("nx_fut_{}", future_ty.0);
     let future_drop = format!("nx_drop_{}", future_ty.0);
+    let reinit_async_parent = function(&compilation, "cancel_after_reinit");
+    assert!(
+        reinit_async_parent.async_frame.is_some(),
+        "reinit fixture must lower async"
+    );
+    instrument_pending_await(&mut c, reinit_async_parent);
+    let reinit_future_ty = reinit_async_parent
+        .async_frame
+        .as_ref()
+        .expect("reinit async frame")
+        .future_ty;
+    let reinit_future_c_name = format!("nx_fut_{}", reinit_future_ty.0);
+    let reinit_future_drop = format!("nx_drop_{}", reinit_future_ty.0);
     let mut main = String::from("\nint main(void) {\n");
     for name in [
         "move_then_drop_remainder",
         "use_disjoint_sibling",
         "move_nested_field",
         "move_nested_subtree",
+        "reinit_whole_local_after_partial_move",
+        "reinit_projected_moved_leaf",
+        "reinit_keeps_sibling_use",
     ] {
         let generated = &function(&compilation, name).mangled_name;
         let _ = writeln_main(&mut main, &format!("    {generated}();"));
@@ -301,9 +376,51 @@ pub component StateTransfer() {
         &mut main,
         &format!("    {}({branch_true_arg});", branch.mangled_name),
     );
+    let reinit_branch = function(&compilation, "reinit_one_edge_only");
+    assert_eq!(
+        reinit_branch.arg_count, 1,
+        "reinit branch helper takes one Bool"
+    );
+    let reinit_branch_arg_ty = reinit_branch.locals[1].ty;
+    let reinit_branch_arg_is_borrow = matches!(
+        compilation
+            .verified
+            .program()
+            .types
+            .get(reinit_branch_arg_ty),
+        MirTy::Ref(_) | MirTy::MutRef(_)
+    );
+    let reinit_branch_false_arg = if reinit_branch_arg_is_borrow {
+        "&branch_false"
+    } else {
+        "branch_false"
+    };
+    let reinit_branch_true_arg = if reinit_branch_arg_is_borrow {
+        "&branch_true"
+    } else {
+        "branch_true"
+    };
+    let _ = writeln_main(
+        &mut main,
+        &format!(
+            "    {}({reinit_branch_false_arg});",
+            reinit_branch.mangled_name
+        ),
+    );
+    let _ = writeln_main(
+        &mut main,
+        &format!(
+            "    {}({reinit_branch_true_arg});",
+            reinit_branch.mangled_name
+        ),
+    );
     main.push_str(&format!(
-        "    {future_c_name} pending = {}();\n    if (pending.poll(pending.frame, false) != NX_UI_TASK_PENDING) return 11;\n    if (pending.poll(pending.frame, true) != NX_UI_TASK_READY) return 12;\n    {future_drop}(&pending);\n    return 0;\n}}\n",
+        "    {future_c_name} pending = {}();\n    if (pending.poll(pending.frame, false) != NX_UI_TASK_PENDING) return 11;\n    if (pending.poll(pending.frame, true) != NX_UI_TASK_READY) return 12;\n    {future_drop}(&pending);\n",
         async_parent.mangled_name
+    ));
+    main.push_str(&format!(
+        "    {reinit_future_c_name} reinit_pending = {}();\n    if (reinit_pending.poll(reinit_pending.frame, false) != NX_UI_TASK_PENDING) return 13;\n    if (reinit_pending.poll(reinit_pending.frame, true) != NX_UI_TASK_READY) return 14;\n    {reinit_future_drop}(&reinit_pending);\n    return 0;\n}}\n",
+        reinit_async_parent.mangled_name
     ));
     c.push_str(&main);
 
@@ -367,12 +484,30 @@ pub component StateTransfer() {
         "subtree-first",
         "subtree-second",
         "subtree-tail",
+        "reinit-remainder",
+        "reinit-moved",
+        "reinit-new",
+        "reinit-new-remainder",
+        "reinit-proj-moved",
+        "reinit-proj-new",
+        "reinit-proj-remainder",
+        "reinit-sib-moved",
+        "reinit-sib-new",
+        "reinit-sib-remainder",
         "branch-name",
         "branch-remainder",
         "branch-name",
         "branch-remainder",
+        "reinit-branch-moved",
+        "reinit-branch-remainder",
+        "reinit-branch-moved",
+        "reinit-branch-new",
+        "reinit-branch-remainder",
         "async-moved",
         "async-remainder",
+        "async-reinit-moved",
+        "async-reinit-new",
+        "async-reinit-remainder",
     ];
     let _ = fs::remove_dir_all(&directory);
     if !run.status.success() || drops != expected {

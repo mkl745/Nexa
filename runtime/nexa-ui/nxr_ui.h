@@ -281,6 +281,12 @@ uint64_t nx_ui_handler_new(nx_ui_thunk thunk);
  *    violation: the adapter is NOT invoked, the process panics and aborts
  *    (ADR-0005).  The temporary reference is what makes a reentrant
  *    replace/drop from inside the adapter safe.
+ *  - `nx_ui_handler_new_erased_async` creates an async sibling slot
+ *    (ADR-0056, impl-2): the stored adapter runs at event time and spawns
+ *    the handler frame on the owning instance's task scope; the event
+ *    dispatcher selects it from the node's `owner_ctx`.  The frame owns the
+ *    moved event value and drops it exactly once; the spawned task is a
+ *    scoped child of the instance and is cancelled with it on unmount.
  *  - `nx_ui_handler_replace(old, new)` transfers the caller's already-owned
  *    reference for `new` into the committed slot and releases exactly the old
  *    committed reference.  Outstanding retained clones of `old` stay valid;
@@ -299,6 +305,17 @@ uint64_t nx_ui_handler_new(nx_ui_thunk thunk);
  * (ABI metadata; it is forwarded, not validated against a stored type). */
 typedef void (*nx_ui_erased_call)(void *env, void *event_ptr,
                                   size_t event_size);
+/* Async adapter: the erased form of a rule-H async handler
+ * (`|E| -> Future<()>`, ADR-0056).  Invoked at event time with the
+ * runtime-owned environment copy, the event payload pointer, its size and
+ * the owning component instance's context (`owner_ctx` of the event
+ * target's node).  The adapter constructs the handler's future from the
+ * event and spawns it on that instance's task scope (it does NOT poll the
+ * future inline); a second event while a first task is pending spawns a
+ * second task. */
+typedef void (*nx_ui_async_spawn_adapter)(void *env, void *event_ptr,
+                                          size_t event_size,
+                                          uint64_t instance_ctx);
 /* Environment drop glue: field-wise drop of the owned captures.  MAY be NULL
  * when the environment owns nothing.  Runs exactly once, at final release,
  * before the environment bytes are freed. */
@@ -320,6 +337,15 @@ nx_ui_href nx_ui_href_unpack(uint64_t handle);
 uint64_t nx_ui_handler_new_erased(nx_ui_erased_call call,
                                   nx_ui_erased_drop drop_fn,
                                   const void *env, size_t env_size);
+/* Create an ASYNC erased handler (ADR-0056, 13C-pending-future-impl-2):
+ * heap-copies `env`, records the async spawn adapter and drop glue, and
+ * returns a live handle with one reference.  The slot is stored in the same
+ * table as sync handlers; `nx_ui_handler_call` on an async slot and
+ * `nx_ui_handler_spawn` on a sync slot are contract violations (panic +
+ * abort, ADR-0005). */
+uint64_t nx_ui_handler_new_erased_async(nx_ui_async_spawn_adapter spawn,
+                                        nx_ui_erased_drop drop_fn,
+                                        const void *env, size_t env_size);
 /* `Handler::clone`: add one reference, return the same handle. */
 uint64_t nx_ui_handler_retain(uint64_t handle);
 /* Invoke the adapter with the runtime-owned environment and the event.
@@ -332,6 +358,15 @@ void nx_ui_handler_call(uint64_t handle, void *event_ptr, size_t event_size);
 void nx_ui_handler_call_with_drop(uint64_t handle, void *event_ptr,
                                   size_t event_size,
                                   nx_ui_erased_drop event_drop);
+/* Invoke an ASYNC handler slot (ADR-0056): the spawn adapter is called at
+ * event time with the owning instance's context; the handler frame runs on
+ * the instance's task scope on a later turn.  Mirrors
+ * `nx_ui_handler_call_with_drop`: on a stale handle `event_drop(event_ptr)`
+ * runs first, then the panic + abort.  Panics + aborts on a handle that
+ * names a synchronous slot (contract violation).  `event_drop` may be NULL. */
+void nx_ui_handler_spawn(uint64_t handle, void *event_ptr,
+                         size_t event_size, uint64_t instance_ctx,
+                         nx_ui_erased_drop event_drop);
 /* Release the old committed reference and adopt `new` as committed. */
 void nx_ui_handler_replace(uint64_t old_handle, uint64_t new_handle);
 /* Release one reference; the final release runs drop glue and frees. */
@@ -543,6 +578,26 @@ void nx_ui_spawn(uint64_t ctx, nx_ui_task_poll_fn poll, nx_ui_erased_drop drop,
  * drained scopes, and returns the number of segments polled.  Panics when
  * called during render, schedule execution, or reentrantly. */
 size_t nx_ui_task_poll_turn(void);
+
+/* Timer futures (13C-pending-future, ADR-0055; impl-1).
+ *
+ * A Nexa-level await child that suspends until a monotonic deadline. The
+ * frame (`delay` measured in milliseconds from `CLOCK_MONOTONIC` on
+ * Unix-likes, `timespec_get(TIME_UTC)` on Windows) is entirely
+ * self-contained: each poll of the child computes readiness against the
+ * deadline, so no scope registration, timer list, or OS wake primitive is
+ * involved.  The host task turn re-polls the parent, which re-polls the
+ * child, so firing is quantized to pump ticks (never before the deadline,
+ * never more precisely than a turn — no sub-tick resolution is promised;
+ * `sleep(0)` fires on the current turn).
+ *
+ * Protocol identical to the frame protocol: `nx_ui_timer_poll` returns
+ * NX_UI_TASK_PENDING until the deadline, NX_UI_TASK_READY afterwards (or
+ * immediately on `cancelled`).  `env` is owned by the parent frame slot;
+ * codegen's future drop glue performs `drop(frame)` then frees it. */
+void nx_ui_timer_frame_create(uint64_t delay_ms, void **frame_out, void **out_out);
+int nx_ui_timer_poll(void *env, bool cancelled);
+void nx_ui_timer_drop(void *env);
 /* Live (not yet completed) tasks across all scopes. */
 size_t nx_ui_task_live_count(void);
 /* Instance scopes that are cancelled but not yet finished (detached and

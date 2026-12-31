@@ -8,14 +8,20 @@ use std::fmt::Write as _;
 
 use crate::graphics::{TokenId, color_tokens, focus_ring_rect};
 use crate::layout::{Direction, NodeId, Rect};
+use crate::nav::TransitionTransforms;
 use crate::render::scene::{
     Content, LeafPresentation, NativeSlotKind, Scene, SceneDiagnostic, SceneNode, escape_json,
     node_id_str,
 };
-use crate::text::ShapedText;
+use crate::text::{ShapedText, shaped::write_lines_json};
 
 /// Version of the canonical 9D display-list command set (RA §6.1).
 pub const LIST_VERSION: u32 = 1;
+
+/// Version of the additive v2 command set (ADR-0052): v1 commands plus the
+/// transform/opacity composition commands used for route transitions.
+/// A list contains v2 commands only when it wraps transition scopes.
+pub const LIST_VERSION_V2: u32 = 2;
 
 /// Display-list viewport metadata copied from [`Scene`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +115,35 @@ pub enum Command {
         /// Focus-ring paint token.
         paint: TokenId,
     },
+    /// Opens a translation scope for the subtree until the matching
+    /// [`Command::PopTransform`] (ADR-0052, additive v2).
+    PushTransform {
+        /// Node establishing the scope (the route subtree root).
+        node: NodeId,
+        /// X translation in LU (may be negative); nested scopes saturate-add.
+        offset_x_lu: i32,
+        /// Y translation in LU (MVP 4 emitters always emit `0`).
+        offset_y_lu: i32,
+    },
+    /// Closes the most recent matching [`Command::PushTransform`] (v2).
+    PopTransform {
+        /// Node whose transform scope is popped.
+        node: NodeId,
+    },
+    /// Opens an opacity scope (permille, `0..=1000`) until the matching
+    /// [`Command::PopOpacity`] (ADR-0052, additive v2).
+    PushOpacity {
+        /// Node establishing the scope (the route subtree root).
+        node: NodeId,
+        /// Opacity in permille `[0, 1000]`; nested scopes multiply
+        /// (`floor(parent * child / 1000)`).
+        opacity_permille: u32,
+    },
+    /// Closes the most recent matching [`Command::PushOpacity`] (v2).
+    PopOpacity {
+        /// Node whose opacity scope is popped.
+        node: NodeId,
+    },
 }
 
 impl Command {
@@ -123,8 +158,24 @@ impl Command {
             | Self::TextPlaceholder { node, .. }
             | Self::DrawImagePlaceholder { node, .. }
             | Self::PresentNativeLeaf { node, .. }
-            | Self::FocusIndicator { node, .. } => node,
+            | Self::FocusIndicator { node, .. }
+            | Self::PushTransform { node, .. }
+            | Self::PopTransform { node }
+            | Self::PushOpacity { node, .. }
+            | Self::PopOpacity { node } => node,
         }
+    }
+
+    /// True if this command is part of the v2 composition set (ADR-0052).
+    #[must_use]
+    pub fn is_v2(&self) -> bool {
+        matches!(
+            self,
+            Self::PushTransform { .. }
+                | Self::PopTransform { .. }
+                | Self::PushOpacity { .. }
+                | Self::PopOpacity { .. }
+        )
     }
 }
 
@@ -183,16 +234,8 @@ impl DisplayList {
 #[must_use]
 pub fn emit_display_list(scene: &Scene, focus: Option<&NodeId>) -> DisplayList {
     let mut commands = Vec::new();
-    let mut diagnostics = scene.diagnostics.clone();
-
-    emit_node(
-        &scene.root,
-        scene.viewport.dir,
-        focus,
-        None,
-        &mut commands,
-        &mut diagnostics,
-    );
+    let mut diagnostics = Vec::new();
+    emit_layer(scene, focus, &mut commands, &mut diagnostics);
 
     DisplayList {
         list_version: LIST_VERSION,
@@ -205,6 +248,99 @@ pub fn emit_display_list(scene: &Scene, focus: Option<&NodeId>) -> DisplayList {
         commands,
         diagnostics,
     }
+}
+
+/// Emits the command stream and diagnostics of one scene (paint layers are
+/// emitted in paint order for transition composition).
+fn emit_layer(
+    scene: &Scene,
+    focus: Option<&NodeId>,
+    commands: &mut Vec<Command>,
+    diagnostics: &mut Vec<SceneDiagnostic>,
+) {
+    diagnostics.extend(scene.diagnostics.iter().cloned());
+    emit_node(
+        &scene.root,
+        scene.viewport.dir,
+        focus,
+        None,
+        commands,
+        diagnostics,
+    );
+}
+
+/// Composes two route scenes (exiting/entering) into one v2 [`DisplayList`]
+/// for an active transition (ADR-0052, `NAVIGATION_ANIMATION.md` §5.2).
+///
+/// - `exiting_below`: `true` paints the exiting layer first (push/replace);
+///   `false` paints it above the entering layer (pop/back).
+/// - Both layers are wrapped in `PushTransform`(offset, 0) and
+///   `PushOpacity` scopes rooted at each layer's scene-root node id
+///   (`offset_y_lu` is always `0` in MVP 4 emission).
+/// - The two scenes must carry identical viewports (width/height/dir/
+///   metrics_id in LU); a mismatch is `SceneError::TransitionViewportMismatch`.
+///
+/// The result always carries `list_version: 2`.
+///
+/// # Errors
+///
+/// [`SceneError::TransitionViewportMismatch`] when the two scenes disagree on
+/// their viewport metadata.
+pub fn emit_route_transition(
+    exiting: &Scene,
+    entering: &Scene,
+    focus: Option<&NodeId>,
+    transforms: &TransitionTransforms,
+    exiting_below: bool,
+) -> Result<DisplayList, crate::render::scene::SceneError> {
+    if exiting.viewport != entering.viewport {
+        return Err(
+            crate::render::scene::SceneError::TransitionViewportMismatch {
+                reason: "route scene viewports differ (width/height/dir/metrics_id)".to_string(),
+            },
+        );
+    }
+
+    let mut commands = Vec::new();
+    let mut diagnostics = Vec::new();
+    let layers: [(&Scene, &crate::nav::TransitionTransform); 2] = if exiting_below {
+        [
+            (exiting, &transforms.exiting),
+            (entering, &transforms.entering),
+        ]
+    } else {
+        [
+            (entering, &transforms.entering),
+            (exiting, &transforms.exiting),
+        ]
+    };
+    for (layer, tf) in layers {
+        let node = layer.root.id.clone();
+        commands.push(Command::PushTransform {
+            node: node.clone(),
+            offset_x_lu: tf.offset_x_lu.raw(),
+            offset_y_lu: 0,
+        });
+        commands.push(Command::PushOpacity {
+            node: node.clone(),
+            opacity_permille: tf.opacity_permille.min(crate::nav::PERMILLE_MAX),
+        });
+        emit_layer(layer, focus, &mut commands, &mut diagnostics);
+        commands.push(Command::PopOpacity { node: node.clone() });
+        commands.push(Command::PopTransform { node });
+    }
+
+    Ok(DisplayList {
+        list_version: LIST_VERSION_V2,
+        viewport: DisplayListViewport {
+            width_raw: entering.viewport.width_raw,
+            height_raw: entering.viewport.height_raw,
+            dir: entering.viewport.dir,
+            metrics_id: entering.viewport.metrics_id.clone(),
+        },
+        commands,
+        diagnostics,
+    })
 }
 
 fn is_empty_rect(r: Rect) -> bool {
@@ -413,13 +549,21 @@ fn write_command_json(cmd: &Command, out: &mut String) {
             write_rect_json(*frame, out);
             let _ = write!(
                 out,
-                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"line_count\":{}}}",
+                ",\"text\":\"{}\",\"dir\":\"{}\",\"paint\":\"{}\",\"metrics_id\":\"{}\",\"size_lu\":{},\"line_count\":{},\"lines\":[",
                 escape_json(text),
                 dir.as_str(),
                 escape_json(&paint.0),
                 escape_json(shaped.metrics_id.0.as_str()),
+                shaped.size_lu.raw(),
                 shaped.line_count
             );
+            // Additive payload (design §6.5; ADR-0058/0060, PD-36/PD-37):
+            // per-line glyph runs in the same byte shape as
+            // `ShapedText::to_json`'s lines array. Additive only — commands
+            // without this field are untouched and `list_version` is
+            // unchanged.
+            write_lines_json(&shaped.lines, out);
+            out.push_str("]}");
         }
         Command::TextPlaceholder { node, rect, reason } => {
             let _ = write!(
@@ -471,6 +615,44 @@ fn write_command_json(cmd: &Command, out: &mut String) {
             );
             write_rect_json(*rect, out);
             let _ = write!(out, ",\"paint\":\"{}\"}}", escape_json(&paint.0));
+        }
+        Command::PushTransform {
+            node,
+            offset_x_lu,
+            offset_y_lu,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"cmd\":\"push_transform\",\"node\":\"{}\",\"dx\":{},\"dy\":{}}}",
+                node_id_str(node),
+                offset_x_lu,
+                offset_y_lu
+            );
+        }
+        Command::PopTransform { node } => {
+            let _ = write!(
+                out,
+                "{{\"cmd\":\"pop_transform\",\"node\":\"{}\"}}",
+                node_id_str(node)
+            );
+        }
+        Command::PushOpacity {
+            node,
+            opacity_permille,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"cmd\":\"push_opacity\",\"node\":\"{}\",\"opacity_permille\":{}}}",
+                node_id_str(node),
+                opacity_permille
+            );
+        }
+        Command::PopOpacity { node } => {
+            let _ = write!(
+                out,
+                "{{\"cmd\":\"pop_opacity\",\"node\":\"{}\"}}",
+                node_id_str(node)
+            );
         }
     }
 }

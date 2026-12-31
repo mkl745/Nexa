@@ -19,6 +19,20 @@ pub fn render_frame(
     dir: &str,
     placeholders: &[Placeholder],
 ) -> String {
+    render_frame_annotated(root, viewport, dir, placeholders, None)
+}
+
+/// [`render_frame`] plus exactly one `[transition: …]` annotation footer
+/// when `transition` is `Some` (ADR-0052); passing `None` is byte-identical
+/// to `render_frame`.
+#[must_use]
+pub fn render_frame_annotated(
+    root: Option<&Node>,
+    viewport: (u32, u32),
+    dir: &str,
+    placeholders: &[Placeholder],
+    transition: Option<&str>,
+) -> String {
     let (width, height) = (viewport.0.max(1) as usize, viewport.1.max(1) as usize);
     let mut lines: Vec<String> = Vec::new();
     if let Some(node) = root {
@@ -31,6 +45,11 @@ pub fn render_frame(
         for placeholder in placeholders {
             lines.push(placeholder.label.clone());
         }
+    }
+    if let Some(annotation) = transition {
+        lines.push(format!(
+            "[transition: {annotation} (static projection, not animated)]"
+        ));
     }
     // Clip to the viewport; pad so the frame shape is stable.
     lines.truncate(height);

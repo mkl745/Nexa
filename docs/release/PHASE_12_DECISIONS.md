@@ -1,14 +1,27 @@
-# Phase 12 Owner Decisions (PD-1 … PD-12)
+# Phase 12 Owner Decisions (PD-1 … PD-14)
 
-> **Document status:** Phase 12B decision record (2026-12-25). Records the
-> owner decisions for every planning decision `PD-n` in
-> `docs/release/PHASE_12_PLAN.md` §8, with rationale and revisit criteria.
+> **Document status:** Phase 12B decision record (2026-12-25), extended in
+> Phase 12D (2026-12-26) with **PD-13** (`OQ-PKG-02`) and in Phase 12E
+> (2026-12-26) with **PD-14** (`F-12D-04` kept at Medium). Records the owner
+> decisions for every planning decision `PD-n` in
+> `docs/release/PHASE_12_PLAN.md` §8 plus the post-plan decisions PD-13/PD-14,
+> with rationale and revisit criteria.
+> **Phase 12H addendum (2026-12-26):** **PD-3 is SIGNED** (release owner,
+> Phase 12H session) — see "PD-3 Addendum (Phase 12H, 2026-12-26): PD-3
+> signed" at the end of this document. `BLOCKED-PD-3` is closed; the
+> interim principle in the original PD-3 section is superseded by the
+> signed standard, which is now the governing record. The original PD-3
+> text is retained unchanged below (amendment rule at the foot of this
+> document); only this pointer, the summary-table row and the original
+> section's title line were annotated, none of it silently.
 > **Normative basis:** `docs/release/PHASE_12_PLAN.md` (§5.1 12B scope, §7
 > gate classes, §8 PD register), `docs/NEXA_MASTER_PROMPTS.md` Phase 12,
 > Contract Part I.
-> **Report:** `reports/PHASE_12_12B_REPORT.md`.
-> **Release claim:** **none.** These decisions scope a future source-only
-> release candidate; no RC exists and Phase 12 remains `INCOMPLETE`.
+> **Report:** `reports/PHASE_12_12B_REPORT.md`; 12H sign-off recorded in
+> `reports/PHASE_12_12H_REPORT.md`.
+> **Release claim:** **none declared by this document.** PD-1 scopes a
+> source-only release candidate; the release decision itself is recorded
+> in `reports/PHASE_12_REPORT.md` (Phase 12 closure), not here.
 
 ## Numbering map
 
@@ -24,6 +37,10 @@ session brief grouped three plan decisions into its own “PD-5” (CI, lockfile
 | PD-4 LLVM backend | PD-5 (LLVM part) |
 | PD-5 CI / Cargo.lock / `nexa fmt` | PD-6 + PD-7 + PD-10 |
 
+PD-13 is **post-plan** (recorded 2026-12-26 in 12D); it is not in plan §8,
+which stops at PD-12. PD-14 (also post-plan, recorded 2026-12-26 in 12E) is
+the owner's severity review of the 12D finding F-12D-04.
+
 Authority vocabulary: **owner-approved** = direction explicitly approved by
 the release owner for 12B; **principle-applied** = engineering-normative
 decision taken under the standing principles (honest scope over grand
@@ -38,7 +55,7 @@ is carried open without blocking 12B.
 |---|---|---|
 | PD-1 | Source-only RC; scope, in/out lists in §PD-1 | owner-approved |
 | PD-2 | Claim “ownership/borrowing checked safe-subset”; fenced Core debts are explicit non-claims | owner-approved |
-| PD-3 | Security-disposition standard | **BLOCKED-PD-3** (interim principle recorded; owner sign-off required before 12H RC declaration) |
+| PD-3 | Security-disposition standard | **SIGNED (12H, 2026-12-26)** — owner-approved disposition standard; supersedes `BLOCKED-PD-3` and the 12B interim principle (see PD-3 Addendum below) |
 | PD-4 | Wasmtime/WASI stays out of the RC; `E0846` fail-closed retained; MSRV floor unchanged | owner-approved |
 | PD-5 | LLVM backend **not** in Phase 12; Backend-0 (C11) is the RC backend; ROADMAP corrected | owner-approved |
 | PD-6 | CI release machinery authorized (definitions + hardening); publication/signing not authorized | owner-approved |
@@ -48,6 +65,8 @@ is carried open without blocking 12B.
 | PD-10 | `nexa fmt` comment loss reclassified **High / RC-BLOCKER**; 12B fix is fail-closed refusal | owner-approved |
 | PD-11 | No frozen-stage freeze-lift in 12B; 12E-2 stays blocked | owner constraint + principle-applied |
 | PD-12 | Labelled sandbox profile acceptable for reproducibility-only benchmarks; no `HW-DEV-STD` substitution | principle-applied |
+| PD-13 | `OQ-PKG-02` **resolved**: `nexa.lock` locks *all* optional dependencies unconditionally (Cargo model); lockfile invariant across feature selection | owner-approved (12D) |
+| PD-14 | F-12D-04 (frozen-parser nesting depth) **kept at Medium**; parser stays frozen under PD-11; 12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`; crash-behaviour premise corrected to the measured abort | owner-approved (12E) |
 
 ---
 
@@ -103,7 +122,12 @@ evidence per debt.
 **Revisit when:** each named debt is closed with regression + sanitizer
 evidence under a PD-11 freeze-lift, or a narrower debt list is evidenced.
 
-## PD-3 — Security-disposition standard (BLOCKED-PD-3)
+## PD-3 — Security-disposition standard (BLOCKED-PD-3; superseded 2026-12-26)
+
+> **Status: SUPERSEDED 2026-12-26.** The release owner signed the
+> disposition standard in Phase 12H; see "PD-3 Addendum (Phase 12H,
+> 2026-12-26): PD-3 signed" at the end of this document. The text below is
+> the historical 12B record, preserved unedited apart from this annotation.
 
 **Decision.** **BLOCKED-PD-3.** The choice between Master wording
 (“findings have owners and dispositions”) and ROADMAP wording (“all
@@ -283,6 +307,172 @@ both facts without blocking 12F’s reproducibility work.
 
 **Revisit when:** a genuine `HW-DEV-STD`-class runner or device is
 provisioned (see PD-9).
+
+## PD-13 — `OQ-PKG-02`: lock all optional dependencies unconditionally (12D)
+
+**Decision (owner-approved, 2026-12-26).** `nexa.lock` v2 locks **all**
+optional dependencies declared anywhere in the resolved graph, whether or
+not the corresponding feature is active — the same model as Cargo. The
+lockfile is therefore **invariant across feature selection**: features are a
+*build-time* concern, not a *lock-time* concern, so toggling `--features`
+must never change `nexa.lock` and must never trip `--locked` drift
+(`E0816`). `OQ-PKG-02` is **RESOLVED** by this decision.
+
+**Rationale.** (1) Reproducibility across the feature matrix: one lockfile
+must describe the same dependency versions for every feature combination,
+which is what NFR-COR-03-style byte-identity and `--locked --offline` builds
+need. (2) Cargo parity: users moving between the tools get the same lockfile
+semantics. (3) Active-closure locking makes the lock a function of build
+flags, so two CI jobs with different features disagree about `nexa.lock` —
+the failure mode is an `E0816` drift error on a tree that did not change.
+
+**Boundaries.** This changes *which packages are recorded as resolved*, not
+which packages are compiled/linked: feature activation still decides what is
+built. No public registry is authorized (PD-1/`OQ-REG-01/02` unchanged), and
+target-specific `cfg(...)`/`target_cfg` dependency gating is **unchanged** —
+the invariance claim is about *features*, not about cross-target locking.
+Locking every optional dependency can surface a previously silent resolution
+error when an optional dependency is genuinely unavailable; that is intended
+(Cargo behaves the same way) and must be reported with the package's solver
+diagnostic (`E0834`/`E0839`) rather than silently skipped.
+
+**Evidence of the pre-decision state (12D probe, recorded in
+`reports/PHASE_12_12D_REPORT.md` §3).** Before this decision the solver
+skipped every optional dependency unless the dependency edge itself declared
+`features = [...]` (`compiler/nexa-pkg/src/pubgrub.rs`, root seeding and
+transitive propagation), so an *activated* optional dependency was missing
+from `nexa.lock` entirely: a two-run probe resolved a manifest with
+`optdep = { optional = true }` and feature `extra = ["dep:optdep"]` and got
+`packages = ["app"]` **both** without and with `--features extra`. The lock
+was trivially invariant only because the dependency was never locked at all.
+
+**Revisit when:** build-performance analysis shows excessive resolution work
+for projects with many optional dependencies (e.g. a large optional graph
+whose archives must be fetched just to lock); at that point consider
+conditional/active-closure locking again with measured numbers, not
+speculation.
+
+
+## PD-14 — F-12D-04 severity retained (12E)
+
+**Decision (owner-approved, 2026-12-26).** Finding **F-12D-04** (the frozen
+front end has no nesting-depth limit) is **kept at Medium**. It is **not**
+reclassified to High, the parser stays frozen under **PD-11**, and 12D keeps
+its status `PASSED_WITH_DOCUMENTED_LIMITATIONS`. 12E-2 stays BLOCKED.
+
+**Rationale as recorded by the owner.** (1) PD-11 (no freeze-lift in this
+phase) is preserved; the parser remains frozen. (2) There is no memory
+unsafety, no data corruption and no ownership/soundness impact. (3) The
+documented limitation persists in `docs/release/KNOWN_LIMITATIONS.md`
+(Phase 12D addendum). (4) PD-1 scopes the RC to source, and a deliberately
+crafted few-hundred-deep expression is not a supported input.
+
+**Premise correction (12E measurement — the owner's first rationale item is
+wrong as written).** The owner's brief described the current behaviour as
+"the parser rejects deeply nested input with a diagnostic (graceful), not
+crash". That is **not** what the tree does. Re-measured in 12E on the 1.97.0
+debug build with `nexa check`:
+
+| Input | Result |
+|---|---|
+| 600-deep `((((1))))` | `thread 'main' has overflowed its stack` / `fatal runtime error: stack overflow, aborting`, exit **134** (SIGABRT), **0** diagnostics |
+| 2,000-deep | same abort, exit **134** |
+| 5,000-deep | same abort, exit **134** |
+
+The failure is an **uncatchable process abort**, not a diagnostic. The
+disposition above stands on the remaining rationale (availability-only, no
+memory unsafety, frozen front end, PD-1 source scope), not on the "graceful"
+premise, which is withdrawn here. `reports/PHASE_12_12E_REPORT.md` §2 records
+the same correction, and the `KNOWN_LIMITATIONS.md` entry is amended to match
+the measurement.
+
+**Escalation trigger (testable).** Reclassify F-12D-04 to **High** and
+re-status 12D as **BLOCKED-PD-3** if any of these becomes true:
+
+1. an abort is reachable from input a user did not deliberately craft — e.g.
+   `nexa fmt`, `nexa build` re-parsing already-accepted source, generated
+   code, or ordinary editor/LSP traffic over a legitimate project;
+2. the failure becomes silent acceptance or a wrong result rather than an
+   abort;
+3. any soundness, memory-safety or ownership impact appears;
+4. the abort becomes a denial of service on a supported long-running surface
+   (LSP server or agent daemon) compiling untrusted source.
+
+None of these is established today: the measured trigger is a deliberately
+crafted, few-hundred-deep expression, and the abort is loud.
+
+**Revisit when:** PD-11 is revisited (a freeze-lift ADR would carry the depth
+counter + diagnostic), or any escalation trigger above is observed.
+
+## PD-3 Addendum (Phase 12H, 2026-12-26): PD-3 signed
+
+**Decision (owner-approved, 2026-12-26, Phase 12H session).** PD-3 —
+the security-disposition standard — is **SIGNED**. This closes
+`BLOCKED-PD-3`, which had held plan §7.1 criterion 5 ("security register
+complete") at *not met by construction* since 12B. The signing removes the
+construction blocker; it does **not** auto-close any individual finding —
+each finding is judged against the standard below by 12H's audit and is
+recorded in `docs/release/SECURITY_REVIEW.md`.
+
+**The signed standard (recorded verbatim as handed down).**
+
+Every security finding must carry:
+
+- ID (stable cross-report)
+- Severity: Critical | High | Medium | Low | Info
+- Owner component (crate / workflow / doc)
+- Disposition: Fixed | Documented limitation | Accepted residual risk
+  (owner sign-off) | BLOCKED | Deferred
+- Residual-risk statement (required for Accepted residual risk /
+  Documented limitation / Deferred)
+- Next action with acceptance criteria + owner + milestone
+- RC-blocking? (yes | no)
+- Expiry / revisit criterion (required for Accepted residual risk and
+  Documented limitation)
+
+Rules:
+
+- Critical/High: MUST be Fixed, OR Accepted residual risk with
+  explicit owner sign-off (name + date + compensating controls +
+  revisit criterion) — otherwise RC blocked.
+- Medium/Low: may be Documented limitation (with expiry / revisit) or
+  Deferred to a named next cycle — otherwise RC-blocking if it carries
+  soundness impact or secret exposure.
+- Info: recorded for traceability, no RC blocker.
+- Owner sign-off (this record): the standard above is accepted. Any
+  Critical/High item 12H's audit finds unmet by these rules → RC
+  blocked; 12H lists them. Any Critical/High item marked "Accepted
+  residual risk" must include an explicit owner approval line in the
+  report (`Owner-approved PD-3-R<N>: <ID>, <compensating controls>,
+  <revisit condition>`). No silent acceptance.
+
+**Consequences.**
+
+1. Plan §7.1 criterion 5 is now decidable on its evidence. The 12H audit
+   result (`docs/release/SECURITY_REVIEW.md`, lifted from the 12D register
+   plus the 12B/12C/12E items) is: **zero Critical findings; no High
+   finding remains as an accepted residual risk** — `F-12D-05` (High) was
+   fixed in 12D with a regression test, and the `nexa fmt` finding
+   (High / RC-BLOCKER, PD-10) was fixed fail-closed in 12B. No
+   `Owner-approved PD-3-R<N>` line is required by the current register,
+   and none is fabricated.
+2. `BLOCKED-PD-3` is closed. The interim 12B principle is superseded by
+   the signed standard; where they differ, the signed standard governs.
+3. **Not resolved by this addendum:** `BLOCKED-PD-9` (devices/macOS/
+   Windows), `BLOCKED-PD-11` (freeze-lift; 12E-2 stays blocked),
+   `F-12D-04` (Medium, kept by PD-14), `OQ-EDT-01` (OPEN, mitigated
+   fail-closed), `OQ-PKG-02`'s operator-facing consequences are unchanged.
+   12E-2 remains blocked; PD-11 stands.
+4. The signing is a **disposition standard**, not a certification, and it
+   creates no compliance claim (12D §11.4 stands).
+5. Revisit: at the post-RC security review, or sooner if a Critical/High
+   residual-risk acceptance is ever proposed (that proposal must carry the
+   `Owner-approved PD-3-R<N>` line before it can be recorded).
+
+**Authority:** release owner, Phase 12H session brief, 2026-12-26.
+**Corresponding report notes:** `reports/PHASE_12_12H_REPORT.md` (PD-3
+sign-off section) and `reports/PHASE_12_REPORT.md` (Phase 12 closure,
+§12 Security findings).
 
 ---
 

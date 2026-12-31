@@ -546,10 +546,19 @@ drop-needing event type, codegen selects
 synchronous adapter transfers the event by value to the generated closure's
 event parameter. Existing MIR scope/drop-flag cleanup destroys an unmoved,
 drop-needing event once on normal closure exit; if the closure moves it onward,
-the destination owns it and the source flag prevents a second drop. The runtime
+the destination owns it and the source flag prevents a second drop. The owned
+transfer is defined **per dispatch site in the compiler's dispatch-site
+registry** (13A-impl-4 / ADR-0050): the registry maps a dispatch-site callee
+to its closure-argument position and contains exactly one entry today — the
+generated `Handler::new` constructor (its first callback argument). Ordinary
+source-level closure parameters are never registry entries and keep
+`ParamMode::Borrow`. The runtime
 does not drop the event after a successful callback. If the handle is stale or
 rejected before the adapter runs, the runtime instead uses the supplied drop
-callback once before aborting. The runtime validates the generation and keeps a
+callback once before aborting — owned transfer (successful dispatch; the
+callback's cleanup owns the event) and stale/rejected drop (runtime cleanup,
+adapter never invoked) are alternative, mutually exclusive paths for the same
+event — never both. The runtime validates the generation and keeps a
 temporary retain during the synchronous adapter invocation; handler-environment
 retention and destruction remain independent. The table and non-atomic
 refcounts remain UI-executor confined.

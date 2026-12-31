@@ -1,0 +1,9 @@
+[package]
+name = "gethostname"
+version = "1.0.0"
+edition = "2021"
+description = "linux-only /proc compatibility shim for gethostname (Nexa vendored desktop stack)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "gethostname"

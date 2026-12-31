@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexa web renderer — verify page (13D-impl-4)</title>
+<!--
+  Verify page for the 13D web renderer (Phase 13D, PD-36/PD-38).
+  13D-impl-4: the canvas carries aria-hidden="true"; the semantics live in the
+  visually-hidden `#nxr-a11y-layer` the host builds from the artifact's
+  `semantics` key (design §9; see WEB_RENDERER.md).
+  Not a release artifact (PD-6); same-origin only; no network fetches beyond
+  the bundled wasm/fixture. Paints compiled-in verify scenarios built by
+  runtime/nxr-web; `?scenario=<id>` selects 1..13 (see
+  runtime/nxr-web/src/fixtures.rs). Deterministic: no wall clock, no locale,
+  no randomness (`?now_ms=<int>` pins the host clock for replay; otherwise
+  rAF-driven with idle stop). Text faces are embedded in the frame artifact
+  and verified against their SHA-256 before any glyph is painted (ADR-0060
+  amendment). impl-3: TextField native leaves surface as uncontrolled
+  <input type="text"> proxies absolutely positioned at the engine rect
+  (integer px) — see host.js. impl-4: ARIA shadow layer + focus sync —
+  see a11y.mjs/host.js. NXR_WEB_END
+-->
+<style>
+  body { margin: 0; background: #202124; color: #e8eaed; font: 14px system-ui, sans-serif; display: flex; gap: 16px; padding: 16px; }
+  #canvas { background: transparent; outline: 1px solid #5f6368; image-rendering: pixelated; }
+  #info { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; max-width: 340px; }
+  #overlay { display: none; position: fixed; inset: 12px; background: #5f0f0f; color: #ffd6d6; padding: 16px; font-family: ui-monospace, monospace; font-size: 13px; white-space: pre-wrap; overflow: auto; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="stage" style="position: relative"><canvas id="canvas" width="320" height="480" aria-hidden="true"></canvas></div>
+<div id="info">loading…</div>
+<div id="overlay" role="alert"></div>
+<script type="module" src="./host.js"></script>
+</body>
+</html>

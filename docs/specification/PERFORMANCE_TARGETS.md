@@ -29,11 +29,22 @@ All future Nexa measurements MUST record which hardware profile produced them:
 
 | Profile ID | Description | CPU / RAM / Storage | Primary Workloads | Available in Sandbox? |
 |---|---|---|---|---|
-| **HW-DEV-LOW** | Constrained dev host / CI container (matches current sandbox) | 2 vCPU x86-64, 4 GiB RAM, SSD | MVP 1–3 compilation, incremental check, server smoke tests | **Yes** (current sandbox) |
+| **HW-DEV-LOW** | Constrained dev host / CI container | 2 vCPU x86-64, 4 GiB RAM, SSD | MVP 1–3 compilation, incremental check, server smoke tests | **No** — see note below (Phase 12H, 2026-12-26) |
 | **HW-DEV-STD** | Modern developer laptop/workstation | 8+ cores x86-64 or ARM64, 16–32 GiB RAM, NVMe | Full compiler/LLVM builds, LSP latency, Studio preview | No (deferred to Phase 12 CI) |
 | **HW-MOB-LOW** | Low-end Android device (critical emerging-market floor) | Octa-core Cortex-A55/A53-class (~2.0 GHz), **3–4 GiB RAM**, eMMC 5.1, 60 Hz display, Android 12–15 (API 31–35) | Cold app start, APK size, RSS, frame-time jank (16.6 ms budget), 16 KB page test | **No** (targets strictly provisional until physical/cloud device test) |
 | **HW-MOB-MID** | Mid-range Android device | Cortex-A78/A715-class, 6–8 GiB RAM, UFS 3.1, 60/90/120 Hz, API 35–36 | Baseline 60/90 fps scrolling, Impeller/hybrid UI comparison | No |
 | **HW-SRV-SMALL** | Typical small container / VPS | 1–2 vCPU, 512 MiB–2 GiB RAM, Linux x86-64 / ARM64 | `nxr-server` cold start, RSS idle/load, HTTP p50/p95/p99 | Partially (HW-DEV-LOW proxy) |
+
+> **Phase 12H correction (2026-12-26) — `HW-DEV-LOW` row.** The previous
+> revision of this table marked `HW-DEV-LOW` as "matches current sandbox …
+> **Yes** (current sandbox)". That is false under PD-12
+> (`docs/release/PHASE_12_DECISIONS.md`): the Arena sandbox (2 vCPU,
+> ~3.9 GiB RAM, no KVM) is labelled **`SB-2C4G`** and is never reported as
+> `HW-DEV-LOW`, `HW-DEV-STD` or `HW-MOB-LOW`. `HW-DEV-LOW` remains a valid
+> *target* profile for provisional budgets; it simply does not exist in
+> this environment. Phase 12F/12H measurements are recorded under the
+> `SB-2C4G` label in `docs/release/PERFORMANCE_REPORT.md`; no performance
+> target is declared met from substitute-profile numbers.
 
 ---
 

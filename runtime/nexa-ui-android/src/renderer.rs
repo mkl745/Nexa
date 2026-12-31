@@ -13,7 +13,7 @@ use nexa_ui::graphics::{Rgba8, Theme, TokenId, color_tokens, shape_tokens};
 use nexa_ui::layout::{Lu, NodeId, Rect, TextMetrics, TextRole};
 use nexa_ui::render::display_list::{Command, DisplayList};
 use nexa_ui::render::renderer::{
-    Capabilities, DensityRatio, DeviceRect, RenderError, Renderer, frame_to_px,
+    Capabilities, DensityRatio, DeviceRect, RenderError, Renderer, frame_to_px, lu_to_px,
 };
 use nexa_ui::render::scene::NativeSlotKind;
 use nexa_ui::text::{ShapedText, TextPipeline};
@@ -91,6 +91,32 @@ pub enum CanvasOp {
         /// Original emitted token identity.
         token: String,
     },
+    /// Translation scope start (ADR-0052); paired with [`CanvasOp::PopTransform`].
+    PushTransform {
+        /// Scope id.
+        node: String,
+        /// X translation in device px (exact integer conversion).
+        dx_px: i32,
+        /// Y translation in device px (exact integer conversion).
+        dy_px: i32,
+    },
+    /// Translation scope end (matches the innermost open push for `node`).
+    PopTransform {
+        /// Scope id.
+        node: String,
+    },
+    /// Opacity scope start (already multiplied against any parent scope).
+    PushOpacity {
+        /// Scope id.
+        node: String,
+        /// Effective absolute opacity in permille `[0, 1000]`.
+        opacity_permille: u32,
+    },
+    /// Opacity scope end (matches the innermost open push for `node`).
+    PopOpacity {
+        /// Scope id.
+        node: String,
+    },
     /// Host-owned interactive leaf at its engine-computed frame.
     NativeSlot {
         /// Native leaf identity.
@@ -121,6 +147,10 @@ pub struct CanvasCounts {
     pub focus_rings: usize,
     /// Number of native slots (host-rendered; omitted from the software bitmap).
     pub native_slots: usize,
+    /// Number of transform operations (push+pop); 0 for v1 lists.
+    pub transform_ops: usize,
+    /// Number of opacity operations (push+pop); 0 for v1 lists.
+    pub opacity_ops: usize,
 }
 
 /// Implementation of 9D `Renderer` that validates and resolves the initial
@@ -133,6 +163,10 @@ pub struct AndroidCanvasRenderer<'a> {
     focus: Option<NodeId>,
     ops: Vec<CanvasOp>,
     clip_stack: Vec<NodeId>,
+    transform_stack: Vec<(NodeId, i64, i64)>,
+    opacity_stack: Vec<(NodeId, u32)>,
+    scoped_offset_x: i64,
+    scoped_offset_y: i64,
     counts: CanvasCounts,
     clear_argb: u32,
     focus_stroke_width_lu: i32,
@@ -186,6 +220,10 @@ impl<'a> AndroidCanvasRenderer<'a> {
             focus: None,
             ops: Vec::new(),
             clip_stack: Vec::new(),
+            transform_stack: Vec::new(),
+            opacity_stack: Vec::new(),
+            scoped_offset_x: 0,
+            scoped_offset_y: 0,
             counts: CanvasCounts::default(),
             clear_argb,
             focus_stroke_width_lu,
@@ -271,19 +309,22 @@ impl<'a> AndroidCanvasRenderer<'a> {
         );
         out.push_str("},\"metrics_id\":");
         write_json_string(&mut out, &list.viewport.metrics_id);
+        let _ = write!(out, ",\"list_version\":{}", list.list_version);
         out.push_str(",\"display_list_hash\":");
         write_json_string(&mut out, display_list_hash);
         out.push_str(",\"counts\":{");
         let _ = write!(
             out,
-            "\"commands\":{},\"fills\":{},\"clip_ops\":{},\"glyph_runs\":{},\"glyphs\":{},\"focus_rings\":{},\"native_slots\":{}",
+            "\"commands\":{},\"fills\":{},\"clip_ops\":{},\"glyph_runs\":{},\"glyphs\":{},\"focus_rings\":{},\"native_slots\":{},\"transform_ops\":{},\"opacity_ops\":{}",
             self.counts.commands,
             self.counts.fills,
             self.counts.clip_ops,
             self.counts.glyph_runs,
             self.counts.glyphs,
             self.counts.focus_rings,
-            self.counts.native_slots
+            self.counts.native_slots,
+            self.counts.transform_ops,
+            self.counts.opacity_ops
         );
         out.push_str("},\"ops\":[");
         for (index, op) in self.ops.iter().enumerate() {
@@ -350,6 +391,10 @@ impl Renderer for AndroidCanvasRenderer<'_> {
         self.ops.clear();
         self.clip_stack.clear();
         self.counts = CanvasCounts::default();
+        self.transform_stack.clear();
+        self.opacity_stack.clear();
+        self.scoped_offset_x = 0;
+        self.scoped_offset_y = 0;
         self.display_list_hash = None;
         self.failure = None;
         self.presented = false;
@@ -357,7 +402,7 @@ impl Renderer for AndroidCanvasRenderer<'_> {
     }
 
     fn paint(&mut self, list: &DisplayList) -> Result<(), RenderError> {
-        if list.list_version != 1 {
+        if list.list_version != 1 && list.list_version != 2 {
             self.failure = Some(format!(
                 "unsupported DisplayList version {}",
                 list.list_version
@@ -500,7 +545,87 @@ impl Renderer for AndroidCanvasRenderer<'_> {
                     node,
                     slot_kind,
                     rect,
-                } => self.native_slot(node, *slot_kind, *rect)?,
+                } => {
+                    let translated =
+                        translate_rect(*rect, self.scoped_offset_x, self.scoped_offset_y);
+                    self.native_slot(node, *slot_kind, translated)?
+                }
+                Command::PushTransform {
+                    node,
+                    offset_x_lu,
+                    offset_y_lu,
+                } => {
+                    let prev_x = self.scoped_offset_x;
+                    let prev_y = self.scoped_offset_y;
+                    self.scoped_offset_x =
+                        self.scoped_offset_x.saturating_add(i64::from(*offset_x_lu));
+                    self.scoped_offset_y =
+                        self.scoped_offset_y.saturating_add(i64::from(*offset_y_lu));
+                    // Push the base offsets so a matching pop restores them.
+                    self.transform_stack.push((node.clone(), prev_x, prev_y));
+                    self.ops.push(CanvasOp::PushTransform {
+                        node: node.to_string(),
+                        dx_px: dx_to_px(*offset_x_lu, self.density),
+                        dy_px: dx_to_px(*offset_y_lu, self.density),
+                    });
+                    self.counts.transform_ops += 1;
+                }
+                Command::PopTransform { node } => {
+                    match self.transform_stack.pop() {
+                        Some((open, base_x, base_y)) if open == *node => {
+                            self.scoped_offset_x = base_x;
+                            self.scoped_offset_y = base_y;
+                        }
+                        _ => {
+                            self.failure = Some(format!(
+                                "unbalanced or mismatched transform PopTransform for {node}"
+                            ));
+                            return Err(RenderError::MissingCapability(
+                                "android_transform_balance",
+                            ));
+                        }
+                    }
+                    self.ops.push(CanvasOp::PopTransform {
+                        node: node.to_string(),
+                    });
+                    self.counts.transform_ops += 1;
+                }
+                Command::PushOpacity {
+                    node,
+                    opacity_permille,
+                } => {
+                    if *opacity_permille > 1000 {
+                        self.failure = Some(format!(
+                            "opacity permille {opacity_permille} out of range for {node}"
+                        ));
+                        return Err(RenderError::MissingCapability("android_opacity_range"));
+                    }
+                    let parent = self.opacity_stack.last().map(|(_, p)| *p).unwrap_or(1000);
+                    let effective =
+                        u32::try_from((u64::from(parent) * u64::from(*opacity_permille)) / 1000)
+                            .unwrap_or_default();
+                    self.opacity_stack.push((node.clone(), effective));
+                    self.ops.push(CanvasOp::PushOpacity {
+                        node: node.to_string(),
+                        opacity_permille: effective,
+                    });
+                    self.counts.opacity_ops += 1;
+                }
+                Command::PopOpacity { node } => {
+                    match self.opacity_stack.pop() {
+                        Some((open, _)) if open == *node => {}
+                        _ => {
+                            self.failure = Some(format!(
+                                "unbalanced or mismatched opacity PopOpacity for {node}"
+                            ));
+                            return Err(RenderError::MissingCapability("android_opacity_balance"));
+                        }
+                    }
+                    self.ops.push(CanvasOp::PopOpacity {
+                        node: node.to_string(),
+                    });
+                    self.counts.opacity_ops += 1;
+                }
                 Command::TextPlaceholder { .. } => {
                     return Err(self.unsupported("android_text_placeholder"));
                 }
@@ -516,6 +641,20 @@ impl Renderer for AndroidCanvasRenderer<'_> {
             ));
             return Err(RenderError::MissingCapability("android_clip_balance"));
         }
+        if !self.transform_stack.is_empty() {
+            self.failure = Some(format!(
+                "{} transform scopes remained open at frame end",
+                self.transform_stack.len()
+            ));
+            return Err(RenderError::MissingCapability("android_transform_balance"));
+        }
+        if !self.opacity_stack.is_empty() {
+            self.failure = Some(format!(
+                "{} opacity scopes remained open at frame end",
+                self.opacity_stack.len()
+            ));
+            return Err(RenderError::MissingCapability("android_opacity_balance"));
+        }
         Ok(())
     }
 
@@ -527,6 +666,12 @@ impl Renderer for AndroidCanvasRenderer<'_> {
         }
         if !self.clip_stack.is_empty() {
             return Err(RenderError::MissingCapability("android_clip_balance"));
+        }
+        if !self.transform_stack.is_empty() {
+            return Err(RenderError::MissingCapability("android_transform_balance"));
+        }
+        if !self.opacity_stack.is_empty() {
+            return Err(RenderError::MissingCapability("android_opacity_balance"));
         }
         self.presented = true;
         Ok(())
@@ -550,6 +695,34 @@ impl Renderer for AndroidCanvasRenderer<'_> {
         self.counts.native_slots += 1;
         Ok(())
     }
+}
+
+/// Applies the cumulative scope translation (in LU) to a rect, clamping by
+/// `i32` saturation. Used for native slots, whose position is not canvas-
+/// translated by the dispatcher.
+fn translate_rect(rect: Rect, dx_lu: i64, dy_lu: i64) -> Rect {
+    fn add(v: Lu, d: i64) -> Lu {
+        Lu::from_raw(i32::try_from(i64::from(v.raw()) + d).unwrap_or(if d >= 0 {
+            i32::MAX
+        } else {
+            i32::MIN
+        }))
+    }
+    Rect {
+        x: add(rect.x, dx_lu),
+        y: add(rect.y, dy_lu),
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// Exact integer LU→px conversion for a translation offset.
+fn dx_to_px(offset_lu: i32, density: DensityRatio) -> i32 {
+    i32::try_from(lu_to_px(Lu::from_raw(offset_lu), density)).unwrap_or(if offset_lu >= 0 {
+        i32::MAX
+    } else {
+        i32::MIN
+    })
 }
 
 /// Reconstructs the raster size from 9E's exact measured line height and the
@@ -703,6 +876,29 @@ fn write_op_json(out: &mut String, op: &CanvasOp) {
                 ",\"argb\":{argb},\"stroke_width_lu\":{stroke_width_lu},\"token\":"
             );
             write_json_string(out, token);
+            out.push('}');
+        }
+        CanvasOp::PushTransform { node, dx_px, dy_px } => {
+            out.push_str("{\"op\":\"push_transform\",\"node\":");
+            write_json_string(out, node);
+            let _ = write!(out, ",\"dx_px\":{dx_px},\"dy_px\":{dy_px}}}");
+        }
+        CanvasOp::PopTransform { node } => {
+            out.push_str("{\"op\":\"pop_transform\",\"node\":");
+            write_json_string(out, node);
+            out.push('}');
+        }
+        CanvasOp::PushOpacity {
+            node,
+            opacity_permille,
+        } => {
+            out.push_str("{\"op\":\"push_opacity\",\"node\":");
+            write_json_string(out, node);
+            let _ = write!(out, ",\"opacity_permille\":{opacity_permille}}}");
+        }
+        CanvasOp::PopOpacity { node } => {
+            out.push_str("{\"op\":\"pop_opacity\",\"node\":");
+            write_json_string(out, node);
             out.push('}');
         }
         CanvasOp::NativeSlot {

@@ -2249,3 +2249,493 @@ pub component UpdateStringNonCopy() {
         "update-noncopy-ok",
     );
 }
+
+/// ADR-0050 §Decision 2 — dispatch-site registry matrix hardening for the
+/// single `Handler::new` registry entry. Additive cases only; every existing
+/// assertion (including the `EEE` markers in
+/// `generated_owned_event_parameters_drop_exactly_once_at_o0_and_o2` and the
+/// stale-handle path in `runtime/nexa-ui/tests/handler_abi_smoke.rs`) is
+/// retained and re-run. Cases already passing pre-conversion pin behavior
+/// across the registry conversion and protect future dispatch sites; they
+/// are recorded as pass-before/pass-after in the report.
+///
+/// C-body ownership assertions are opt-level aware: at O0 a registered
+/// by-value event parameter is emitted with a `bool` drop flag that is set
+/// to `true` in the body prologue and cleared on an onward move, plus one
+/// `nx_drop_*` call on the scope-exit path; at O2 the flag is optimized
+/// away but the `nx_drop_*` call remains for still-owned parameters and is
+/// absent after an onward move. Ordinary (`Borrow`) closure parameters and
+/// Copy parameters never receive either.
+struct CClosureBody {
+    /// Function name, e.g. `nx_fn_closure_3`.
+    name: String,
+    /// Raw parameter list between the parentheses, e.g. `size_t _l1`.
+    params: String,
+    /// Function body without the surrounding braces.
+    body: String,
+}
+
+/// Count direct calls to generated drop glue (`nx_drop_<n>(&...`) in a C
+/// body. References to the `_void` adapter aliases (used as function
+/// pointers, e.g. as the `nx_drop` argument of
+/// `nx_ui_handler_call_with_drop`) are not calls and are not counted.
+fn nx_drop_calls(body: &str) -> usize {
+    let bytes = body.as_bytes();
+    let mut count = 0;
+    let mut idx = 0;
+    while let Some(rel) = body[idx..].find("nx_drop_") {
+        let start = idx + rel + "nx_drop_".len();
+        let mut i = start;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > start && i < bytes.len() && bytes[i] == b'(' {
+            count += 1;
+        }
+        idx = start;
+    }
+    count
+}
+
+fn c_closure_bodies(c: &str) -> Vec<CClosureBody> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    const MARKER: &str = "static nx_unit nx_fn_closure_";
+    while let Some(rel) = c[idx..].find(MARKER) {
+        let start = idx + rel;
+        let Some(paren) = c[start..].find('(').map(|i| start + i) else {
+            idx = start + MARKER.len();
+            continue;
+        };
+        let name = c[start + "static nx_unit ".len()..paren].to_string();
+        let rest = &c[paren + 1..];
+        let Some(close_paren) = rest.find(')') else {
+            idx = paren + 1;
+            continue;
+        };
+        let params = rest[..close_paren].to_string();
+        let after_paren = &rest[close_paren + 1..];
+        if !after_paren.starts_with(" {\n") {
+            // Forward declaration, not a definition.
+            idx = paren + 1;
+            continue;
+        }
+        let close = close_paren;
+        let body_start = paren + 1 + close + ") {\n".len();
+        let Some(rel_end) = c[body_start..].find("\n}\n") else {
+            panic!("{name} body has no terminating brace");
+        };
+        out.push(CClosureBody {
+            name,
+            params,
+            body: c[body_start..body_start + rel_end].to_string(),
+        });
+        idx = body_start + rel_end + 3;
+    }
+    out
+}
+
+fn build_and_run_matrix_source(
+    tag: &str,
+    source: &str,
+    opt_level: OptLevel,
+    opt_label: &str,
+    expected_stdout: &str,
+) -> String {
+    let dir = tmp_dir(tag);
+    fs::write(dir.join("main.nx"), source).unwrap();
+    let obj = dir.join(format!("{tag}.o"));
+    let out = build_file_profiled(
+        &dir.join("main.nx"),
+        &obj,
+        ArtifactKind::Object,
+        opt_level,
+        OverflowMode::Checked,
+        vec![],
+        false,
+        vec![],
+        RuntimeProfile::Server,
+    )
+    .unwrap_or_else(|d| {
+        panic!(
+            "{tag} must compile in the server profile: {}",
+            d.as_slice()
+                .iter()
+                .map(|x| format!("{}: {}", x.code, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    });
+    let mut c = out.emitted_c.expect("emitted C source");
+    c.push_str("\nint main(void) { nx_u_main(); return 0; }\n");
+    let c_path = dir.join(format!("{tag}.c"));
+    fs::write(&c_path, &c).unwrap();
+    let bin = dir.join(tag);
+    let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+    let comp = Command::new(&tc.cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-Wno-unused-label",
+            "-Wno-unused-but-set-variable",
+            "-Wno-unused-variable",
+            "-Wno-unused-parameter",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+        ])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .expect("spawn C compiler for dispatch-site matrix harness");
+    assert!(
+        comp.status.success(),
+        "{tag} generated C must compile at {opt_label}:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let run = Command::new(&bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .output()
+        .expect("run dispatch-site matrix harness");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&run.stderr).to_string();
+    assert!(
+        run.status.success(),
+        "sanitized {tag} harness failed at {opt_label}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout, expected_stdout,
+        "{tag} exact-drop accounting mismatch at {opt_label}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    c
+}
+
+#[test]
+fn dispatch_site_registry_hardening_matrix_at_o0_and_o2() {
+    const OWNED_EVENT: &str = r#"
+struct OwnedEvent { payload: String }
+impl Drop for OwnedEvent {
+    fn drop(mut self) -> () {
+        let ignored = write("E")
+    }
+}
+"#;
+    const PRELUDE: &str = "use std::string::String;\nuse std::console::write;\nuse ui::Handler;\n";
+
+    // Case 1 — two `Handler::new` closures in one function, both receiving
+    // drop-needing events: both owned-at-entry, each event dropped once.
+    let dual_source = format!(
+        "{PRELUDE}{OWNED_EVENT}\nfn main() -> () {{\n    let first = Handler::new(move |event: OwnedEvent| {{ () }})\n    let second = Handler::new(move |event: OwnedEvent| {{ () }})\n    first.call(OwnedEvent {{ payload: String::from(\"1\") }})\n    second.call(OwnedEvent {{ payload: String::from(\"2\") }})\n}}\n"
+    );
+    // Case 3 — an ordinary closure nested inside a marked callback: the
+    // inner closure's parameter stays `Borrow`, is never registered, and
+    // its drop ledger is empty (control case for the `Borrow` default).
+    let nested_source = format!(
+        "{PRELUDE}{OWNED_EVENT}\nfn main() -> () {{\n    let handler = Handler::new(move |event: OwnedEvent| {{\n        let inner = |nested: OwnedEvent| {{ () }}\n        let ignored = write(\"M\")\n    }})\n    handler.call(OwnedEvent {{ payload: String::from(\"n\") }})\n}}\n"
+    );
+    // Case 4 — an event forwarded onward via a second `Handler::call` inside
+    // the callback: ownership passes toward the nested dispatch; exactly one
+    // drop totals across the chain.
+    let forwarded_source = format!(
+        "{PRELUDE}{OWNED_EVENT}\nfn main() -> () {{\n    let inner = Handler::new(move |event: OwnedEvent| {{ () }})\n    let outer = Handler::new(move |event: OwnedEvent| {{\n        inner.call(event)\n    }})\n    outer.call(OwnedEvent {{ payload: String::from(\"f\") }})\n}}\n"
+    );
+
+    for (label, opt_level) in [("o0", OptLevel::O0), ("o2", OptLevel::O2)] {
+        // ---- Case 1: dual handlers. --------------------------------------
+        let c = build_and_run_matrix_source(
+            &format!("dual_handlers_{label}"),
+            &dual_source,
+            opt_level,
+            label,
+            "EE",
+        );
+        let bodies = c_closure_bodies(&c);
+        let event_closures: Vec<&CClosureBody> = bodies
+            .iter()
+            .filter(|b| b.params.contains("nx_t_OwnedEvent"))
+            .collect();
+        assert_eq!(
+            event_closures.len(),
+            2,
+            "dual-handler case at {label}: expected both registered callbacks, bodies: {:?}",
+            bodies
+                .iter()
+                .map(|b| (&b.name, &b.params))
+                .collect::<Vec<_>>()
+        );
+        for closure in &event_closures {
+            assert_eq!(
+                nx_drop_calls(&closure.body),
+                1,
+                "dual-handler case at {label}: {} must drop the event exactly once; body:\n{}",
+                closure.name,
+                closure.body
+            );
+        }
+
+        // ---- Case 3: nested ordinary closure. ----------------------------
+        let c = build_and_run_matrix_source(
+            &format!("nested_ordinary_closure_{label}"),
+            &nested_source,
+            opt_level,
+            label,
+            "ME",
+        );
+        let bodies = c_closure_bodies(&c);
+        let event_closures: Vec<&CClosureBody> = bodies
+            .iter()
+            .filter(|b| b.params.contains("nx_t_OwnedEvent"))
+            .collect();
+        let marked: Vec<&&CClosureBody> = event_closures
+            .iter()
+            .filter(|b| b.body.contains("nx_write_str"))
+            .collect();
+        let ordinary: Vec<&&CClosureBody> = event_closures
+            .iter()
+            .filter(|b| !b.body.contains("nx_write_str"))
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "nested case at {label}: expected exactly one marked callback, bodies: {:?}",
+            bodies
+                .iter()
+                .map(|b| (&b.name, &b.params))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ordinary.len(),
+            1,
+            "nested case at {label}: expected exactly one ordinary inner closure, bodies: {:?}",
+            bodies
+                .iter()
+                .map(|b| (&b.name, &b.params))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            nx_drop_calls(&marked[0].body),
+            1,
+            "nested case at {label}: marked callback must drop the event exactly once"
+        );
+        assert_eq!(
+            nx_drop_calls(&ordinary[0].body),
+            0,
+            "nested case at {label}: ordinary inner closure must never register or drop its Borrow parameter; body:\n{}",
+            ordinary[0].body
+        );
+        assert!(
+            !ordinary[0].body.contains("bool "),
+            "nested case at {label}: ordinary inner closure must not emit an owned-at-entry drop flag"
+        );
+
+        // ---- Case 4: forwarded onward through a second Handler::call. ----
+        let c = build_and_run_matrix_source(
+            &format!("forwarded_chain_{label}"),
+            &forwarded_source,
+            opt_level,
+            label,
+            "E",
+        );
+        let bodies = c_closure_bodies(&c);
+        let forwarded: Vec<&CClosureBody> = bodies
+            .iter()
+            .filter(|b| b.body.contains("nx_ui_handler_call_with_drop"))
+            .collect();
+        assert_eq!(
+            forwarded.len(),
+            1,
+            "forwarded case at {label}: expected exactly one forwarding callback, bodies: {:?}",
+            bodies
+                .iter()
+                .map(|b| (&b.name, &b.params))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            nx_drop_calls(&forwarded[0].body),
+            0,
+            "forwarded case at {label}: the onward move must clear the owned-at-entry flag; no drop at the forwarding scope exit; body:\n{}",
+            forwarded[0].body
+        );
+        let receivers: Vec<&CClosureBody> = bodies
+            .iter()
+            .filter(|b| b.params.contains("nx_t_OwnedEvent"))
+            .filter(|b| !b.body.contains("nx_ui_handler_call_with_drop"))
+            .collect();
+        assert_eq!(
+            receivers.len(),
+            1,
+            "forwarded case at {label}: expected exactly one receiving callback, bodies: {:?}",
+            bodies
+                .iter()
+                .map(|b| (&b.name, &b.params))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            nx_drop_calls(&receivers[0].body),
+            1,
+            "forwarded case at {label}: receiving callback must drop the forwarded event exactly once"
+        );
+    }
+
+    // ---- Case 2: a mixed Copy and a non-Copy event in the same --------
+    // component. A user `impl Drop` cannot be declared inside a UI source
+    // file in this tree (MIR verification rejects the `drop` function with
+    // E0910), so the non-Copy event is a String-payload struct carrying
+    // ordinary drop glue — sufficient for the scope-registration property
+    // under test. The Copy parameter is never scope-registered; the
+    // non-Copy one is.
+    for (label, opt_level) in [("o0", OptLevel::O0), ("o2", OptLevel::O2)] {
+        let dir = tmp_dir(&format!("mixed_events_{label}"));
+        let nx = dir.join("main.nx");
+        fs::write(
+            &nx,
+            r#"use ui::State;
+use ui::Handler;
+use std::string::String;
+
+struct OwnedEvent { payload: String }
+
+pub component MixedEvents() {
+    state done: Bool = false
+    on mount {
+        let copy_handler = Handler::new(move |event: Usize| { () })
+        let owned_handler = Handler::new(move |event: OwnedEvent| { () })
+        copy_handler.call(7)
+        owned_handler.call(OwnedEvent { payload: String::from("o") })
+        done.set(true)
+    }
+    let done_value: Bool = done.get()
+    view {
+        Column(gap: 4.0) {
+            if done_value {
+                Text(text: "mixed-ok")
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let obj = dir.join("mixed.o");
+        let out = build_file_profiled(
+            &nx,
+            &obj,
+            ArtifactKind::Object,
+            opt_level,
+            OverflowMode::Checked,
+            vec![],
+            false,
+            vec![],
+            RuntimeProfile::Server,
+        )
+        .unwrap_or_else(|d| {
+            panic!(
+                "mixed component must compile in the server profile at {label}: {}",
+                d.as_slice()
+                    .iter()
+                    .map(|x| format!("{}: {}", x.code, x.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        });
+        let mut c = out.emitted_c.expect("emitted C source");
+        let harness = "/* --- dispatch-site matrix component harness (test only) --- */\n\
+            int main(void) {\n\
+            \x20   uint64_t root = nx_ui_context_root();\n\
+            \x20   uint64_t first_res = nx_u_MixedEvents(root);\n\
+            \x20   (void)first_res;\n\
+            \x20   nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);\n\
+            \x20   uint64_t res = nx_u_MixedEvents(root);\n\
+            \x20   (void)printf(\"count=%zu\\n\", nx_ui_node_count(res));\n\
+            \x20   nx_ui_dump(res);\n\
+            \x20   return 0;\n\
+            }\n";
+        c.push_str(harness);
+        let c_path = dir.join("mixed_e2e.c");
+        fs::write(&c_path, &c).unwrap();
+        let bin = dir.join("mixed_e2e");
+        let tc = discover_toolchain(None, &TargetSpec::host()).unwrap();
+        let comp = Command::new(&tc.cc)
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wno-unused-function",
+                "-Wno-unused-label",
+                "-Wno-unused-but-set-variable",
+                "-Wno-unused-variable",
+                "-Wno-unused-parameter",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin)
+            .arg("-lm")
+            .output()
+            .expect("spawn C compiler for mixed-events harness");
+        assert!(
+            comp.status.success(),
+            "mixed component harness must compile at {label}:\n{}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+        let run = Command::new(&bin)
+            .env("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+            .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+            .output()
+            .expect("run mixed-events harness");
+        let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&run.stderr).to_string();
+        assert!(
+            run.status.success(),
+            "sanitized mixed component harness failed at {label}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains("mixed-ok"),
+            "mixed component must render its marker at {label}:\n{stdout}"
+        );
+        let bodies = c_closure_bodies(&c);
+        let copy_fn = bodies
+            .iter()
+            .find(|b| b.params.contains("size_t"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "mixed case at {label}: no size_t-parameter closure found; bodies: {:?}",
+                    bodies
+                        .iter()
+                        .map(|b| (&b.name, &b.params))
+                        .collect::<Vec<_>>()
+                )
+            });
+        let owned_fn = bodies
+            .iter()
+            .find(|b| b.params.contains("nx_t_OwnedEvent"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "mixed case at {label}: no OwnedEvent-parameter closure found; bodies: {:?}",
+                    bodies
+                        .iter()
+                        .map(|b| (&b.name, &b.params))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(
+            nx_drop_calls(&copy_fn.body),
+            0,
+            "mixed case at {label}: Copy event parameter must never be scope-registered"
+        );
+        assert_eq!(
+            nx_drop_calls(&owned_fn.body),
+            1,
+            "mixed case at {label}: non-Copy event parameter must be registered and dropped exactly once"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -258,29 +258,31 @@ fn studio_l3_serve_enforces_localhost_token_csp_and_token_secrecy() {
         .spawn()
         .unwrap();
 
-    // Read stderr line: `nexa: studio: http://127.0.0.1:<port>/?token=<tok> ...`
+    // Take stderr first, then arm the kill guard: the server must die on every
+    // exit path (a panic used to leak a live listener and could disturb later
+    // tests in this binary).
     let mut stderr = child.stderr.take().unwrap();
-    let mut buf = String::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let url_line = loop {
-        let mut chunk = [0u8; 256];
-        if let Ok(n) = stderr.read(&mut chunk) {
-            buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
-        }
-        if let Some(line) = buf.lines().find(|l| l.contains("http://127.0.0.1:")) {
-            break line.to_string();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for studio server URL; stderr={buf}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
-
     let _guard = KillOnDrop(&mut child);
-    let rest = url_line.split("http://127.0.0.1:").nth(1).unwrap();
-    let port_str = rest.split('/').next().unwrap();
-    let port: u16 = port_str.parse().unwrap();
+
+    // Read stderr line: `nexa: studio: http://127.0.0.1:<port>/?token=<tok> ...`
+    // `read_studio_url_line` only accepts a **complete** line (see the flake
+    // fix and its unit test at the bottom of this file).
+    let (url_line, stderr_snapshot) = read_studio_url_line(
+        &mut stderr,
+        std::time::Instant::now() + Duration::from_secs(10),
+    );
+    let rest = url_line
+        .split("http://127.0.0.1:")
+        .nth(1)
+        .unwrap_or_else(|| {
+            panic!("no URL in studio stderr: {stderr_snapshot}");
+        });
+    let port_str = rest.split('/').next().unwrap_or_else(|| {
+        panic!("malformed studio URL line {url_line:?}; stderr={stderr_snapshot}");
+    });
+    let port: u16 = port_str.parse().unwrap_or_else(|_| {
+        panic!("non-numeric studio port {port_str:?}; stderr={stderr_snapshot}")
+    });
     let token = rest
         .split("token=")
         .nth(1)
@@ -357,4 +359,178 @@ fn http_get(addr: SocketAddr, target: &str, headers: &[String]) -> (u16, String)
     let text = String::from_utf8_lossy(&resp).to_string();
     let status: u16 = text.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
     (status, text)
+}
+
+// ---------------------------------------------------------------------------
+// Flake fix (Phase 12D): wait for a *complete* stderr line.
+//
+// 12C recorded this test as flaky. The root cause was test-side, not product
+// side: the wait loop accepted the first buffer that merely *contained*
+// `http://127.0.0.1:` — a pipe read can stop mid-line, so `port` was parsed
+// from a truncated string (`""`/`"432"` instead of `"43210"`) and the
+// `unwrap()` panicked. The loop also spun forever if the child exited without
+// printing a URL (`read` returning `Ok(0)` was treated as "read again").
+//
+// The fix waits for a newline-terminated line carrying both a numeric port and
+// a non-empty token, treats EOF as a hard failure with the captured stderr, and
+// retries on `Interrupted`. No assertion was weakened.
+// ---------------------------------------------------------------------------
+
+/// True when `line` is a complete `nexa: studio: http://127.0.0.1:<port>/?token=<tok>`
+/// announcement with a numeric port and a non-empty token.
+fn is_complete_studio_url_line(line: &str) -> bool {
+    let Some(rest) = line.split("http://127.0.0.1:").nth(1) else {
+        return false;
+    };
+    let Some(port_str) = rest.split('/').next() else {
+        return false;
+    };
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if port_str.parse::<u16>().is_err() {
+        return false;
+    }
+    rest.split("token=")
+        .nth(1)
+        .and_then(|tail| tail.split_whitespace().next())
+        .is_some_and(|token| !token.is_empty())
+}
+
+/// Reads `reader` until a complete studio URL line appears (or the deadline
+/// expires, or the stream ends). Returns the line plus the stderr text seen.
+fn read_studio_url_line(reader: &mut impl Read, deadline: std::time::Instant) -> (String, String) {
+    let mut buf = String::new();
+    loop {
+        let mut chunk = [0u8; 256];
+        match reader.read(&mut chunk) {
+            Ok(0) => panic!("studio server exited before announcing its URL; stderr={buf}"),
+            Ok(n) => buf.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => panic!("failed reading studio stderr: {error}; stderr={buf}"),
+        }
+        // Only newline-terminated lines are complete; the final fragment stays
+        // buffered until its newline arrives.
+        for line in buf.split_inclusive('\n') {
+            if !line.ends_with('\n') {
+                continue;
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if is_complete_studio_url_line(line) {
+                return (line.to_string(), buf.clone());
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for a complete studio server URL; stderr={buf}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A reader that hands out the given chunks one at a time.
+struct ChunkReader {
+    chunks: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl Read for ChunkReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self.chunks.pop_front() {
+            Some(chunk) => {
+                let n = chunk.len().min(out.len());
+                out[..n].copy_from_slice(&chunk[..n]);
+                Ok(n)
+            }
+            None => Ok(0),
+        }
+    }
+}
+
+/// Fail-before / pass-after regression test for the flake mechanism: the same
+/// chunk sequence that used to yield a truncated line (and a panic on
+/// `port_str.parse().unwrap()`) now yields the complete line.
+#[test]
+fn studio_url_wait_ignores_a_partial_line() {
+    let line = "nexa: studio: http://127.0.0.1:43210/?token=abc123 listening\n";
+    let split_at = line.find("43210").expect("port in fixture") + 2;
+    let (head, tail) = line.split_at(split_at);
+
+    // The pre-fix logic: first buffer containing the marker wins, so the port
+    // is whatever digits happened to arrive first.
+    fn legacy_port(buf: &str) -> Option<u16> {
+        buf.lines()
+            .find(|l| l.contains("http://127.0.0.1:"))
+            .and_then(|line| line.split("http://127.0.0.1:").nth(1))
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|port| port.parse::<u16>().ok())
+    }
+    assert_eq!(
+        legacy_port(head),
+        Some(43),
+        "the pre-fix logic must parse a truncated port from the partial line"
+    );
+    assert_ne!(
+        legacy_port(head),
+        Some(43210),
+        "and it must be the *wrong* port — the old test then failed on connect"
+    );
+    // The other split (right after the colon) made the old code panic on the
+    // `port_str.parse().unwrap()`.
+    let after_colon = "nexa: studio: http://127.0.0.1:";
+    assert_eq!(
+        legacy_port(after_colon),
+        None,
+        "a split before the digits must leave the old logic with no port"
+    );
+
+    // The fixed logic: wait for the newline-terminated line.
+    let mut reader = ChunkReader {
+        chunks: std::collections::VecDeque::from(vec![
+            head.as_bytes().to_vec(),
+            tail.as_bytes().to_vec(),
+        ]),
+    };
+    let (url_line, _) = read_studio_url_line(
+        &mut reader,
+        std::time::Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(url_line, line.trim_end_matches(['\r', '\n']));
+    assert_eq!(
+        url_line
+            .split("http://127.0.0.1:")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|port| port.parse::<u16>().ok()),
+        Some(43210)
+    );
+}
+
+/// A truncated announcement followed by EOF must fail with the captured
+/// stderr instead of spinning until the timeout.
+#[test]
+fn studio_url_wait_fails_fast_on_early_exit() {
+    let mut reader = ChunkReader {
+        chunks: std::collections::VecDeque::from(vec![
+            b"nexa: studio: http://127.0.0.1:43".to_vec(),
+        ]),
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        read_studio_url_line(
+            &mut reader,
+            std::time::Instant::now() + Duration::from_secs(30),
+        )
+    }));
+    let message = outcome
+        .err()
+        .and_then(|panic| {
+            panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        })
+        .unwrap_or_default();
+    assert!(
+        message.contains("exited before announcing"),
+        "expected an early-exit failure, got: {message:?}"
+    );
 }

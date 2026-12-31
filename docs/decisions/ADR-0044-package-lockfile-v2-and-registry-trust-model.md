@@ -40,3 +40,18 @@ Per `ADR-0015`, `ADR-0017`, and §3 above, a formal license and transitive-depen
 - **Findings:** Upstream `pubgrub 0.4.0` and `version-ranges 0.1.4` are licensed under `MPL-2.0` (Mozilla Public License 2.0) and pull in 7 direct external crates (`version-ranges`, `smallvec`, `indexmap`, `log`, `priority-queue`, `rustc-hash`, `thiserror`) plus their transitive closures, conflicting with Nexa's permissive `MIT OR Apache-2.0` core license policy and zero-unvendored-crates offline dual-toolchain policy.
 - **Decision:** External `pubgrub` / `version-ranges` crates are **NOT** added to `Cargo.toml` or `vendor/`. Phase 11E implements a clean-room, zero-`unsafe`, zero-external-dependency CDCL PubGrub solver in `compiler/nexa-pkg` (`MIT OR Apache-2.0`) with derivation-tree conflict explanations, `--minimal-versions`, `min-publish-age` cooldown, yanked rejection, and prerelease opt-in.
 - **Preserved OPEN Questions & Non-Operation Boundary:** `OQ-PKG-02`, `OQ-REG-01`, and `OQ-REG-02` remain explicitly **OPEN**. No public registry service is created, deployed, or authorized.
+
+## Phase 12D Addendum (2026-12-26): `OQ-PKG-02` Resolution
+
+`OQ-PKG-02` (universal vs active-closure optional-dependency locking) is
+**RESOLVED** by owner decision **PD-13** (`docs/release/PHASE_12_DECISIONS.md`):
+`nexa.lock` v2 locks **all** optional dependencies unconditionally — the
+Cargo model — and is therefore invariant across feature selection. Feature
+activation remains a build-time concern; target-specific `cfg(...)` gating is
+unchanged.
+
+This addendum records the resolution only. The ADR's own status is
+**unchanged**; `OQ-REG-01` and `OQ-REG-02` remain explicitly OPEN, and no
+public registry service is created, deployed, or authorized. The
+"Consequences" line above that lists `OQ-PKG-02` as OPEN describes the
+2026-12 state at acceptance time and is superseded by this addendum.

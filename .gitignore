@@ -11,3 +11,7 @@ vendor/text-shaper/**/target/
 
 # Phase 11 11C (NACR Stage D): isolated partial build metadata (never production)
 .nexa/partial/
+
+# Phase 13 13F-impl-1 (PD-47): desktop smoke evidence produced by the CI job
+# (framebuffer dump + logs); uploaded as an artifact, never committed.
+desktop-smoke-evidence/

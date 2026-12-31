@@ -720,10 +720,13 @@ pub fn solve_pubgrub(
 
     // Seed root requirements as incompatibilities: `not (+root) OR +dep in req`.
     let root_pkg = format!("$root:{root_name}");
+    // PD-13 (`OQ-PKG-02`, resolved 2026-12-26): `nexa.lock` locks **all**
+    // optional dependencies unconditionally (Cargo model), so the lockfile is
+    // invariant across feature selection. Optional root dependencies are
+    // therefore seeded regardless of the edge's own `features = [...]` list
+    // and regardless of which root features are active. Feature activation
+    // still decides what is *compiled* (`features.rs`), never what is locked.
     for dep in root_deps {
-        if dep.optional && dep.requested_features.is_empty() {
-            continue;
-        }
         if let Some(cfg) = &dep.cfg
             && !cfg.evaluate(&options.target_ctx)
         {
@@ -1152,14 +1155,10 @@ pub fn solve_pubgrub(
             }
 
             // Evaluate conditional dependencies (`cfg(...)` / `target_cfg`) & propagate requirements!
-            let pkg_feats = active_features.entry(pkg.clone()).or_default().clone();
+            // PD-13 (`OQ-PKG-02`): optional dependencies are propagated
+            // unconditionally too — the universal lockfile must describe the
+            // whole declared graph, not the currently active feature closure.
             for dep in &chosen.dependencies {
-                if dep.optional
-                    && !pkg_feats.contains(&dep.key)
-                    && !pkg_feats.contains(&dep.package)
-                {
-                    continue;
-                }
                 if let Some(cfg) = &dep.cfg
                     && !cfg.evaluate(&options.target_ctx)
                 {

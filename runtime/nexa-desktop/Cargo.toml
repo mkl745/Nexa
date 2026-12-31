@@ -1,0 +1,31 @@
+[package]
+name = "nexa-desktop"
+description = "Linux/X11 desktop renderer for Nexa UI (Phase 13F): software integer CPU painter into an RGBA framebuffer, X11 presentation via vendored x11rb (XPutImage), deterministic FNV-1a golden evidence, and the ADR-0063 text slice (bundled OFL faces, engine-shaped runs rasterized via vendored swash; Latin/Greek/Cyrillic LTR subset; fail-closed placeholder otherwise; sha256 startup face gate). Software-only; no GPU; no a11y projection (documented non-claim)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints.rust]
+# Mirror every other workspace crate: safe Rust only. The vendored X11 stack
+# is not a workspace member and carries its own upstream posture (PD-46).
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "allow"
+
+[lib]
+name = "nexa_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nexa-desktop-verify"
+path = "src/bin/nexa-desktop-verify.rs"
+
+[dependencies]
+nexa-ui = { workspace = true }
+x11rb = { workspace = true }
+swash = { workspace = true }
+# 13F-impl-3 (ADR-0061 amendment): event-loop `poll(2)` via the vendored
+# rustix already in the impl-1 dependency set (vendor/DESKTOP_X11.md). Used
+# only for `rustix::event::poll` on the X11 connection fd; no other API.
+rustix = { workspace = true }

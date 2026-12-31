@@ -134,19 +134,44 @@ Current boundaries:
   the current slot value has no final teardown drop. Sanitizer tests disable
   leak checking for arena-retained allocations; this must not be described as
   leak-free.
-- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d;
-  ADR-0036).** Generated C tracks each drop-bearing environment field, clears
-  its ownership bit when a complete capture moves to a result or local, and
-  drops consumed `UiStateSlot` initializer environments after the freshness
-  branch and `State::with`/`State::update` environments after successful
-  synchronous adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
-  destruction for fresh and skipped initialization, nested `Probe` captures,
-  and early/normal exits. Panic/abort cleanup is exempt per
-  `MEMORY_MODEL.md` §4. Partial moves inside a captured aggregate remain
-  E0920-gated; persistent Handler/hook environments remain runtime-owned until
-  their existing release path. This one-shot cleanup result does not broaden
-  the separately bounded non-Copy `update` support or other State API
-  boundaries below.
+- **P0.3 one-shot State closure environments are cleaned up (Phase 10.5d +
+  Phase 13A-impl-3; ADR-0036, ADR-0049).** Generated C tracks each
+  drop-bearing aggregate environment field at per-leaf static `Field` paths,
+  clears the moved subtree's bits for a static-field capture sub-move (or the
+  capture's complete bits for a whole-capture move), and drops consumed
+  `UiStateSlot` initializer environments after the freshness branch and
+  `State::with`/`State::update` environments after successful synchronous
+  adapter return. O0/O2 ASan/UBSan/LSan regressions assert exact
+  destruction for fresh and skipped initialization, nested static-field
+  capture moves, and early/normal exits. The MIR verifier admits supported
+  capture-rooted static paths into the ordinary consumed-path state machine
+  (sibling disjointness, overlap/read-after-move rejection, branch joins,
+  remainder drop). Reinitialization of a moved capture-rooted path stays
+  fail-closed (`E0913`): the lowering synthesizes no reinit drop for capture
+  roots, and ADR-0049 Decision 4 forbids a divergent capture reinit rule;
+  enabling it requires its own authorization. Panic/abort cleanup is exempt per
+  `MEMORY_MODEL.md` §4. `E0920` remains for capture sub-moves through
+  `Index`, non-environment `Deref`, `VariantField`, user-`Drop` aggregate
+  containers, and borrowed capture roots; persistent Handler/hook
+  environments remain runtime-owned until their existing release path. This
+  one-shot cleanup result does not broaden the separately bounded non-Copy
+  `update` support or other State API boundaries below.
+- **P1.1 static projected reinitialization is verified (Phase 13A-impl-2;
+  ADR-0048; see `reports/PHASE_13_13A_IMPL_2_REPORT.md`).** A static-field
+  write that *covers* a moved path — an identical path (e.g. `holder.name =
+  …` after `let moved = holder.name`) or a whole-local overwrite after a
+  partial move — reinitializes the path: the still-owned remainder is
+  dropped before the store, the per-leaf ownership bits are re-armed, and
+  the new value's leaves drop exactly once at scope exit or async-frame
+  cancellation. The O0/O2 ASan/UBSan/LSan regression checks exact traces
+  for the whole-local overwrite, the in-place leaf reinitialization,
+  sibling use, one-edge reinitialization at a branch join and async-frame
+  cancellation parity. Partial overlaps (a write strictly inside a consumed
+  path, or a projected strict prefix of one), dynamic-index/dereference/
+  `VariantField` shapes, user-`Drop` aggregate containers and read-after-move
+  remain rejected unchanged (`E0913`/`E0915`); branch joins keep the
+  conservative union rule. No dynamic or cross-variant reinitialization is
+  claimed; panic/abort cleanup is exempt per `MEMORY_MODEL.md` §4.
 - **P1.1 static aggregate field moves and remainder cleanup are supported in a
   bounded shape set (Phase 10.5e; ADR-0037; see
   `reports/PHASE_10_5E_REPORT.md`).** Owned struct/tuple roots without a
@@ -168,11 +193,12 @@ Current boundaries:
   sole indexed-loop compatibility exception recognizes the canonical
   `Len`-bounded, zero-initialized, increment-by-one `Vec` loop only for
   non-Copy elements that need no drop glue. It enables no dynamic-index
-  remainder cleanup or general index-overlap reasoning. Reads or writes that
-  overlap a moved static path remain invalid; reassignment does not
-  reinitialize a moved/uninitialized projected path. The bounded old-value
-  replacement contract is separate P1.2 work (see below). Panic/abort cleanup
-  is not claimed.
+  remainder cleanup or general index-overlap reasoning. Reads that overlap a
+  moved static path remain invalid. Writes covering a moved static path (an
+  identical field path, or a whole-local overwrite of a non-`Drop` root) now
+  reinitialize it, per ADR-0048; partial overlaps stay rejected. The bounded
+  old-value replacement contract is separate P1.2 work (see below).
+  Panic/abort cleanup is not claimed.
 - **P1.2 owned reassignment has a bounded normal-execution contract (Phase
   10.5f; ADR-0038; see `reports/PHASE_10_5F_REPORT.md`).** For drop-bearing
   targets, MIR evaluates the RHS once, then emits an old-value drop immediately
@@ -216,18 +242,42 @@ Current boundaries:
   timing and dispatch are driven by the 9B.4 runner, not an open
   erased-closure design question.
 - **The fifth Core debt, the owned-event temporary leak, is closed for
-  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035).**
-  Lowering marks the concrete `Handler::new` callback and registers its
-  drop-needing by-value event parameter with existing scope/drop-flag cleanup.
-  The generated-C reproducer and ignored, observed, and forwarded custom-Drop
-  cases pass with exact output under ASan/UBSan/LSan at O0 and O2. A moved event
-  is not dropped again by the callback. Runtime stale/rejected-dispatch drop
-  glue remains responsible when the adapter is not invoked, and the
+  synchronous generated Handler callbacks (Phase 10.5c P0.2; ADR-0035;
+  mechanism converted to a dispatch-site registry in Phase 13A-impl-4;
+  ADR-0050).** The lowerer keeps an explicit lowerer-only dispatch-site
+  registry (`compiler/nexa-mir/src/lower.rs`) mapping a dispatch-site callee
+  to its closure-argument position; the registry contains exactly one entry
+  today (`ui::Handler::new` → its first callback argument) and is the single
+  place a future by-value erased dispatch site must be added. The owned-transfer
+  rule is unchanged: the registered closure's drop-needing by-value event
+  parameter is recorded as an initialized owned local (owned-at-entry drop
+  flag; onward moves clear the flag) and drops exactly once on normal scope
+  exit. The evidence matrix was extended (two handlers in one function; a
+  mixed Copy and non-Copy event in one component — the Copy parameter is
+  never scope-registered, the non-Copy one is; an ordinary closure nested
+  inside a marked callback whose `Borrow` parameter is never registered; an
+  event forwarded onward through a second `Handler::call`, exactly one drop
+  totals across the chain; the stale/rejected runtime drop path re-run
+  unchanged) with O0/O2 ASan/UBSan/LSan exact-drop assertions; the 10.5c
+  fixture, its `EEE` markers, and every existing assertion are retained.
+  Source-level *expected-type* closure-parameter mode inference in frozen
+  sema/HIR remains **explicitly deferred and not authorized**: no in-tree
+  by-value erased dispatch site exists outside `Handler::call` and
+  `check_typed_call` performs no ownership transfer across closure-typed
+  calls, so a lift would be speculative. **Revisit trigger:** a second
+  by-value erased dispatch site is proposed (e.g. `Handler::new_async` under
+  X-29/`E0603`, or any new runtime API moving values into user closures) —
+  it must add its registry entry, extend the matrix, and update ADR-0050's
+  registry table in the same PR, with a new scoping ADR if sema/HIR mode
+  inference is wanted. Ordinary closure parameters keep `ParamMode::Borrow`
+  (a default, not a fence). Runtime stale/rejected-dispatch drop glue
+  remains responsible when the adapter is not invoked, and the
   handler-environment lifetime remains independent. This closes only the
   successful generated-Handler event-value leak; P0.3 one-shot State closure
-  cleanup was verified separately in Phase 10.5d (ADR-0036). Ordinary closure
-  parameter ownership and general partial-move, reassignment, and
-  argument-ownership work remain separate and gated.
+  cleanup was verified separately in Phase 10.5d (ADR-0036) and Phase
+  13A-impl-3 (ADR-0049). Ordinary closure parameter ownership and general
+  partial-move, reassignment, and argument-ownership work remain separate
+  and gated.
 
 See [Runtime API](../runtime/RUNTIME_API.md) for the operation contract and
 `reports/PHASE_09_9B1E_IMPL_B_REPORT.md` for test evidence and limitations.
@@ -339,6 +389,38 @@ rejected with E0801.
   a component body lowers to `ui::__spawn(__ctx, f)` (ADR-0022). Only
   `ui::spawn` is rewritten. Any other frozen-stage change needs its own record.
 
+## `nxr_async::sleep` suspension (Phase 13C-pending-future impl-1, 2026-12-29)
+
+Implemented in impl-1 (see `reports/PHASE_13_13C_PENDING_FUTURE_IMPL_1_REPORT.md`
+and ADR-0055; design `PHASE_13_13C_PENDING_FUTURE_DESIGN.md`).
+
+- **`nxr_async::sleep(d).await` suspends across turns** under the `nxr-ui` /
+  `nxr-async` profiles. The builtin lowers to a timer await child (MIR
+  `RuntimeOp::Timer`; generated C runtime-private frame via
+  `nx_ui_timer_frame_create`; poll returns PENDING until the monotonic
+  deadline, then READY; `sleep(0)` is READY on the current turn; firing is
+  quantized to pump turns, never before the deadline; cancellation polls the
+  child with `cancelled = true` (READY at once) and the frame drops exactly
+  once — verified under ASan+LSan end to end and at the C ABI). The timer path
+  has **no reactor dependency**. The `nxr-core` profile still rejects
+  `sleep` with E0801. `Handler::new_async`, async blocks, and every other
+  gate are unchanged from 9B.6b.
+- **OQ-UI-20 stays OPEN (deferral ratified, 2026-12-29).** First-class
+  async-state syntax, an implicit async initializer, or a `Future<T>` state
+  payload contract was **not** added. Enum-backed `State<T>` with
+  `Loading` / `Ready(T)` / `Failed(E)` and scoped `ui::spawn` remains the
+  specified, only supported async-state pattern (STATE_MODEL §9). Re-opening
+  requires a future commission with (a) MVP sample evidence that the enum
+  pattern fails a real requirement, (b) a concrete Compact/Pro semantics +
+  grammar proposal via freeze-lift ADRs (STATE_MODEL §9, UI_LANGUAGE §2/§3),
+  and (c) cancellation/error/`ui::run` semantics specified.
+- The 9B.6b "**No Nexa-level pending future**" bullet above is superseded
+  *for the timer path only*; its C-level suspended-cancel evidence and its
+  first-poll/cancellation facts remain accurate for every other await shape.
+  Any other use of "every Nexa-source `await` completes on its first poll"
+  in older documents refers to the pre-impl-1 state and is superseded for
+  `sleep` only.
+
 ## Async state end-to-end and the `State<T>` read fix (Phase 09 9B.6b)
 
 Verified in 9B.6b (see `reports/PHASE_09_9B6B_REPORT.md`): the Nexa-source
@@ -409,6 +491,22 @@ Verified behavior:
   wildcard/partial cleanup. Generated C is run at O0 and O2 under ASan/UBSan
   with LSan enabled; the custom `Probe::drop` counter asserts exactly six drops
   in both matrices.
+- **Phase 13A (13A-impl-1, ADR-0047, 2026-12-27) extended this evidence**
+  with nested and remainder shapes, without changing any gate or the
+  bounded contract: nested enum-in-enum owned matches whose remainders carry
+  a custom-`Drop` `Probe` (binding arm, inner wildcard arm and outer wildcard
+  arm; `Option<Result<Probe, I32>>`), a combined `Result<Option<Probe>>`
+  two-level owned match dropping each level's remainder exactly once, a
+  custom-`Drop` field inside a wildcard remainder of a nested enum
+  (`Option<Result<HolderD, I32>>` with `HolderD { probe: Probe, .. }`, plus the
+  `Option<HolderD>` top-level wildcard), a nested guard whose failure edge
+  preserves the owned scrutinee (success and failure arms both bind `p` and
+  drop it exactly once, `Option<Option<Probe>>`), and a borrowed match whose
+  payload-derived views are used inside the arm with the scrutinee reusable
+  by a later match. All added fixtures run at O0 and O2 under ASan/UBSan with
+  LSan enabled and assert exact `Probe::drop` counts; the pre-existing matrix
+  and its `DDDDDD` assertion are unchanged. See
+  `reports/PHASE_13_13A_IMPL_1_REPORT.md`.
 
 The verified boundary is deliberately narrower than a general move/drop-flag
 system. The new path proof covers statically selected enum-pattern projections;
@@ -513,17 +611,30 @@ full decision ledger (D-1..D-21). What is deliberately **not** claimed:
   (`vendor/text-shaper/README.md`, `vendor/fonts/README.md`).
 - **No platform font stacks.** The MVP 4 stack is the bundled Noto set only;
   hosts must not substitute system fonts for measured text (they would break
-  the parity claim). U+2212 (minus sign) is unmapped in the stack and yields
-  a labelled placeholder glyph, not a substitution; emoji/CJK faces are absent
-  (OQ-TXT-03, TXT-R-08 typed errors).
+  the parity claim). U+2212 (minus sign) is unmapped in the stack; emoji/CJK
+  faces are absent (OQ-TXT-03, TXT-R-08 typed errors).
+  **Surface behaviour verified 2026-12-26 (Phase 12G, per plan §5.6 item 5):**
+  what an uncovered codepoint *does* depends on which surface you are looking
+  at, and the earlier "yields a labelled placeholder glyph" wording was too
+  broad. `nexa preview` / `nexa screenshot` (9C measure → 9E shaping → 10C SVG)
+  reject the text with a typed `UnsupportedCharacter` and write a visible
+  `[structural-error]` document (exit 1) — **no placeholder glyph is drawn** for
+  U+2212, CJK or emoji. The 9D display list *does* carry
+  `Command::TextPlaceholder` (with `TextShapeError::placeholder_label`), but it
+  is emitted when a text node has **no shaped binding**, which is a different
+  condition. The TUI frame writes the string verbatim — logical order, no
+  shaping, so RTL text is *not* reordered there — while the SVG path applies
+  bidi and emits RTL runs in visual order. Evidence:
+  `benchmarks/workloads/i18n/*.nx`,
+  `docs/release/evidence/text_shaper_probe.json` and
+  `reports/PHASE_12_12G_REPORT.md` §9. Nothing here resolves OQ-TXT-03/04/05;
+  NFR-I18N-01 and cross-host parity (NFR-LAY-01) remain unverified.
 - **Line-break tables are shipped pre-generated** (Unicode 15.0.0,
   conformance-verified) because crates.io is unreachable in the build
   environment; the upstream generator was patched std-only
   (`vendor/text-shaper/README.md`, patch 6). A final line without a trailing
   newline counts as its own line (impl decision D-4).
-- **TextField `value` never reaches semantics.** The `State<String>` handle is
-  not read (OQ-RND-05 open; OQ-A11Y-02 decided not-MVP-4) — `value` is always
-  `None` in the Semantics IR, and `TextField` cannot be disabled.
+- **TextField `value` reaches semantics only when the host resolves it.** Per ADR-0051 (2026-12-26, 13C-textfield): the default Semantics IR build still reports `value: None` (nothing reads `State<String>` during scene build/paint — unchanged); hosts that resolve bound slots via `UiRuntime::resolved_text_values` and call `build_semantics_with_values` get `value: Some(s)`. `TextField` still cannot be disabled (OQ-A11Y-02, DECIDED not-MVP-4).
 - **Focus restoration is not implemented.** Focus loss on unmount clears to
   none (OQ-A11Y-03 decision); no nearest-ancestor restoration exists.
 - **No screen-reader verification.** Accessibility behaviours have never been
@@ -637,7 +748,10 @@ never `ui::run` (PREVIEW_ARCHITECTURE §7). Known boundaries:
   no remote/attached-debugger transport.
 - **TUI v1 async, navigation, and animation are empty** in the subset
   manifest; hitting them yields `UnsupportedInPreview` + a placeholder rather
-  than invented behavior.
+  than invented behavior. (13C-animations, 2026-12-26: additive DisplayList
+  v2 transform/opacity commands landed under ADR-0052 — the subset manifest
+  itself is unchanged; `render_frame_annotated` only appends a labelled
+  `[transition: …]` footer when the caller opts in.)
 - **Mock clock is a logical counter and mock randomness is a seeded LCG** by
   design (determinism §6); wall-clock and system entropy never enter outputs.
 - **Event payload dialect** is the preview's v1 JSON record codec; typed event
@@ -672,7 +786,9 @@ The SVG preview (`tools/nexa-preview/src/svg.rs`, `nexa preview … --device/
   placeholders rather than disappearing.
 - **10B limitation preserved:** keyed `view for` remains unlowerable
   (E0913, frozen MIR-lowering gap) — the SVG pipeline does not work around
-  it; lists render through the documented fixed-children route.
+  it; lists render through the documented fixed-children route. Static
+  nested `<g>` projections of v2 transition scopes are available since
+  ADR-0052 (13C-animations); no animation playback is claimed.
 
 ## Phase 10 10D screenshot command (Workstream 4)
 
@@ -984,3 +1100,212 @@ unsupported surfaces are enumerated in
   workspace test total is unrecoverable (no logs retained); the 11F
   1,178/112 → 1,205/117 delta stands as recorded. Two files share the
   number ADR-0035 — always cite full filenames.
+
+## Phase 12D Addendum (2026-12-26): `OQ-PKG-02` resolved by PD-13
+
+- **`OQ-PKG-02` is RESOLVED** (release owner, PD-13) —
+  `docs/release/PHASE_12_DECISIONS.md` §PD-13. `nexa.lock` v2 locks **all**
+  optional dependencies unconditionally (Cargo model), so the lockfile is
+  invariant across feature selection; toggling `--features` must never change
+  `nexa.lock` nor trip `--locked` drift (`E0816`). Target-specific `cfg(...)`
+  gating is unchanged. This supersedes the "`OQ-PKG-02` … remains explicitly
+  **OPEN**" wording in the Phase 11D/11E sections above, which stay as
+  written because they record the Phase 11 state at the time.
+  Implementation evidence (pre/post-fix tests) is in
+  `reports/PHASE_12_12D_REPORT.md`.
+- **Preserved boundaries (unchanged):** no public registry service
+  (`OQ-REG-01`/`OQ-REG-02` stay OPEN), local `file://`/loopback fixtures
+  only, no remote publishing. Resolving `OQ-PKG-02` does **not** widen the
+  package-manager support claim.
+- **`OQ-PKG-01`, `OQ-PLG-01`** status is unaffected by this addendum.
+
+## Phase 12D Addendum (2026-12-26): parser recursion depth (F-12D-04)
+
+- **Unbounded nesting depth in the frozen front end.** `compiler/nexa-parser`
+  has no nesting-depth limit, so a crafted or machine-generated expression with
+  a few hundred nested parentheses overflows the stack and **aborts** the
+  process (`fatal runtime error: stack overflow`) instead of reporting a
+  diagnostic. Measured on a debug build: aborts above ~128 levels of `(` on a
+  2 MiB stack and above ~512 levels on an 8 MiB stack (≈1 KB of source). The
+  JSON parser in the same tree bounds nesting at `MAX_DEPTH = 64`; the Nexa
+  front end does not.
+  Severity **Medium** (availability only: abort, no memory unsafety, no data
+  corruption, and no Nexa service compiles untrusted source — PD-1 source-only).
+  Fix requires a depth counter + diagnostic inside the **frozen** parser, i.e. a
+  freeze-lift ADR under `PD-11`. Owner: **12E**. Evidence and the exact
+  reproducer: `reports/PHASE_12_12D_REPORT.md` §7.4.
+- **Not a supported attack surface, not a mitigation.** This entry records a
+  known robustness gap; it is not a licence to feed `nexa` hostile input, and
+  no claim that the front end is fuzz-hardened is made anywhere.
+- **Owner decision (PD-14, 2026-12-26): severity stays Medium.** The release
+  owner reviewed F-12D-04 in 12E and retained Medium: no memory unsafety, no
+  data corruption, no soundness impact, and the front end stays frozen under
+  PD-11. 12D keeps `PASSED_WITH_DOCUMENTED_LIMITATIONS`; 12E-2 remains
+  BLOCKED.
+  **The failure is an abort, not a diagnostic.** Re-measured in 12E on the
+  1.97.0 debug build, `nexa check` on a 600-deep, 2,000-deep or 5,000-deep
+  nested expression exits **134** (SIGABRT) with `fatal runtime error: stack
+  overflow, aborting` and **no** diagnostic. Any statement that the front end
+  "rejects deep nesting gracefully" is wrong for this build and has been
+  withdrawn (`PHASE_12_DECISIONS.md` PD-14).
+  **Escalation trigger:** reclassify to **High** and re-status 12D as
+  `BLOCKED-PD-3` if an abort becomes reachable from non-crafted input (a
+  formatter/build/LSP path re-parsing accepted source), if the failure turns
+  into silent acceptance or a wrong result, if any soundness impact appears,
+  or if it becomes a denial of service on a supported long-running surface.
+  **Revisit when:** PD-11 is revisited, or any trigger above is observed.
+
+## Phase 12H Addendum (2026-12-26): release-readiness limitations
+
+- **Android emulator gate flakiness (`A-12G-07`).** The `android-9g.yml`
+  API 35 `Canvas pixels + 9D input` job failed once in six 12G observations
+  (`dcb8123`, run `51967486188`) on an injected-`Enter` focus race while the
+  app's own layout/semantics/pixel assertions passed in the same job. The
+  exact required change is recorded in `reports/PHASE_12_12G_REPORT.md`
+  §7.4 (wait for `NEXA_UI_OK` + `dumpsys window` focus check before
+  injecting `keyevent 66`, bounded retry; **never relax the
+  `outcome=dispatched` assertion**). Not fixed; the job is **not** to be
+  treated as device evidence regardless (PD-9). Input dispatch on real
+  devices remains unverified everywhere.
+- **`unsafe` inventory is enforced, but 16 crates are not lint-gated
+  (`F-12D-03`).** (Updated in-place 2026-12-28, 13B-impl-1:) 37 crates
+  scanned (79 `unsafe {` blocks, 1 `unsafe fn`, 4 `unsafe impl`,
+  12 `extern "C"` items; 97 sites). 16 crates have no crate-level
+  `forbid`/`deny(unsafe_code)`. All 16 currently contain **zero** `unsafe`
+  sites, and CI's inventory gate fails on any unbaselined `unsafe`, so this
+  is prospective risk only — recorded for the next cycle, not a current
+  defect. `runtime/nexa-reactor` (Phase 13B) is the fourth audited carve-out
+  and is explicitly lint-tracked as `allow` with its sites dispositioned
+  (`UNSAFE_INVENTORY.md`), so it does not join the unlint-gated 16.
+- **`unsafe`-heavy FFI crates are not fuzzed (`F-12D-06`).**
+  `runtime/nexa-tls` and `runtime/nexa-db` are reviewed but not fuzzed;
+  cargo-fuzz/nightly is unavailable in this environment. Evidence against
+  memory errors today is review + ASan/UBSan-generated-C harnesses only.
+- **`deny.toml` carries two bounded `unmaintained` ignores** (rustybuzz
+  `RUSTSEC-2026-0206`, ttf-parser `RUSTSEC-2026-0192`), expiry **2027-12-25**,
+  reviewed 2026-12-26 — no vulnerability attached, per-advisory-id scoping,
+  vendored pins, upgrade path recorded (`harfrust`/`skrifa`). `cargo deny`
+  itself fails after the expiry date; the re-review is forced, not optional.
+- **Performance targets marked `not declarable`/`UNMEASURED` stay that way.**
+  The Phase 12F measurements were taken on the labelled substitute profile
+  `SB-2C4G` (PD-12); no `HW-DEV-LOW`, `HW-DEV-STD`, `HW-SRV-SMALL` or
+  `HW-MOB-LOW` target is declared met. Row 6's 10k-LOC workload does not
+  exist (in-tree total 1,416 lines); incremental `nexa build` shows no
+  measurable speed-up (§5.3 row 7 of the 12F report); the repository has no
+  `wrk`-style external HTTP load generator (12F §5.2, handoff H-5). See
+  `docs/release/PERFORMANCE_REPORT.md` §3–§4.
+- **Hardware-label correction (H-2, 12H).**
+  `docs/specification/PERFORMANCE_TARGETS.md` §2 previously marked
+  `HW-DEV-LOW` as "matches current sandbox … Yes"; corrected 2026-12-26 —
+  the sandbox is `SB-2C4G`, never `HW-DEV-LOW`.
+- **No standing CI secret-scan job (W11-G2); no benchmark trend gate
+  (W11-G1); no dedicated named conformance job (W11-G3).** Recorded with
+  dispositions in `reports/PHASE_12_12H_REPORT.md` §5.3; none of the three
+  blocks a source-only RC verdict; all three are post-RC owner actions.
+- **Independent (second-host) reproducible rebuild (R3) is not met** and is
+  unverifiable in this environment; same-host two-build equality is the
+  evidence that exists (see `docs/release/REPRODUCIBLE_BUILDS.md` §10).
+- **Branch protection on `main` is unverifiable from this token (403/[])** —
+  recorded, owner action required (`reports/PHASE_12_12H_REPORT.md` §5.2/§5.3
+  W11-G4). No claim that required checks protect `main` is made.
+- **A source-only RC is not a signed, published, or binary release (PD-1,
+  PD-6).** No release artifact, checksum manifest of a *published* release,
+  provenance attestation, or public registry entry exists or is claimed.
+  The decision itself is recorded in `reports/PHASE_12_REPORT.md`.
+
+## Phase 13A Closure Addendum (2026-12-26): `E0910` on user `impl Drop` in UI source files
+
+- **New open finding (owner-recorded; do NOT fix in 13A closure).** A user
+  `impl Drop for <Type>` declared inside a UI source file (one that contains
+  a `pub component`) fails MIR verification with **`E0910` ("MIR function
+  `drop` has no basic blocks")** — the generated `drop` shim reaches the MIR
+  verifier without a body. The identical `impl Drop` in a plain (component-free)
+  module compiles and is exercised by the Phase 10.5c ownership fixtures.
+  No `.nx` file in-tree combines `pub component` with a user `impl Drop`
+  (grep-verified 2026-12-26), so the combination was unexercised until the
+  13A-impl-4 matrix work ran into it as a fixture-design blocker
+  (`reports/PHASE_13_13A_IMPL_4_REPORT.md` §3.2). This is not an
+  ownership-semantics defect of any 13A change; the 13A mechanism changes
+  (registry, matrix) are orthogonal.
+- **Severity / impact.** Robustness/ergonomics gap with no known soundness
+  impact: valid programs that declare `impl Drop` in UI source files are
+  rejected outright with an internal-flavored `E0910` instead of compiling or
+  receiving a proper diagnostic. No memory-safety claim is affected; nothing
+  ships in 13A relying on this combination.
+- **Owner action (future fix session).** A future session must determine the
+  correct behavior (most plausible: a proper sema/HIR diagnostic rejecting or
+  supporting user `impl Drop` in UI source files, or a fix in HIR lowering of
+  the drop shim for UI modules), verify with a fixture that combines
+  `pub component` + `impl Drop` (the 13A-impl-4 fixture is a ready-made
+  reproducer), and land it behind its own commission. Until then:
+  **do not declare a user `impl Drop` in a UI source file**; the mixed
+  Copy/non-Copy dispatch-site matrix in `native_tests.rs` uses a
+  String-payload event instead.
+- **Recorded per owner decision at the 13A closure (2026-12-26). Out of 13A
+  scope; not fixed here; not claimed fixed.**
+
+## Phase 13D impl-1 addendum (2026-12-30): unsafe inventory bookkeeping (PD-40/PD-41/PD-42)
+
+- **Unsafe cap is 104/38 (PD-40, owner-ratified).** `runtime/nxr-web` exports 7 ABI symbols (`#[unsafe(no_mangle)] pub extern "C" fn nxr_web_*`) for the wasm pull boundary; the repository scanner counts FFI export definitions as `extern_c` sites, exactly as it counts the 5 JNI export symbols in `runtime/nexa-ui-android`. The 7 sites are baselined as FFI exports (`bounded`, `accepted`, PD-41). **Zero new unsafe operations** — no `unsafe` blocks/fns/impls in `nxr-web`, which keeps the PD-43 scoped exception (`#![deny(unsafe_code)]` + per-site `#[allow(unsafe_code)]` on the 7 FFI export sites — not `#![forbid(unsafe_code)]`); the workspace `unsafe_code = "forbid"` lint is unchanged.
+- **OQ-INV-01 (DEFERRED, unresolved, non-blocking).** The scanner cannot distinguish FFI export definitions from `extern "C" {}` import declarations; both count as `extern_c` sites. Separating them (a distinct `ffi_export` kind) would reclassify existing baselined JNI records and move the cap below 97/37 — recorded as a potential future audit-tool improvement with its own ADR and commission; not done in 13D-impl-1 or impl-2; no gate is weakened meanwhile (`unsafe_inventory.py --check` enforces the baseline).
+- **97/37 references in earlier Phase-13 documents are historical** (PD-36 wording, design §2.5/§6/§9, ADR-0058 clause 5, ADR-0059 clause 9) and are superseded by PD-40; see the dated errata in ADR-0058/ADR-0059 and the design doc. This addendum is additive; nothing was removed.
+
+
+## Phase 13D impl-2 addendum (2026-12-30): web text subset (Latin/Greek/Cyrillic, LTR) — complex scripts are placeholders by contract
+
+- **Web text is limited to the v0.1 supported subset** (ADR-0060 amendment): scripts Latin/Greek/Cyrillic, `ltr`, bidi level 0, and the closed codepoint list pinned in the painter tests (printable ASCII, Latin-1/Ext-A/Ext-B letters, Greek, Cyrillic, and U+2013/2014/2018/2019/201C/201D/2026). **Combining marks are not admitted in v0.1** (decomposed sequences render as placeholders; precomposed forms render). Arabic, Hebrew, Devanagari, Thai, BiDi/RTL paragraphs, emoji and CJK **render as a visible labelled placeholder** (reason `web-unsupported-script`) plus a counted diagnostic — never a substitute glyph, never tofu (RND-INV-11); OQ-TXT-03 unchanged.
+- **Glyph positions are engine-computed; the painter never measures** (`measureText` is never called; any measurement fed to layout is a defect). Ligature clusters draw the full cluster string; face loading is per-artifact from the embedded faces with Web Crypto `SHA-256` verification; absent/unknown faces refuse the frame (10.5i posture).
+- **No cross-engine drift guarantee is made** beyond "positions/advances are engine-computed": fonts rasterize with platform AA and may differ visually across browsers/OS; no pixel-parity claim exists (PD-38; pixel smoke asserts only deterministic placeholder/UA-token pixels, never glyph shapes).
+- **Compact/Pro twin equivalence for the web fixtures is deferred to 13D-impl-3** (ADR-0058 clause 9, accepted): the wasm fixture path has no source-surface dimension; nothing is claimed for impl-2.
+
+## Phase 13D impl-3 addendum (2026-12-30): web input path — DOM native leaves are overlays; four event kinds; no IME
+
+- **Cap is 106/38 (PD-44, owner-ratified 2026-12-30).** `runtime/nxr-web` exports 9 ABI symbols (`#[unsafe(no_mangle)] pub extern "C" fn nxr_web_*`) for the wasm pull boundary — the 7 from PD-40/PD-41 plus `nxr_web_event_reserve` and `nxr_web_dispatch_event` (13D-impl-3 `dispatch_event` boundary). Both new sites are baselined as FFI exports (`bounded`, `accepted`, PD-44). **Zero new unsafe operations** — both sites are ABI export symbols with safe bodies; the workspace `unsafe_code = "forbid"` lint is unchanged; `runtime/nxr-web` keeps the PD-43 scoped exception; the scanner is unchanged.
+- **The web input set is still the four UI-2027 kinds** (`Click`, `TextEdit`, `Submit`, `Focus`). Keyboard is limited to `Tab`/`Shift-Tab` (focus preorder from the derived focusable order), `Enter`/`Space` (dispatches `Click` at the engine rect centre of the focused node iff it has `on_click`), and that is all — **`Escape` is deliberately unmapped** (no back semantics on web). Viewport scrolling/gestures/hover/pointer-move remain unmodelled (OQ-RND-07); there is **no IME policy and no raw keydown text assembly** — `TextEdit` flows only from the native-leaf proxy.
+- **DOM native leaves are host-owned overlays, not engine-painted pixels** (`native_slots: false` preserved in the capability table, by design). v0.1 supports exactly the `text_input` kind: an uncontrolled `<input>` absolutely positioned at the engine rect in integer px, never content-resized (the engine owns geometry; RND-R-11). Proxy establishment failure aborts the frame with a hard diagnostic (fail-closed); any other `slot_kind` renders a labelled placeholder plus a counted `native_slot_unsupported` diagnostic — never silently dropped.
+- **The artifact carries no secrecy signal in v0.1.** The verify host hint `secret` (default false) renders `<input type="password">`; there is no engine/artifact change. Secret inputs are otherwise fully in scope for the proxy.
+- **`now_ms` (rAF-floored) never feeds geometry.** The route-transition `AnimationClock` wiring is not part of impl-3; the committed v2 route-transition fixture pins `now_ms = 100` at build time. Scripted-clock determinism is asserted by replay goldens; no wall clock exists in the pipeline.
+- **Event staging is bounded** (64 KiB thread-local buffer); oversize or empty events are refused with outcome code 6 — never a trap, never a partial read.
+- **Compact/Pro twin equivalence for the web fixture set is discharged at the codegen layer** (committed v11 `Counter` pair, 13C practice; the wasm fixture path has no source-surface dimension). Nothing beyond STATE_MODEL §12 trace equality is claimed for the web fixtures.
+
+## Phase 13D impl-4 addendum (2026-12-30): web renderer a11y projection — additive ARIA shadow layer; no SR verification; no parity
+
+- **No screen-reader verification was performed** (no NVDA/VoiceOver/TalkBack session on any host); the web a11y projection is asserted **structurally only** — Leg A recording-DOM assertions and CI pixel-smoke structural markers; aural output is never observed, asserted, or claimed (PD-38 posture unchanged). OQ-A11Y-05 unchanged.
+- **No accessibility parity** with Android/TalkBack or any platform a11y behaviour (design §5/§17); the projection is a host-side shadow of the engine Semantics IR (`docs/ui/WEB_RENDERER.md`, impl-4), additive and owned by the web track; NFR-A11Y-01 wording unchanged; `OQ-A11Y-*` untouched.
+- **Live regions are not in v0.1** — `checked`/`expanded`/`busy` are always `null` in the artifact and no announce vocabulary exists or is invented (`aria-live`/`role="status"`/`role="alert"` are never emitted).
+- **Headings always project `aria-level="1"`** (the v1 role vocabulary has no level concept; A11Y §3.2/§3.5).
+- **The ARIA shadow layer is host-owned, not engine-painted** (`native_slots: false` preserved in the capability table); the canvas carries `aria-hidden="true"`; the hidden layer carries one element per semantic node (except `text_input`, see below) with `aria-hidden="false"` and visually-hidden styles — a parallel semantics surface, not a second UI.
+- **`text_input` nodes are embodied by the DOM `<input>` proxy**, not by a layer element (the proxy is the host's textbox: implicit `role="textbox"`, synced `aria-label`/`aria-disabled`/`tabindex`); a visually-hidden duplicate textbox would be an unusable duplicate focus stop. The hidden layer omits `text_input` nodes; every other semantic node gets exactly one layer element.
+- **Focus sync is round-trip, never a steal**: the artifact's `focused` node drives DOM `focus()` (on the proxy for `text_input`, else on the layer element); a DOM `blur` mirrors back as `Focus{focused:false}` only when the latest artifact still marks that node focused — synthetic blurs caused by the sync itself are ignored (the host updates its held artifact before applying DOM focus); focus restoration on unmount remains unimplemented (engine clears focus to none). Tab order equals the engine `focus_order` preorder via `tabindex = focus_order + 1` in the verify host (positive tabindex inside a closed widget; not a general-web pattern).
+
+## Phase 13F impl-1 addendum (2026-12-31): desktop renderer first slice — Linux/X11 only; software framebuffer; a11y non-claim
+
+- **Linux/X11 only (v0.1).** The desktop renderer targets Linux with X11 (MIT-SHM deferred; `XPutImage` present path). Wayland is a documented, gated follow-up and is **never** claimed; macOS and Windows are explicitly `planned`-only; nothing about them is implemented or verified. Window decorations are WM-owned (non-claim; the app draws no chrome). 24/32-bit TrueColor required (else startup error naming the depth; fail-closed).
+- **Software rendering only; no GPU claim.** The framebuffer is a CPU `Vec<u8>`; there is no EGL/OpenGL/Vulkan/WebGL path in 13F and none is planned in v0.1. No performance, latency, or comparative figure exists (13H deferred).
+- **Text is NOT implemented at 13F-impl-1.** (Resolved at 13F-impl-2 — see the impl-2 addendum below; this line records the impl-1 state.)
+- **No AT-SPI/ATK projection (documented non-claim, owner-ratified F6).** Linux screen readers cannot see the window in v0.1; the CI smoke verifies only keyboard-operability *structural* paths (focus order/activation) via scripted input when impl-3 lands; no SR behavior, no announcement, no Orca/at-spi2 participation is claimed, tested, or implied. Restoration requires a separate commission + ADR.
+- **The headless CI leg is Xvfb (display-less), Nexa CI only** (PD-47). The Xvfb leg is **never** allowed to run with `continue-on-error`; if it cannot provision, the 13F display gate is recorded UNMET (PASSED_WITH_DOCUMENTED_LIMITATIONS), not green.
+- **The committed golden pins this build on this runner only** (FNV-1a of the RGBA dump); it is not evidence of pixel parity, cross-distro rendering, or text correctness of any kind.
+- **Input path, resize handling beyond relayout, and pointer dispatch are impl-3** — nothing about keyboard/mouse/resize is claimed at impl-1.
+- **Unsafe cap: 106 sites / 39 scanned crates** (PD-44 site cap unchanged, Δ0; `runtime/nexa-desktop` added to the scan with **0** sites — `UNSAFE_INVENTORY.md` regenerated; the "38" in PD-44 refers to the ratification-time crate set, which grew by one zero-site crate).
+- **Native leaves:** v0.1 desktop paints labelled placeholders for `PresentNativeLeaf` (engine-owned fallback posture); no OS-native widget embedding exists in 13F v0.1.
+
+## Phase 13F impl-2 addendum (2026-12-31): text slice — swash coverage for the closed subset; placeholder otherwise; still no parity claim
+
+- **Text rasterization exists, bounded.** `DrawText` rasterizes engine-shaped runs via vendored swash 0.2.11 (outline coverage, `.hint(false)`, integer pen positions; no re-shaping, no substitution — TXT-R-03) for the **closed Latin/Greek/Cyrillic LTR subset only** (`Latn`/`Grek`/`Cyrl`, bidi level 0, base_dir Ltr, closed codepoint set). Everything else — Arabic, Hebrew, Devanagari, Thai, CJK, emoji, RTL/BiDi mixes — paints the visible labelled placeholder + `desktop-unsupported-script` diagnostic and the frame proceeds (RND-INV-11). No complex-script, BiDi, shaping-feature, or substitution claim of any kind.
+- **No pixel or text-rasterization parity** vs Android/web/any host is claimed (ADR-0063): anti-aliasing coverage differs by rasterizer; only pen positions agree by construction.
+- **Face identity is sha256-gated at startup** (ADR-0063 §5): drift in any of the ten bundled faces vs the committed `vendor/fonts/noto` record refuses the start. The gate is build-time-constant bytes (`include_bytes!`), so drift means the committed faces changed without updating the record.
+- **Hinting posture:** `.hint(false)` (no grid fit, no hinting-program execution). No hinting/autohinting quality bar is claimed; `metrics_id` is unchanged (shaping is unchanged).
+- **Golden regenerated** at impl-2 (FNV-1a64 `c23f0e9c79cdf1ee`); it pins this build on this runner only — not parity evidence of any kind.
+- **Marker changed** (`placeholders=5 → 2`; text ink now present): `NEXA_DESKTOP_OK nodes=6 dl_cmds=7 text_cmds=4 placeholders=2 focus_cmds=1 sema_diags=0`.
+
+## Phase 13F impl-4 addendum (2026-12-31): desktop renderer closure — normative doc, parity claims split (construction vs measurement), a11y non-claim restated
+
+- **No AT-SPI/ATK projection (documented non-claim, owner-ratified F6).** Linux screen readers cannot see the window in v0.1; keyboard operability is **smoke-observed only** (headless dispatch tests + the scripted CI scenario); no SR behavior, no announcement, no Orca/at-spi2 participation is claimed, tested, or implied. Restoration requires a separate commission + ADR.
+- **No accessibility parity** with Android/TalkBack or the web/ARIA projection (design §9/§14); the desktop host owns no a11y surface at all in v0.1; NFR-A11Y-01 wording unchanged; `OQ-A11Y-*` untouched.
+- **No pixel or text-rasterization parity** vs Android/web/any host (ADR-0063 §8; design §14): anti-aliasing coverage differs by rasterizer; only pen positions agree by construction.
+- **Layout-geometry identity vs other hosts is a construction claim, not a measurement** — no shared Android↔desktop artifact corpus was commissioned (design F14 deferred; identical to the 13D/D5/D6 handling). The committed golden (`c23f0e9c79cdf1ee`) pins this build's bytes on the CI runner only; cross-distro/cross-WM rendering is not claimed.
+- **MIT-SHM remains deferred** (core `XPutImage` only; PD-45 item 3); Wayland is a documented, gated follow-up and is **never** claimed; macOS and Windows are `planned`-only; window decorations are WM-owned (the app draws no chrome).
+- **Input v0.1 is core-protocol only** — no XInput2 raw events, no XIM/IME/compose, no clipboard (`PRIMARY`/`CLIPBOARD`), no wheel/scroll dispatch (OQ-RND-07), no hover dispatch; `Escape` unmapped; TextField editing is engine-owned, LTR only, with no selection/clipboard/IME.
+- **Native leaves**: v0.1 paints labelled placeholders for `PresentNativeLeaf`; **no OS-native widget embedding exists** (the engine-owned `TextField` is the only native-leaf posture; three mechanisms across hosts, one semantic contract, zero pixel equality). No performance or frame-time figure exists (13H deferred).
+- **The 13F sub-phase is closed at impl-4; Phase 13 is not closed.** `docs/ui/DESKTOP_RENDERER.md` (impl-4) is normative for the crate; the closure audit is `reports/PHASE_13_13F_REPORT.md`. 13G/13H/13I/13J remain uncommissioned; 13E remains BLOCKED-resource (PD-9) and 13C impl-3/impl-4 remain deferred (PD-31); PR #49 is owner-only; `v0.1.0-rc.1` unmoved.

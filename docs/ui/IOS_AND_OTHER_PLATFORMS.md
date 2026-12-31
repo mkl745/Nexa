@@ -50,6 +50,8 @@ A future iOS (or desktop/web) target preserves parity **by construction**:
 - **Navigation & animation:** Runs the identical 9F `NavStack` and integer-permille
   `AnimationClock` driven by `CADisplayLink` / `requestAnimationFrame` timestamps; no
   `UIView.animate`, `UINavigationController`, or CSS transitions may drive geometry/timing.
+  DisplayList v2 transform/opacity tracks the same rule (ADR-0052): rotation, scale,
+  and platform animation delegates remain out of contract; translation scopes only.
 
 ## 4. Desktop & Web Renderer Feasibility
 

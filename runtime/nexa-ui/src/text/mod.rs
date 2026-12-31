@@ -13,7 +13,7 @@
 
 mod fonts;
 mod sha256;
-mod shaped;
+pub(crate) mod shaped;
 mod typography;
 
 pub use fonts::{BundledFace, FONT_COUNT, FontLoadError, FontSlot, FontStack};
@@ -297,6 +297,7 @@ impl TextPipeline {
                 baseline: Lu::ZERO,
                 line_count: 0,
                 lines: Vec::new(),
+                size_lu: role_metrics.size_lu,
             });
         }
 
@@ -363,6 +364,7 @@ impl TextPipeline {
             baseline: first_baseline,
             line_count,
             lines,
+            size_lu: role_metrics.size_lu,
         })
     }
 
@@ -526,6 +528,7 @@ impl TextPipeline {
                     continue;
                 }
                 let origin_x = pen_x;
+                let span = piece_range.clone();
                 let (glyphs, run_advance) =
                     self.shape_piece(text, piece_range, piece, run_level, size, origin_x)?;
                 if glyphs.is_empty() && run_advance == 0 {
@@ -538,6 +541,7 @@ impl TextPipeline {
                     level: run_level,
                     glyphs,
                     advance: Lu::from_raw(run_advance),
+                    span,
                 });
             }
         }

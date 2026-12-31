@@ -860,6 +860,16 @@ pub enum RuntimeOp {
     /// Unsupported profile runtime feature (e.g. `nxr-async`, `nxr-sys`).
     /// Retained in MIR for inspection; rejected in `core` codegen with `E0801`.
     UnsupportedProfile { feature: String, symbol: String },
+    /// `Duration::from_millis(U64) -> Duration` (std::time). ADR-0055
+    /// (13C-pending-future-impl-1): the opaque `Duration` ADT carries its
+    /// millisecond payload in its single `u64` field (see
+    /// `lower::mono_adt`); the value is copied, never dropped.
+    DurationFromMillis,
+    /// `nxr_async::sleep(Duration) -> Future<()>` — ADR-0055. Suspending
+    /// await child: a timer future driven by the pump deadline; the call
+    /// site stores a `{ poll, drop, frame, out, size }` shell whose `frame`
+    /// is runtime-allocated by `nx_ui_timer_frame_create`.
+    Timer,
 
     // -- UI runtime ops (docs/ui/UI_LANGUAGE.md §9.3; C ABI in
     //    runtime/nexa-ui/nxr_ui.h) ----------------------------------------
@@ -910,6 +920,12 @@ pub enum RuntimeOp {
     /// `ui::Handler::new(closure)` (rule H) → `nx_ui_handler_new_erased`;
     /// args = `[closure]`, dest = `Handler<E>`.
     UiHandlerNew,
+    /// `ui::Handler::new_async(closure)` (rule H, async form; ADR-0056,
+    /// 13C-pending-future-impl-2) → `nx_ui_handler_new_erased_async`;
+    /// args = `[closure]`, dest = `Handler<E>`. The closure must return
+    /// `Future<()>`; on event fire the erased entry spawns the frame on
+    /// the owning instance's task scope instead of calling inline.
+    UiHandlerNewAsync,
     /// `handler.call(event)` invokes the erased adapter synchronously;
     /// args = `[&handler, event]`, with `event` identifying its concrete ABI type.
     UiHandlerCall { event: MirTyId },

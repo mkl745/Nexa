@@ -37,7 +37,13 @@ Primary source metadata queried directly from GitHub API (`https://api.github.co
 ## 3. Formal Decision & Boundary
 
 1. **Decision (`OQ-PKG-01` implementation gate CLEARED):** Do **NOT** add upstream `pubgrub`, `version-ranges`, or any external crates.io package to root `Cargo.toml` or `vendor/`. Implement a **clean-room, zero-`unsafe`, zero-external-dependency CDCL PubGrub SemVer solver** in `compiler/nexa-pkg` (`MIT OR Apache-2.0`) following the published PubGrub algorithm specification (Natalie Weizenbaum, Dart `pub` PubGrub specification; incompatibility-driven unit propagation, conflict resolution, backjumping, and derivation-tree conflict explanations) without copying MPL-2.0 source code.
-2. **Preserved OPEN Questions:** `OQ-PKG-02` (universal vs active-closure optional dependency lockfile policy) remains **explicitly OPEN**. No public registry service is created or authorized.
+2. **Question status (updated 2026-12-26, Phase 12D):** `OQ-PKG-02`
+   (universal vs active-closure optional dependency lockfile policy) was
+   **RESOLVED by PD-13** — `nexa.lock` locks all optional dependencies
+   unconditionally (Cargo model), invariant across feature selection
+   (`docs/release/PHASE_12_DECISIONS.md`). This document's original text
+   recorded it as OPEN at review time; the review itself is unchanged. No
+   public registry service is created or authorized.
 
 ---
 

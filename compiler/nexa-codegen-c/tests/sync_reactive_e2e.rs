@@ -136,11 +136,16 @@ fn emit_server_c(tag: &str, nx_source: &str) -> String {
 /// Same pipeline as [`emit_server_c`]; returns the rendered diagnostics when
 /// C emission fails (the Q1 gate reports here).
 fn emit_server_result(tag: &str, nx_source: &str) -> Result<String, Vec<String>> {
+    emit_with_surface(tag, nx_source, Surface::Mixed)
+}
+
+/// Same pipeline as [`emit_server_result`] with an explicit source surface.
+fn emit_with_surface(tag: &str, nx_source: &str, surface: Surface) -> Result<String, Vec<String>> {
     let dir = tmp_dir(&format!("emit_{tag}"));
     let obj = dir.join("out.o");
     let mut sources = SourceMap::new();
     let file = sources.add_file(PathBuf::from(format!("{tag}.nx")), nx_source.to_string());
-    let parsed = parse(file, nx_source, Surface::Mixed);
+    let parsed = parse(file, nx_source, surface);
     assert!(!parsed.diagnostics.has_errors(), "{:?}", parsed.diagnostics);
     let analysis = analyze_full(
         vec![SourceUnit {
@@ -149,7 +154,7 @@ fn emit_server_result(tag: &str, nx_source: &str) -> Result<String, Vec<String>>
             program: parsed.program,
         }],
         &mut sources,
-        Surface::Mixed,
+        surface,
     );
     assert!(
         !analysis.diagnostics.has_errors(),
@@ -1397,4 +1402,75 @@ pub component Host() {
     assert_eq!(markers(&f[2]), vec!["R:Titled"], "{stdout}");
     assert!(tree_at(&f, 3).contains("filled"), "{stdout}");
     assert!(tree_at(&f, 3).contains("Text(text: 2"), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------
+// 13D-impl-3 — Compact/Pro twin pin for the committed V-11 Counter pair
+// (ADR-0058 amendment §6; STATE_MODEL §12 trace equality; mirrors the
+// canonical-HIR byte-identity pin `compact_and_pro_v11_counter_lower_to_identical_canonical_hir`
+// at the C driver layer).
+// ---------------------------------------------------------------------------
+
+/// The committed V-11 `Counter` fixture pair (Compact + Pro surfaces) must
+/// produce the same runtime trace for the same scripted pump
+/// (`+`, `reset`, `+`). Handler ids are masked by `frames()`; everything
+/// else is byte-compared.
+#[test]
+fn v11_counter_compact_and_pro_traces_are_equivalent() {
+    fn root_for(tag: &str, surface: Surface, call: &str) -> String {
+        let source = fixture(&format!("v11_counter_{tag}.nx"));
+        let c = emit_with_surface(&format!("v11_{tag}"), &source, surface)
+            .unwrap_or_else(|diags| panic!("emit failed for {tag}:\n{}", diags.join("\n")));
+        let root = format!(
+            r#"
+static int32_t g_v11_start = 0;
+static uint64_t render_root(nx_ui_component_id ctx, void *env) {{
+    (void)env;
+    printf("R:counter\n");
+    nx_str label = {{ (const uint8_t *)"Counter", 7u }};
+    return nx_u_Counter(ctx, label, {call});
+}}
+"#
+        );
+        driver(&c, "", &steps(), &root, RUN_NX_UI_RUN)
+    }
+
+    fn steps() -> [Step; 3] {
+        [("+", false, -1), ("reset", false, -1), ("+", false, -1)]
+    }
+
+    // Both surfaces lower `start` to `borrow I32` (UI_LANGUAGE §9.3.8): the
+    // scalar travels by address in both; the difference is surface syntax
+    // only (Compact elides the `borrow` keyword).
+    let compact_src = root_for("compact", Surface::Compact, "&g_v11_start");
+    let pro_src = root_for("pro", Surface::Pro, "&g_v11_start");
+
+    let compact_out = run_ok("v11_compact_e2e", &compact_src);
+    let pro_out = run_ok("v11_pro_e2e", &pro_src);
+
+    let compact_frames = frames(&compact_out);
+    let pro_frames = frames(&pro_out);
+    assert_eq!(compact_frames.len(), 4, "{compact_out}");
+    assert_eq!(
+        compact_frames, pro_frames,
+        "Compact and Pro V-11 Counter diverge under the same pump\ncompact:\n{compact_out}\npro:\n{pro_out}"
+    );
+    assert_eq!(
+        markers(&compact_frames[0]),
+        vec!["R:counter"],
+        "{compact_out}"
+    );
+    // Conditional reset button appears once and disappears again with state.
+    assert!(
+        !tree_at(&compact_frames, 0).contains("reset"),
+        "{compact_out}"
+    );
+    assert!(
+        tree_at(&compact_frames, 1).contains("reset"),
+        "{compact_out}"
+    );
+    assert!(
+        !tree_at(&compact_frames, 2).contains("reset"),
+        "{compact_out}"
+    );
 }

@@ -34,6 +34,27 @@ fn open_fds() -> Option<usize> {
         .map(|entries| entries.count())
 }
 
+/// Request count for the bounded leak soak.
+///
+/// The default keeps CI fast and identical to the original test. A longer
+/// bounded run for release evidence (Phase 12E, `PHASE_12_EXTENDED`-style soak
+/// recording) sets `NEXA_SOAK_REQUESTS`, e.g. `NEXA_SOAK_REQUESTS=20000
+/// cargo test -p nexa-http --test reliability
+/// file_descriptors_and_threads_do_not_leak_across_a_thousand_requests`.
+/// The cap keeps an accidental huge value from turning a test into a hang; an
+/// unparsable value is ignored rather than silently reducing coverage.
+fn soak_requests() -> usize {
+    const DEFAULT: usize = 1000;
+    const CAP: usize = 200_000;
+    match std::env::var("NEXA_SOAK_REQUESTS") {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(value) if value > 0 => value.min(CAP),
+            _ => DEFAULT,
+        },
+        Err(_) => DEFAULT,
+    }
+}
+
 /// Thread count of this process (Linux).
 fn thread_count() -> Option<usize> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -320,28 +341,34 @@ fn file_descriptors_and_threads_do_not_leak_across_a_thousand_requests() {
     let fds_before = open_fds();
     let threads_before = thread_count();
 
-    for _ in 0..1000 {
+    let requests = soak_requests();
+    for _ in 0..requests {
         let response = client.get(addr, "/json").expect("request");
         assert_eq!(response.status, Status::OK);
     }
-
     let fds_after = open_fds();
     let threads_after = thread_count();
+    eprintln!(
+        "soak: requests={} warmup=20 total={} fds={fds_before:?}->{fds_after:?} threads={threads_before:?}->{threads_after:?}",
+        requests,
+        requests + 20
+    );
+
     let stats = server.stats();
-    assert_eq!(stats.requests, 1020);
-    assert_eq!(stats.completed, 1020);
+    assert_eq!(stats.requests as usize, requests + 20);
+    assert_eq!(stats.completed as usize, requests + 20);
     assert_eq!(stats.in_flight, 0);
 
     if let (Some(before), Some(after)) = (fds_before, fds_after) {
         assert!(
             after <= before + 8,
-            "descriptor leak: {before} -> {after} after 1000 requests"
+            "descriptor leak: {before} -> {after} after {requests} requests"
         );
     }
     if let (Some(before), Some(after)) = (threads_before, threads_after) {
         assert!(
             after <= before + 2,
-            "thread leak: {before} -> {after} after 1000 requests"
+            "thread leak: {before} -> {after} after {requests} requests"
         );
     }
     server.shutdown();

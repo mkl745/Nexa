@@ -5,7 +5,7 @@
 //! exclusively through [`UiRuntime::event_dispatch`] (RND-R-07).
 
 use crate::layout::{Lu, NodeId, Rect};
-use crate::render::display_list::DisplayList;
+use crate::render::display_list::{Command, DisplayList};
 use crate::render::renderer::{DensityRatio, px_to_lu};
 use crate::render::scene::{Scene, SceneNode};
 use crate::{Context, Event, Key, UiRuntime};
@@ -61,6 +61,10 @@ pub enum DispatchOutcome {
     DroppedDisabled(NodeId),
     /// No target or target unmounted / absent handler (no-op).
     NoOp,
+    /// The bound `State<String>` could not be written (ADR-0051
+    /// pre-dispatch step); handler NOT invoked. Indicates a stale or
+    /// corruptive bound handle — a fail-closed drop, not a silent success.
+    ValueNotWritten(NodeId),
 }
 
 /// Returns true if `(x, y)` lies inside `[r.x, r.x+r.w) × [r.y, r.y+r.h)`.
@@ -99,8 +103,15 @@ pub fn hit_test_px(
 /// hit where they are painted.
 #[must_use]
 pub fn hit_test(display_list: &DisplayList, scene: &Scene, x: Lu, y: Lu) -> HitOutcome {
-    for cmd in display_list.commands.iter().rev() {
+    for (index, cmd) in display_list.commands.iter().enumerate().rev() {
         let id = cmd.node();
+        // v2 (ADR-0052): inverse-map the cumulative translation scopes that
+        // enclose this command so a node translated by a route-transition
+        // PushTransform is hit at its painted position. v1 lists carry no
+        // scope commands, so this is a no-op there.
+        let (vx, vy) = inverse_offset(display_list, index);
+        let x = Lu::from_raw(x.raw().saturating_sub(vx));
+        let y = Lu::from_raw(y.raw().saturating_sub(vy));
         let Some(node) = scene.find(id) else {
             continue;
         };
@@ -121,6 +132,42 @@ pub fn hit_test(display_list: &DisplayList, scene: &Scene, x: Lu, y: Lu) -> HitO
         return HitOutcome::Target(node.id.clone());
     }
     HitOutcome::None
+}
+
+/// Cumulative translation offset (in LU) enclosing command `index`.
+///
+/// Paint order is canonical, so the enclosing scope of command `i` is the
+/// matching `PushTransform`s before `i` minus any closed by a `PopTransform`
+/// before `i` (LIFO). Nested scopes saturate-add. Opacity scopes are
+/// hit-transparent and do not affect this mapping.
+fn inverse_offset(display_list: &DisplayList, index: usize) -> (i32, i32) {
+    let mut stack: Vec<(i32, i32)> = Vec::new();
+    for cmd in display_list.commands.iter().take(index + 1) {
+        match cmd {
+            Command::PushTransform {
+                offset_x_lu,
+                offset_y_lu,
+                ..
+            } => stack.push((*offset_x_lu, *offset_y_lu)),
+            Command::PopTransform { .. } => {
+                let _ = stack.pop();
+            }
+            _ => {}
+        }
+    }
+    // The scope enclosing command `index` is the set of still-open scopes
+    // at that point, i.e. `stack` minus the scope opened by `index` itself
+    // when `index` is a PopTransform (it is popped already above).
+    let mut x: i64 = 0;
+    let mut y: i64 = 0;
+    for (sx, sy) in stack {
+        x = x.saturating_add(i64::from(sx));
+        y = y.saturating_add(i64::from(sy));
+    }
+    (
+        x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    )
 }
 
 /// Reconstruct a [`Context`] from a committed [`NodeId`].
@@ -167,6 +214,7 @@ pub fn dispatch_input(
     display_list: &DisplayList,
     input: NormalizedInput,
 ) -> DispatchOutcome {
+    let mut text_edit_value: Option<String> = None;
     let (target_id, kind, payload) = match input {
         NormalizedInput::Click { x, y } => match hit_test(display_list, scene, x, y) {
             HitOutcome::Target(id) => (id, "on_click", Vec::new()),
@@ -177,6 +225,7 @@ pub fn dispatch_input(
             let Some(id) = target else {
                 return DispatchOutcome::NoOp;
             };
+            text_edit_value = Some(new_value.clone());
             (id, "on_input", new_value.into_bytes())
         }
         NormalizedInput::Submit { target } => {
@@ -205,10 +254,45 @@ pub fn dispatch_input(
         return DispatchOutcome::NoOp;
     };
 
+    // ADR-0051 pre-dispatch step (write-then-dispatch): if the committed
+    // target is a bound `TextField` (`value: PropValue::State`), write the
+    // full new text into the bound slot *before* the handler runs. The
+    // handler is NOT invoked when the write fails.
+    if let Some(new_value) = text_edit_value
+        && let Some(value_handle) = bound_state_handle(runtime, &target_id)
+        && let Err(_error) = runtime.textfield_value_write(value_handle, &new_value)
+    {
+        return DispatchOutcome::ValueNotWritten(target_id);
+    }
+
     let ev = Event::make(target_ctx, kind, payload, None);
     if runtime.event_dispatch(ev) {
         DispatchOutcome::Dispatched(target_id)
     } else {
         DispatchOutcome::NoOp
     }
+}
+
+/// Find the committed node's bound `State<String>` handle for `target_id`
+/// (ADR-0051): `Some(handle)` when the committed target exists and its
+/// `value` property is `PropValue::State(h)`.
+fn bound_state_handle(runtime: &UiRuntime, target_id: &NodeId) -> Option<crate::Handle> {
+    let root = runtime.tree_root()?;
+    let mut stack: Vec<&crate::Node> = vec![root];
+    while let Some(node) = stack.pop() {
+        if crate::layout::NodeId::from_context(&node.ctx) == *target_id {
+            return node
+                .props
+                .iter()
+                .find(|(name, _)| name == "value")
+                .and_then(|(_, value)| match value {
+                    crate::PropValue::State(handle) => Some(*handle),
+                    _ => None,
+                });
+        }
+        for child in &node.children {
+            stack.push(child);
+        }
+    }
+    None
 }

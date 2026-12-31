@@ -1,0 +1,42 @@
+[package]
+name = "skrifa"
+version = "0.50.0"
+description = "Metadata reader and glyph scaler for OpenType fonts."
+readme = "README.md"
+categories = ["text-processing", "parsing", "graphics"]
+
+rust-version = "1.85"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/googlefonts/fontations"
+
+[package.metadata.docs.rs]
+# To build locally:
+# RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
+all-features = true
+
+[features]
+default = ["std", "autohint_shaping"]
+std = ["read-fonts/std"]
+# Enables extended shaping support for the autohinter. Enabled by default.
+# This exists as a feature because shaping support is "best effort" and
+# we want the ability to disable it for testing against FreeType.
+autohint_shaping = []
+# Does nothing. The cubic outlines it once enabled are now always read.
+spec_next = ["read-fonts/spec_next"]
+libm = ["dep:core_maths", "read-fonts/libm"]
+# Maps characters to the glyphs of Type 1 and standalone CFF fonts through
+# their glyph names, as FreeType does, at the cost of the Adobe Glyph List's
+# size. Without it those fonts map no characters, so the automatic hinter
+# finds no blue zones in them.
+agl = ["read-fonts/agl"]
+# Support for Adobe Type 1 fonts, including glyph-name Unicode mapping.
+type1 = ["agl", "read-fonts/type1"]
+
+[dependencies]
+smallvec = { path = "../text-shaper/smallvec", version = "1.13.2", default-features = false, features = ["const_generics", "union"] }
+read-fonts = { path = "../read-fonts", version = "0.47.0", default-features = false }
+core_maths = { path = "../text-shaper/core_maths", version = "0.1.1", optional = true }
+bytemuck = { path = "../text-shaper/bytemuck", version = "1.23.2" }
+yoke = { path = "../yoke", version = "0.8.4", features = ["derive"] }
+once_cell = { path = "../once_cell", version = "1.21.4", default-features = false, features = ["alloc", "race"] }

@@ -1,0 +1,9 @@
+use ui::{Text, Column};
+
+pub component Screen() {
+    view {
+        Column(gap: 8.0) {
+            Text(text: "rocket 🚀 nex a")
+        }
+    }
+}

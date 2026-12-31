@@ -97,3 +97,13 @@ in provenance, and a visible placeholder in the frame.
 - On-screen host rendering of Scene/DisplayList, screenshots, SVG (10C), web
   viewer, Studio, hot-reload (OQ-PRV-03), and native-execution sandbox claims
   are out of scope (ADR-0031/0033).
+
+## Transition annotation (ADR-0052, 2026-12-26)
+
+`render_frame_annotated` accepts an optional caller-supplied transition
+annotation (e.g. `Some("slide-horizontal p=500")`) and appends exactly one
+`[transition: …]` footer line marked `(static projection, not animated)`.
+`render_frame` (unchanged signature) is byte-identical to pre-v2 output;
+passing `None` to `render_frame_annotated` is byte-identical too. The TUI
+preview remains a Node-tree projection — v2 DisplayList composition is not
+browsed here.

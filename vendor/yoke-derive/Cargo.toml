@@ -1,0 +1,29 @@
+# This file is part of ICU4X. For terms of use, please see the file
+# called LICENSE at the top level of the ICU4X source tree
+# (online at: https://github.com/unicode-org/icu4x/blob/main/LICENSE ).
+
+[package]
+name = "yoke-derive"
+description = "Custom derive for the yoke crate"
+version = "0.8.4"
+categories = ["data-structures", "memory-management", "caching", "no-std"]
+keywords = ["macros", "derive", "zero-copy", "serialization", "self-referential"]
+authors = ["Manish Goregaokar <manishsmail@gmail.com>"]
+
+edition = "2021"
+license = "Unicode-3.0"
+repository = "https://github.com/unicode-org/icu4x"
+rust-version = "1.82"
+
+[package.metadata.workspaces]
+independent = true
+
+[lib]
+proc-macro = true
+path = "src/lib.rs"
+
+[dependencies]
+proc-macro2 = { path = "../proc-macro2", version = "1.0.113" }
+quote = { path = "../quote", version = "1.0.47" }
+syn = { path = "../syn", version = "3.0.14", features = ["fold", "visit"] }
+synstructure = { path = "../synstructure", version = "0.14.0" }

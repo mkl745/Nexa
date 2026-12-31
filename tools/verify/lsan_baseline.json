@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "compiler/nexa-codegen-c/tests/get_clone_wiring.rs",
+      "reason": "State::get_clone component fixtures run against process-lifetime UI state arenas, so LSan would report the arena rather than an ownership defect. ASan/UBSan stay enabled, and the direct C harness asserts independent clone lifetimes and exact drops explicitly."
+    },
+    {
+      "file": "compiler/nexa-codegen-c/tests/state_noncopy_runtime.rs",
+      "reason": "UiStateSlot storage is process-lifetime byte storage without slot teardown (KNOWN_LIMITATIONS 'Arena lifetime and teardown'), so LSan reports retained slots rather than a missed drop. ASan/UBSan stay enabled and the same fixtures assert exact drop counters, which is what catches a missed or doubled drop here."
+    }
+  ]
+}

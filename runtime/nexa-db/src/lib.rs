@@ -41,8 +41,17 @@
 // `conn.rs`. `Cargo.toml` sets `unsafe_code = "allow"` for this crate only; every
 // other runtime crate keeps `forbid`.
 
+// Phase 12D hardening: `unsafe` lives in exactly two modules (`ffi` — the
+// mechanical SQLite C declarations, and `conn` — the wrappers that uphold the
+// pointer-ownership invariants). Everything else in this crate is denied
+// `unsafe` so a new block cannot appear unnoticed; the inventory gate
+// (`tools/security/unsafe_inventory.py --check`) tracks every site.
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
 pub mod conn;
 pub mod error;
+#[allow(unsafe_code)]
 pub mod ffi;
 pub mod migrate;
 pub mod pool;

@@ -13,9 +13,21 @@ workspace = true
 default = []
 # TLS transport for the server and client (requires nexa-tls/OpenSSL 3).
 tls = ["dep:nexa-tls"]
+# WebSocket server (RFC 6455), opt-in; orthogonal to `tls` (`--features tls,ws`).
+# The `Sec-WebSocket-Accept` hash uses an in-tree safe-Rust SHA-1 (PD-25);
+# no OpenSSL is required for `ws` alone.
+ws = []
+# HTTP reactor transport (opt-in; ADR-0053 / Phase 13B-impl-4). Requires
+# nexa-reactor (Linux epoll). Off by default; thread-per-connection stays
+# the default transport (PD-19). Not enabled in CI (PD-21; impl-5).
+reactor = ["dep:nexa-reactor"]
 
 [dependencies]
 nexa-runtime-core = { workspace = true }
 nexa-async = { workspace = true }
 nexa-net = { workspace = true }
 nexa-tls = { workspace = true, optional = true }
+nexa-reactor = { workspace = true, optional = true }
+
+[dev-dependencies]
+nexa-tls = { workspace = true }

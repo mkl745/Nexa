@@ -1,6 +1,6 @@
 # ADR-0019: Async I/O policy — task-level concurrency only, all I/O blocking
 
-- **Status:** Accepted
+- **Status:** **Superseded by [ADR-0053](ADR-0053-async-reactor-tls-websocket.md) (13B; 2026-12-30, recorded via PD-28 / 13B-impl-5).** The policy in this document (task-level concurrency only, all I/O blocking) no longer holds for the Phase 13B scope: ADR-0053 permits an opt-in readiness reactor (Linux epoll; kqueue design-only/unverified per PD-17) alongside a mandatory blocking fallback (default unchanged, PD-19). This document is retained for the record; it is not deleted. All other Phase 08/09/10/12 policies are unaffected by that supersession.
 - **Date:** 2026-12-17
 - **Related:** ADR-0011 (concurrency model), ADR-0016 §1 (no reactor in Phase 08),
   ADR-0018 §1 (thread-per-connection, measured envelope), ADR-0006 (profiles)

@@ -796,7 +796,7 @@ Questions this document leaves with their owners and does **not** touch: OQ-LAY-
 48 dp touch target), OQ-LAY-10–14, OQ-UI-20/21, 9B.1g, and the Core debts. OQ-LAY-07 is
 resolved **only** for the parts this document owns (§7, §13.2); any maximum-lines,
 truncation, or justification addition stays open with OQ-LAY-04/OQ-LAY-07. OQ-RND-04 (native
-leaf set), OQ-RND-05 (TextField value), OQ-RND-07 (scroll offset), and OQ-RND-10 (image
+leaf set), OQ-RND-05 (TextField value — resolved 2026-12-26 by ADR-0051), OQ-RND-07 (scroll offset), and OQ-RND-10 (image
 assets) remain open and are cross-referenced by OQ-GFX-03.
 
 ---

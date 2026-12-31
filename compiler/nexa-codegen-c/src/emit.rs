@@ -205,6 +205,32 @@ impl<'a> CEmitter<'a> {
                             ),
                         );
                     }
+                    // ADR-0055 (13C-pending-future-impl-1): the timer-sleep
+                    // path must never lower to core artifacts — core keeps
+                    // rejecting `nxr_async::sleep` with E0801.
+                    TerminatorKind::Call {
+                        func: Callee::Runtime(RuntimeOp::Timer),
+                        ..
+                    } if !async_supported => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            "`nxr_async::sleep` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                        );
+                    }
+                    // ADR-0056 (13C-pending-future-impl-2): the async
+                    // handler path must never lower to core artifacts —
+                    // core keeps rejecting `Handler::new_async` with E0801.
+                    TerminatorKind::Call {
+                        func: Callee::Runtime(RuntimeOp::UiHandlerNewAsync),
+                        ..
+                    } if !async_supported => {
+                        self.err(
+                            E_UNSUPPORTED_PROFILE,
+                            term.span,
+                            "`Handler::new_async` requires runtime profile `nxr-async`, which is not available in Phase 05 (`nxr-core` only)",
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -729,6 +755,78 @@ impl<'a> CEmitter<'a> {
                 )
             };
             let _ = writeln!(body, "    (void){call};");
+            let _ = writeln!(body, "}}");
+            self.helpers.push_str(&body);
+        }
+        let drop = if self.types().needs_drop(closure_ty) {
+            self.drop_fn_name(closure_ty)
+        } else {
+            "NULL".to_string()
+        };
+        Some((adapter, drop))
+    }
+
+    /// Emits the erased spawn adapter for one async rule-H handler closure
+    /// and returns its adapter name plus the optional environment dropper.
+    /// The adapter is invoked at event time with the runtime-owned
+    /// environment copy, the event payload pointer and the owning component
+    /// instance's context; it constructs the handler's future (call the
+    /// rule-H closure with the event by value) and spawns it on the
+    /// instance's task scope — never inline (ADR-0056, PD-33).
+    fn ui_async_handler_glue(
+        &mut self,
+        closure_ty: MirTyId,
+        span: Span,
+    ) -> Option<(String, String)> {
+        let cid = match *self.types().get(closure_ty) {
+            MirTy::Closure(cid) => cid,
+            _ => {
+                self.err(
+                    E_CODEGEN,
+                    span,
+                    "expected a closure value for Handler::new_async",
+                );
+                return None;
+            }
+        };
+        let cl = self.types().closure(cid).clone();
+        if cl.param_tys.len() != 1 || !matches!(self.types().get(cl.ret_ty), MirTy::Future(_)) {
+            self.err(
+                E_CODEGEN,
+                span,
+                "Handler::new_async closure must have one event parameter and return a future",
+            );
+            return None;
+        }
+        let event_ty = cl.param_tys[0];
+        let event_c_ty = self.c_ty(event_ty);
+        let fut_c = self.c_ty(cl.ret_ty);
+        let fname = self.program.functions[cl.call_fn.0 as usize]
+            .mangled_name
+            .clone();
+        let adapter = format!("_nx_handler_spawn_async_{}", cid.0);
+        if self.emitted_helpers.insert(adapter.clone()) {
+            let mut body = String::new();
+            let _ = writeln!(
+                body,
+                "static void {adapter}(void *env, void *event_ptr, size_t event_size, uint64_t instance_ctx) {{"
+            );
+            let _ = writeln!(body, "    (void)event_size;");
+            let call = if cl.env_fields.is_empty() {
+                let _ = writeln!(body, "    (void)env;");
+                format!("{fname}(*({event_c_ty} *)event_ptr)")
+            } else {
+                format!(
+                    "{fname}((nx_cl_{} *)env, *({event_c_ty} *)event_ptr)",
+                    cid.0
+                )
+            };
+            let _ = writeln!(body, "    {fut_c} _fut = {call};");
+            let _ = writeln!(
+                body,
+                "    nx_ui_spawn(instance_ctx, _fut.poll, _fut.drop, _fut.frame, _fut.size);"
+            );
+            let _ = writeln!(body, "    nx_free(_fut.frame);");
             let _ = writeln!(body, "}}");
             self.helpers.push_str(&body);
         }
@@ -1710,7 +1808,14 @@ impl<'a> CEmitter<'a> {
             }
             for (i, f) in cl.env_fields.iter().enumerate() {
                 if self.types().needs_drop(f.ty) {
-                    let _ = writeln!(self.out, "    bool _owned{i};");
+                    if let Some(leaves) = self.capture_decomposable_leaves(f.ty) {
+                        for leaf in &leaves {
+                            let name = Self::capture_leaf_flag_name(i, leaf);
+                            let _ = writeln!(self.out, "    bool {name};");
+                        }
+                    } else {
+                        let _ = writeln!(self.out, "    bool _owned{i};");
+                    }
                 }
             }
         }
@@ -1845,11 +1950,27 @@ impl<'a> CEmitter<'a> {
             MirTy::Closure(cid) => {
                 let cl = self.types().closure(cid).clone();
                 for (i, f) in cl.env_fields.iter().enumerate() {
-                    if self.types().needs_drop(f.ty) {
+                    if !self.types().needs_drop(f.ty) {
+                        continue;
+                    }
+                    if let Some(leaves) = self.capture_decomposable_leaves(f.ty) {
+                        // Declaration order; only still-owned leaves are
+                        // destroyed — the per-leaf bits stay exact.
+                        for leaf in &leaves {
+                            let flag = Self::capture_leaf_flag_name(i, leaf);
+                            let env = "(*p)";
+                            let access = Self::capture_leaf_access(env, i, &leaf.path);
+                            let _ = writeln!(self.out, "    if (p->{flag}) {{");
+                            let _ = writeln!(self.out, "        p->{flag} = false;");
+                            let _ =
+                                writeln!(self.out, "        nx_drop_{}(&({access}));", leaf.ty.0);
+                            let _ = writeln!(self.out, "    }}");
+                        }
+                    } else {
                         let _ = writeln!(self.out, "    if (p->_owned{i}) {{");
                         let _ = writeln!(self.out, "        p->_owned{i} = false;");
                         let _ = writeln!(self.out, "        nx_drop_{}(&p->f{i});", f.ty.0);
-                        self.out.push_str("    }\n");
+                        let _ = writeln!(self.out, "    }}");
                     }
                 }
             }
@@ -2436,6 +2557,231 @@ impl<'a> CEmitter<'a> {
         place
     }
 
+    /// ADR-0049: a captured field whose type is a decomposable aggregate
+    /// (tuple or struct without user-defined `Drop`) gets one ownership bit
+    /// per drop-bearing leaf, instead of a single `._owned{i}` bit. Returns
+    /// the leaves (in declaration order) for such captures, or `None` for
+    /// captures that keep the single whole-capture bit.
+    fn capture_decomposable_leaves(&self, ty: MirTyId) -> Option<Vec<PartialDropLeaf>> {
+        let decomposable = match self.types().get(ty) {
+            MirTy::Tuple(_) => true,
+            MirTy::Adt(adt_id) => {
+                let adt = self.types().adt(*adt_id);
+                adt.kind == AdtKind::Struct && adt.drop_fn.is_none()
+            }
+            _ => false,
+        };
+        if !decomposable {
+            return None;
+        }
+        let leaves = self.partial_drop_leaves(ty);
+        (!leaves.is_empty()).then_some(leaves)
+    }
+
+    fn capture_leaf_flag_name(capture: usize, leaf: &PartialDropLeaf) -> String {
+        let suffix = leaf
+            .path
+            .iter()
+            .map(|(index, _)| format!("f{index}"))
+            .collect::<Vec<_>>()
+            .join("_");
+        format!("_owned{capture}_{suffix}")
+    }
+
+    fn capture_leaf_access(
+        env_expr: &str,
+        capture: usize,
+        leaf_path: &[(usize, MirTyId)],
+    ) -> String {
+        let mut access = format!("({env_expr}).f{capture}");
+        for &(index, _) in leaf_path {
+            access = format!("({access}).f{index}");
+        }
+        access
+    }
+
+    /// The shared static struct/tuple walk (mirrors the MIR verifier's
+    /// `static_field_path_ok`): every projection must be a static `Field`
+    /// whose declared type matches, and every strict container must be a
+    /// tuple or a struct without user-defined `Drop`.
+    fn static_field_path_ok(
+        types: &MirTypeArena,
+        start_ty: MirTyId,
+        projections: &[Projection],
+    ) -> bool {
+        let mut current = start_ty;
+        for projection in projections {
+            let Projection::Field(index, declared_ty) = projection else {
+                return false;
+            };
+            let field_ty = match types.try_get(current) {
+                Some(MirTy::Tuple(fields)) => fields.get(*index).copied(),
+                Some(MirTy::Adt(adt_id)) => types.try_adt(*adt_id).and_then(|adt| {
+                    (adt.kind == AdtKind::Struct && adt.drop_fn.is_none())
+                        .then(|| adt.fields.get(*index).map(|field| field.ty))
+                        .flatten()
+                }),
+                _ => None,
+            };
+            if field_ty != Some(*declared_ty) {
+                return false;
+            }
+            current = *declared_ty;
+        }
+        true
+    }
+
+    /// ADR-0049 (mirrors the verifier's `capture_static_move_is_supported`):
+    /// whether a capture-rooted place's projections after
+    /// `Deref Field capture` are all static struct/tuple `Field`s with no
+    /// user-defined `Drop` in any strict container.
+    fn capture_static_submove_supported(
+        &self,
+        cid: ClosureId,
+        field: usize,
+        place: &Place,
+    ) -> bool {
+        if place.projections.len() < 3 {
+            return false;
+        }
+        let Some(capture_ty) = self
+            .types()
+            .closure(cid)
+            .env_fields
+            .get(field)
+            .map(|env_field| env_field.ty)
+        else {
+            return false;
+        };
+        Self::static_field_path_ok(self.types(), capture_ty, &place.projections[2..])
+    }
+
+    /// The static `Field` projection indices of `projections`, or `None` if
+    /// any projection is dynamic, a dereference or a `VariantField`.
+    fn capture_static_sub_path(projections: &[Projection]) -> Option<Vec<usize>> {
+        projections
+            .iter()
+            .map(|projection| match projection {
+                Projection::Field(index, _) => Some(*index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Emit leaf-bit clears for `leaves` of capture `field` whose leaf path
+    /// starts with `prefix`, in declaration order, rooted at the environment
+    /// expression `env`. `prefix` is empty for a complete-capture move.
+    fn emit_capture_leaf_flags_cleared_for(
+        &mut self,
+        env: &str,
+        cid: ClosureId,
+        field: usize,
+        prefix: &[usize],
+    ) {
+        let capture_ty = match self
+            .types()
+            .closure(cid)
+            .env_fields
+            .get(field)
+            .map(|env_field| env_field.ty)
+        {
+            Some(capture_ty) => capture_ty,
+            None => return,
+        };
+        if let Some(leaves) = self.capture_decomposable_leaves(capture_ty) {
+            for leaf in &leaves {
+                let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+                if !leaf_path.starts_with(prefix) {
+                    continue;
+                }
+                let name = Self::capture_leaf_flag_name(field, leaf);
+                let _ = writeln!(self.out, "    ({env}).{name} = false;");
+            }
+        } else if prefix.is_empty() {
+            let _ = writeln!(self.out, "    ({env})._owned{field} = false;");
+        }
+    }
+
+    /// Emit leaf-bit sets for `leaves` of capture `field` whose leaf path
+    /// starts with `prefix`, in declaration order, rooted at the environment
+    /// expression `env`.
+    fn emit_capture_leaf_flags_initialized_for_write(
+        &mut self,
+        env: &str,
+        cid: ClosureId,
+        field: usize,
+        prefix: &[usize],
+    ) {
+        let capture_ty = match self
+            .types()
+            .closure(cid)
+            .env_fields
+            .get(field)
+            .map(|env_field| env_field.ty)
+        {
+            Some(capture_ty) => capture_ty,
+            None => return,
+        };
+        if let Some(leaves) = self.capture_decomposable_leaves(capture_ty) {
+            for leaf in &leaves {
+                let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+                if !leaf_path.starts_with(prefix) {
+                    continue;
+                }
+                let name = Self::capture_leaf_flag_name(field, leaf);
+                let _ = writeln!(self.out, "    ({env}).{name} = true;");
+            }
+        } else if prefix.is_empty() {
+            let _ = writeln!(self.out, "    ({env})._owned{field} = true;");
+        }
+    }
+
+    /// Emit the still-owned-leaf drops for capture `field` under `prefix`,
+    /// flag-guarded, in declaration order, rooted at the environment
+    /// expression `env`. ADR-0048 Decision 4(a) analogue for capture leaves.
+    fn emit_capture_drop_leaves_prefix(
+        &mut self,
+        env: &str,
+        cid: ClosureId,
+        field: usize,
+        prefix: &[usize],
+        indent: &str,
+    ) {
+        let capture_ty = match self
+            .types()
+            .closure(cid)
+            .env_fields
+            .get(field)
+            .map(|env_field| env_field.ty)
+        {
+            Some(capture_ty) => capture_ty,
+            None => return,
+        };
+        if let Some(leaves) = self.capture_decomposable_leaves(capture_ty) {
+            for leaf in &leaves {
+                let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+                if !leaf_path.starts_with(prefix) {
+                    continue;
+                }
+                let flag = Self::capture_leaf_flag_name(field, leaf);
+                let access = Self::capture_leaf_access(env, field, &leaf.path);
+                let _ = writeln!(self.out, "{indent}if (({env}).{flag}) {{");
+                let _ = writeln!(self.out, "{indent}    ({env}).{flag} = false;");
+                let _ = writeln!(self.out, "{indent}    nx_drop_{}(&({access}));", leaf.ty.0);
+                let _ = writeln!(self.out, "{indent}}}");
+            }
+        } else if prefix.is_empty() {
+            let _ = writeln!(self.out, "{indent}if (({env})._owned{field}) {{");
+            let _ = writeln!(self.out, "{indent}    ({env})._owned{field} = false;");
+            let _ = writeln!(
+                self.out,
+                "{indent}    nx_drop_{}(&(({env}).f{field}));",
+                capture_ty.0
+            );
+            let _ = writeln!(self.out, "{indent}}}");
+        }
+    }
+
     fn is_take_parameter(f: &MirFn, local: LocalId) -> bool {
         let index = local.0 as usize;
         index > 0
@@ -2571,14 +2917,33 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    fn emit_partial_drop_leaves(
+    /// Static `Field` projection indices of a place, or `None` when any
+    /// projection is dynamic, a dereference or a `VariantField`. A local
+    /// place yields the empty prefix.
+    fn static_field_prefix(place: &Place) -> Option<Vec<usize>> {
+        let mut prefix = Vec::with_capacity(place.projections.len());
+        for projection in &place.projections {
+            match projection {
+                Projection::Field(index, _) => prefix.push(*index),
+                _ => return None,
+            }
+        }
+        Some(prefix)
+    }
+
+    fn emit_partial_drop_leaves_prefix(
         &mut self,
         f: &MirFn,
         local: LocalId,
         leaves: &[PartialDropLeaf],
         indent: &str,
+        prefix: &[usize],
     ) {
         for leaf in leaves {
+            let leaf_path: Vec<usize> = leaf.path.iter().map(|(index, _)| *index).collect();
+            if !leaf_path.starts_with(prefix) {
+                continue;
+            }
             let flag = self.partial_drop_flag_expr(f, local, leaf);
             let place = Self::partial_drop_leaf_place(local, leaf);
             let value = self.emit_place(f, &place);
@@ -2587,6 +2952,16 @@ impl<'a> CEmitter<'a> {
             let _ = writeln!(self.out, "{indent}    {flag} = false;");
             let _ = writeln!(self.out, "{indent}}}");
         }
+    }
+
+    fn emit_partial_drop_leaves(
+        &mut self,
+        f: &MirFn,
+        local: LocalId,
+        leaves: &[PartialDropLeaf],
+        indent: &str,
+    ) {
+        self.emit_partial_drop_leaves_prefix(f, local, leaves, indent, &[]);
     }
 
     fn emit_fn_def(&mut self, f: &MirFn) {
@@ -2628,14 +3003,39 @@ impl<'a> CEmitter<'a> {
         match &stmt.kind {
             StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
             StatementKind::Drop(place) => {
-                if place.is_local()
-                    && let Some(leaves) = self
-                        .partial_drop_roots
-                        .get(&f.id)
-                        .and_then(|roots| roots.get(&place.local))
-                        .cloned()
+                let roots = self
+                    .partial_drop_roots
+                    .get(&f.id)
+                    .and_then(|roots| roots.get(&place.local))
+                    .cloned();
+                if let Some(leaves) = roots
+                    && let Some(prefix) = Self::static_field_prefix(place)
                 {
-                    self.emit_partial_drop_leaves(f, place.local, &leaves, "    ");
+                    // Flag-aware: only the still-owned leaves under the path
+                    // are destroyed, in declaration order. A moved leaf (or a
+                    // path already cleared by the P1.2 drop) is a no-op.
+                    self.emit_partial_drop_leaves_prefix(f, place.local, &leaves, "    ", &prefix);
+                } else if let Some((cid, field, _, env_place)) =
+                    self.closure_capture_move_target(f, place)
+                    && let Some(prefix) = place
+                        .projections
+                        .get(2..)
+                        .and_then(Self::capture_static_sub_path)
+                {
+                    // ADR-0049: a capture-rooted Drop destroys only the
+                    // still-owned leaves under the path, in declaration
+                    // order; moved leaves are skipped by the leaf bits.
+                    let env = self.emit_place(f, &env_place);
+                    self.emit_capture_drop_leaves_prefix(&env, cid, field, &prefix, "    ");
+                } else if self.closure_capture_move_target(f, place).is_some() {
+                    // Unsupported capture-root path (Index/Deref/VariantField
+                    // below the capture): keep the fail-closed diagnostic
+                    // instead of a wholesale aggregate drop.
+                    self.err(
+                        E_CODEGEN,
+                        f.span,
+                        "E0920: partial moves from a closure-environment capture remain unsupported; move the complete captured value instead (Core drop-flag limitation)".to_string(),
+                    );
                 } else if let Ok(pty) = place_ty(self.types(), f, place)
                     && self.types().needs_drop(pty)
                 {
@@ -2647,8 +3047,40 @@ impl<'a> CEmitter<'a> {
             StatementKind::Assign(place, rv) => {
                 let lhs = self.emit_place(f, place);
                 let rhs = self.emit_rvalue(f, rv, stmt.span);
+                // ADR-0048 Decision 4(a): drop the still-owned leaves of the
+                // written path before the store, in declaration (§4) order.
+                // The P1.2 old-value `Drop` immediately before the write has
+                // already cleared those bits in the common case; bits are
+                // re-checked here so the compound case stays exact.
+                if let Some(leaves) = self
+                    .partial_drop_roots
+                    .get(&f.id)
+                    .and_then(|roots| roots.get(&place.local))
+                    .cloned()
+                    && let Some(prefix) = Self::static_field_prefix(place)
+                {
+                    self.emit_partial_drop_leaves_prefix(f, place.local, &leaves, "    ", &prefix);
+                }
+                // ADR-0049 Decision 4 (ADR-0048 analogue): a capture-rooted
+                // static write drops the still-owned capture leaves of the
+                // written path before the store, in declaration order.
+                let capture_target = self
+                    .closure_capture_move_target(f, place)
+                    .map(|(cid, field, _, env_place)| (cid, field, self.emit_place(f, &env_place)));
+                if let Some((cid, field, env)) = &capture_target
+                    && let Some(prefix) = Self::capture_static_sub_path(&place.projections[2..])
+                {
+                    self.emit_capture_drop_leaves_prefix(env, *cid, *field, &prefix, "    ");
+                }
                 let _ = writeln!(self.out, "    {lhs} = {rhs};");
                 self.emit_partial_drop_flags_initialized_for_write(f, place);
+                // ADR-0049 Decision 4: re-arm the leaf ownership bits of the
+                // written path after the store.
+                if let Some((cid, field, env)) = &capture_target
+                    && let Some(prefix) = Self::capture_static_sub_path(&place.projections[2..])
+                {
+                    self.emit_capture_leaf_flags_initialized_for_write(env, *cid, *field, &prefix);
+                }
             }
         }
     }
@@ -3993,6 +4425,26 @@ impl<'a> CEmitter<'a> {
                     "    {dst} = nx_ui_handler_new_erased({adapter}, {env_drop}, {env}, {env_size});"
                 );
             }
+            RuntimeOp::UiHandlerNewAsync => {
+                let Some((adapter, env_drop)) = self.ui_async_handler_glue(args[0].1, span) else {
+                    return;
+                };
+                let closure_ty = self.c_ty(args[0].1);
+                let (env, env_size) = match *self.types().get(args[0].1) {
+                    MirTy::Closure(cid) if self.types().closure(cid).env_fields.is_empty() => {
+                        ("NULL".to_string(), "0u".to_string())
+                    }
+                    MirTy::Closure(_) => (
+                        format!("(const void *)&({})", args[0].0),
+                        format!("sizeof({closure_ty})"),
+                    ),
+                    _ => return,
+                };
+                let _ = writeln!(
+                    self.out,
+                    "    {dst} = nx_ui_handler_new_erased_async({adapter}, {env_drop}, {env}, {env_size});"
+                );
+            }
             RuntimeOp::UiHandlerClone => {
                 let handle = format!("*({})", args[0].0);
                 let _ = writeln!(self.out, "    {dst} = nx_ui_handler_retain({handle});");
@@ -4053,6 +4505,48 @@ impl<'a> CEmitter<'a> {
                     "    nx_ui_hook_set_erased({c}, {kind}, {adapter}, {env_drop}, {env}, {env_size});"
                 );
                 let _ = writeln!(self.out, "    {dst} = ((nx_unit){{0}});");
+            }
+            RuntimeOp::DurationFromMillis => {
+                if let Some((v, _)) = args.first() {
+                    let rct = self.c_ty(dest_ty);
+                    let _ = writeln!(self.out, "    {dst} = (({rct}){{ .f0 = (uint64_t){v} }});");
+                } else {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "Duration::from_millis expects one u64 argument",
+                    );
+                }
+            }
+            RuntimeOp::Timer => {
+                // ADR-0055 (13C-pending-future-impl-1): suspending timer child.
+                // The frame is runtime-private; `nx_ui_timer_frame_create`
+                // fills in frame/out. The cast to task_poll_fn is an ABI cast:
+                // both are `int (*)(void *, bool)` in the C ABI.
+                if args.len() != 1 {
+                    self.err(
+                        E_CODEGEN,
+                        span,
+                        "timer await child expects exactly one Duration argument",
+                    );
+                } else {
+                    let d = &args[0].0;
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst}.poll = (nx_ui_task_poll_fn)nx_ui_timer_poll;"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst}.drop = (nx_ui_erased_drop)nx_ui_timer_drop;"
+                    );
+                    let _ = writeln!(self.out, "    {dst}.frame = NULL;");
+                    let _ = writeln!(self.out, "    {dst}.out = NULL;");
+                    let _ = writeln!(
+                        self.out,
+                        "    nx_ui_timer_frame_create((uint64_t){d}.f0, &{dst}.frame, &{dst}.out);"
+                    );
+                    let _ = writeln!(self.out, "    {dst}.size = 0;");
+                }
             }
             RuntimeOp::UnsupportedProfile { .. } => {
                 self.out.push_str("    NX_UNREACHABLE();\n");
@@ -4405,14 +4899,18 @@ impl<'a> CEmitter<'a> {
                         .map(|(i, v)| format!(".f{i} = {v}"))
                         .collect();
                     let closure = self.types().closure(*cid).clone();
-                    fields.extend(
-                        closure
-                            .env_fields
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, field)| self.types().needs_drop(field.ty))
-                            .map(|(i, _)| format!("._owned{i} = true")),
-                    );
+                    for (i, field) in closure.env_fields.iter().enumerate() {
+                        if !self.types().needs_drop(field.ty) {
+                            continue;
+                        }
+                        if let Some(leaves) = self.capture_decomposable_leaves(field.ty) {
+                            fields.extend(leaves.iter().map(|leaf| {
+                                format!(".{} = true", Self::capture_leaf_flag_name(i, leaf))
+                            }));
+                        } else {
+                            fields.push(format!("._owned{i} = true"));
+                        }
+                    }
                     format!("(({ct}){{ {} }})", fields.join(", "))
                 }
             }
@@ -4534,9 +5032,16 @@ impl<'a> CEmitter<'a> {
                     && let Some(captured) = self.types().closure(closure).env_fields.get(field)
                     && self.types().needs_drop(captured.ty)
                 {
+                    let env = self.emit_place(f, &env_place);
                     if complete {
-                        let env = self.emit_place(f, &env_place);
-                        let _ = writeln!(self.out, "    ({env})._owned{field} = false;");
+                        self.emit_capture_leaf_flags_cleared_for(&env, closure, field, &[]);
+                    } else if self.capture_static_submove_supported(closure, field, place) {
+                        // ADR-0049 Decision 2: a supported static-field
+                        // sub-move clears exactly the moved subtree's leaf
+                        // bits; the still-owned leaves stay exact.
+                        let prefix = Self::capture_static_sub_path(&place.projections[2..])
+                            .expect("supported sub-move path is all static fields");
+                        self.emit_capture_leaf_flags_cleared_for(&env, closure, field, &prefix);
                     } else if place_ty(self.types(), f, place)
                         .is_ok_and(|ty| self.types().needs_drop(ty))
                     {

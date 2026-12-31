@@ -116,7 +116,7 @@ fn instrument_string_drops(c: &mut String, string_ty: u32) {
     let signature = format!("static void nx_drop_{string_ty}(nx_string *p) {{");
     let original = format!("{signature}\n    if (p == NULL) return;\n    nx_string_drop(p);\n}}");
     let instrumented = format!(
-        "{signature}\n    if (p == NULL) return;\n    if (p->ptr != NULL) printf(\"DROP|%u\\n\", ++g_drop_count);\n    nx_string_drop(p);\n}}"
+        "{signature}\n    if (p == NULL) return;\n    if (p->ptr != NULL) {{\n        printf(\"DROP|%u\\n\", ++g_drop_count);\n        printf(\"STR|\");\n        fwrite(p->ptr, 1, p->len, stdout);\n        putchar('\\n');\n    }}\n    nx_string_drop(p);\n}}"
     );
     assert!(
         c.contains(&original),
@@ -134,7 +134,7 @@ fn run_c_at(
     expected_drops: usize,
     marker_order: Option<(&str, &str)>,
     opt_level: OptLevel,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
     let optimization = match opt_level {
         OptLevel::O0 => "o0",
@@ -236,7 +236,7 @@ fn run_c_at(
         ));
     }
     let _ = fs::remove_dir_all(directory);
-    Ok(c)
+    Ok((c, stdout))
 }
 
 fn run_c(
@@ -257,7 +257,7 @@ fn run_c(
             marker_order,
             opt_level,
         ) {
-            Ok(c) => outputs.push(c),
+            Ok((c, _)) => outputs.push(c),
             Err(error) => failures.push(error),
         }
     }
@@ -267,6 +267,32 @@ fn run_c(
         failures.join("\n---\n")
     );
     outputs
+}
+
+fn run_c_capture(
+    tag: &str,
+    source: &str,
+    append_main: impl Fn(&Compilation) -> String,
+    expected_drops: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut outputs = Vec::new();
+    let mut stdouts = Vec::new();
+    let mut failures = Vec::new();
+    for opt_level in [OptLevel::O0, OptLevel::O2] {
+        match run_c_at(tag, source, &append_main, expected_drops, None, opt_level) {
+            Ok((c, stdout)) => {
+                outputs.push(c);
+                stdouts.push(stdout);
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "P0.3 sanitizer matrix failed:\n{}",
+        failures.join("\n---\n")
+    );
+    (outputs, stdouts)
 }
 
 const PROBE: &str = r#"
@@ -358,13 +384,144 @@ int main(void) {{
 }
 
 #[test]
+fn static_submoves_from_captures_release_moved_and_remainder_exactly_once() {
+    let source = format!(
+        r#"{PROBE}
+pub struct Bundle {{ destination: Probe, remainder: Probe }}
+pub struct NestedBundle {{ inner: Bundle, tail: Probe }}
+
+fn run_with_submove(slot: State<I32>) -> Usize {{
+    let captured: Bundle = Bundle {{
+        destination: Probe {{ text: String::from("with-destination") }},
+        remainder: Probe {{ text: String::from("with-remainder") }},
+    }}
+    let moved: Probe = slot.with(move |v| {{
+        let destination: Probe = captured.destination
+        if *v == 1 {{ destination }} else {{ destination }}
+    }})
+    let moved_length: Usize = moved.text.len_bytes()
+    moved_length
+}}
+
+fn run_update_submove_early_return(slot: State<I32>) -> () {{
+    let captured: Bundle = Bundle {{
+        destination: Probe {{ text: String::from("update-destination") }},
+        remainder: Probe {{ text: String::from("update-remainder") }},
+    }}
+    let result: () = slot.update(move |v| {{
+        let destination: Probe = captured.destination
+        let destination_length: Usize = destination.text.len_bytes()
+        if *v == 1 {{
+            *v += 1;
+            return;
+        }}
+        let remainder_length: Usize = captured.remainder.text.len_bytes()
+        *v += (destination_length + remainder_length) as I32
+    }})
+    result
+}}
+
+fn run_nested_with_submove(slot: State<I32>) -> Usize {{
+    let captured: NestedBundle = NestedBundle {{
+        inner: Bundle {{
+            destination: Probe {{ text: String::from("nested-destination") }},
+            remainder: Probe {{ text: String::from("nested-remainder") }},
+        }},
+        tail: Probe {{ text: String::from("nested-tail") }},
+    }}
+    let moved: Probe = slot.with(move |_| {{
+        let destination: Probe = captured.inner.destination
+        destination
+    }})
+    let moved_length: Usize = moved.text.len_bytes()
+    moved_length
+}}
+
+pub component CaptureSubmoveCleanup(take seed: Probe) {{
+    state n: I32 = seed.text.len_bytes() as I32
+    on mount {{
+        let with_length: Usize = run_with_submove(n)
+        let update_result: () = run_update_submove_early_return(n)
+        let nested_length: Usize = run_nested_with_submove(n)
+    }}
+    view {{ Text(text: "capture-submove") }}
+}}
+"#
+    );
+    let (outputs, stdouts) = run_c_capture(
+        "capture_submoves",
+        &source,
+        |compilation| {
+            format!(
+                r#"
+int main(void) {{
+    uint64_t root = nx_ui_context_root();
+    {{ {seed1} (void)nx_u_CaptureSubmoveCleanup(root, _probe); }}
+    nx_ui_hook_invoke(root, NX_UI_HOOK_MOUNT);
+    nx_ui_hook_clear(root, NX_UI_HOOK_MOUNT);
+    {{ {seed2} (void)nx_u_CaptureSubmoveCleanup(root, _probe); }}
+    nx_ui_tree_shutdown();
+    fflush(stdout);
+    return 0;
+}}
+"#,
+                seed1 = probe_init(&compilation.probe_c_name, compilation.probe_text_field, "x"),
+                seed2 = probe_init(
+                    &compilation.probe_c_name,
+                    compilation.probe_text_field,
+                    "second-seed"
+                ),
+            )
+        },
+        9,
+    );
+    assert_eq!(outputs.len(), 2);
+    for stdout in stdouts {
+        for marker in [
+            "STR|with-destination",
+            "STR|update-destination",
+            "STR|nested-destination",
+        ] {
+            assert_eq!(
+                stdout.matches(marker).count(),
+                1,
+                "moved subtree {marker} must drop exactly once\n{stdout}"
+            );
+        }
+        for marker in [
+            "STR|with-remainder",
+            "STR|update-remainder",
+            "STR|nested-remainder",
+            "STR|nested-tail",
+        ] {
+            assert_eq!(
+                stdout.matches(marker).count(),
+                1,
+                "capture remainder {marker} must drop exactly once\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
 fn partial_moves_inside_nested_captures_remain_fenced() {
     let source = format!(
         r#"{PROBE}
+use std::memory::Box;
+
+pub struct BoxedProbe {{ boxed: Box<String> }}
+pub struct Wrapper {{ inner: BoxedProbe }}
+
+pub fn keep_probe_monomorphic(take seed: Probe) -> Usize {{
+    seed.text.len_bytes()
+}}
+
 fn reject_partial_move(slot: State<I32>) -> Usize {{
-    let captured: Probe = Probe {{ text: String::from("partial-capture") }}
+    let captured: Wrapper = Wrapper {{
+        inner: BoxedProbe {{ boxed: Box::new(String::from("partial-capture")) }},
+    }}
     let result: Usize = slot.with(move |_| {{
-        let text: String = captured.text
+        let text: String = *captured.inner.boxed
         text.len_bytes()
     }})
     result

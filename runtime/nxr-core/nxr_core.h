@@ -7,6 +7,15 @@
 #ifndef NXR_CORE_H
 #define NXR_CORE_H
 
+/* 13C-pending-future (ADR-0055, impl-1): monotonic clock for timer futures.
+ * Feature-test macros must be visible before the first libc include in the
+ * translation unit (generated C embeds this header first). POSIX
+ * clock_gettime/CLOCK_MONOTONIC is the monotonic source on Unix-likes;
+ * Windows falls back to timespec_get(TIME_UTC) in nxr_ui.c. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,6 +26,7 @@
 #include <limits.h>
 #include <inttypes.h>
 #include <stdatomic.h>
+#include <time.h>
 
 #ifndef NXR_API
 #define NXR_API static

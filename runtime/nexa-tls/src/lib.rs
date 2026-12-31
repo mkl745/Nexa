@@ -361,9 +361,16 @@ mod imp {
                     last_error()
                 )));
             }
-            // SAFETY: live context; verifying clients is requested.
+            // SAFETY: live context; verifying clients is required, not
+            // optional — a missing client certificate aborts the handshake
+            // (`SSL_VERIFY_PEER` alone would verify a presented cert and
+            // admit clients that present none).
             unsafe {
-                sys::SSL_CTX_set_verify(raw, sys::SSL_VERIFY_PEER, None);
+                sys::SSL_CTX_set_verify(
+                    raw,
+                    sys::SSL_VERIFY_PEER | sys::SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                    None,
+                );
             }
         }
 

@@ -24,7 +24,7 @@
 | **[OPEN OQ-A11Y-nn]** | Cannot be decided from existing evidence. §13 lists the exact question. |
 
 `OQ-A11Y-nn` identifiers are new here. This document resolves `OQ-RND-02`, `OQ-RND-03`,
-`OQ-RND-08`, and `OQ-RND-09`; it leaves `OQ-RND-04`, `OQ-RND-05`, `OQ-RND-07`, and
+`OQ-RND-08`, and `OQ-RND-09`; it leaves `OQ-RND-04`, `OQ-RND-07`, and
 `OQ-RND-10` open and cross-references them.
 
 ---
@@ -125,7 +125,7 @@ SemanticNode {
   role:     SemanticRole,          // §3.2
   label:    Option<String>,        // resolved text alternative (§5)
   hint:     Option<String>,        // always None in v1: no source property; NOT MVP 4 (§3.5)
-  value:    Option<String>,        // TextField content; source is OQ-RND-05
+  value:    Option<String>,        // TextField content; resolved per ADR-0051 (build_semantics_with_values)
   state:    SemanticState,
   focusable: bool,
   focus_order: Option<u32>,        // preorder index over focusable nodes (§6)
@@ -539,14 +539,19 @@ they exist.
 | ID | Exact question | Why it is open (evidence) | Blocks | Recommendation (not a decision) | Owner |
 |---|---|---|---|---|---|
 | **OQ-A11Y-01** | Does the source language gain a11y properties — role override, heading level, focus order, hint, live region, checked/expanded — and in which increment? | `UI_LANGUAGE.md` §4.7 provides only `a11y_label` (Button, Image); every other field would be an additive §4.7 property validated in sema (frozen), with Compact/Pro equivalence pairs (`STATE_MODEL.md` §17). | Author-declared semantics beyond labels; headings above level 1; custom grouping. | **DECIDED 2026-12-19 (9E-followup): option (b) — not MVP 4.** Every field without a source trigger is declared out of MVP 4 scope in §3.5 with per-field revisit criteria, and the deferred language increment (§3.5 "The deferred increment") is recorded but **not adopted**: no parser, sema, or HIR change, no invented semantics. Option (a) (an additive `UI_LANGUAGE` property set) becomes the increment of record only when a revisit trigger fires, and it needs explicit approval because those stages are frozen. | UI language owner |
-| **OQ-A11Y-02** | Can a `TextField` be disabled, and what is its value at semantics-build time? | `UI_LANGUAGE.md` §4.7 gives `TextField` no `enabled` property, and its `value` is a `State<String>` handle that the render/commit path must resolve (OQ-RND-05, 9B/9G). | Disabled-input semantics; the `value` field. | **DECIDED 2026-12-19 (9E-followup): not MVP 4** — `disabled` stays `false` and `value` stays `None` (§3.5); revisit when forms must disable input during validation, or when 9B/9G resolve the `value` handle (OQ-RND-05). No property is invented. | 9B + 9G + language owner |
+| **OQ-A11Y-02** | Can a `TextField` be disabled, and what is its value at semantics-build time? | `UI_LANGUAGE.md` §4.7 gives `TextField` no `enabled` property, and its `value` is a `State<String>` handle that the render/commit path must resolve (OQ-RND-05, 9B/9G). | Disabled-input semantics; the `value` field. | **DECIDED 2026-12-19 (9E-followup): not MVP 4** — `disabled` stays `false` and `value` stays `None` (§3.5); revisit when forms must disable input during validation, or when the host resolves the `value` handle (resolved 2026-12-26 by ADR-0051: with-values builders; default stays `None`). No property is invented. | 9B + 9G + language owner |
 | **OQ-A11Y-03** | On unmount of the focused node, is focus cleared or restored to a nearest surviving focusable node? | No document defines focus lifetime; the scene model (9D §6.1) makes focus a paint input with no history. | Predictable keyboard navigation across conditional branches and list reorders. | Clear to none (simple, deterministic) in MVP 4; revisit with 9F navigation, which will need restoration anyway. | 9F + 9G |
 | **OQ-A11Y-04** | Do announcements, numbers, and dates need locale formatting, and where does the locale come from given that layout may not read locale? | NFR-I18N-03 keeps strings externalised with ICU-style hooks but no implementation exists; NFR-LAY-02 forbids reading locale in layout; no locale input is defined for the a11y layer. | Localised announcements and formatted values. | A11y/locale formatting takes an explicit locale input at the platform boundary (9G), never in layout; defer until a localisation increment exists. | 9G + i18n |
 | **OQ-A11Y-05** | Which accessibility behaviours are verified, on which device/API level, and with what evidence label? | A CI emulator and a physical device now exist (OQ-3 resolved 2026-12-19; API 35 x86_64 emulator run + owner-reported manual device install) but **no TalkBack session has ever been run**; NFR-COR-05 forbids unbacked support claims. | Any "supported" a11y statement. | Tier 2 verification with a recorded device/API level and a TalkBack scenario list; keep the honest "unverified" label until then. | QA + 9G |
 
-Unchanged and untouched here: OQ-RND-04 (native leaf set), OQ-RND-05 (`TextField` value),
-OQ-RND-07 (scroll offset/events), OQ-RND-10 (image assets), OQ-LAY-08 (intrinsic sizes and
+Unchanged and untouched here: OQ-RND-04 (native leaf set), OQ-RND-07 (scroll
+offset/events), OQ-RND-10 (image assets), OQ-LAY-08 (intrinsic sizes and
 48 dp enforcement), OQ-LAY-06/10–14, OQ-UI-20/21, 9B.1g, and the Core debts.
+`OQ-RND-05` was resolved 2026-12-26 by ADR-0051: hosts that resolve bound
+`TextField` slots (`UiRuntime::resolved_text_values`) and call
+`build_semantics_with_values` get `value: Some(s)`; the default builder is
+unchanged (`value: None`). OQ-A11Y-02 (`disabled` / `enabled`) stays
+DECIDED not-MVP-4 — resolving OQ-RND-05 does not reopen it.
 
 ---
 
@@ -572,7 +577,7 @@ OQ-RND-07 (scroll offset/events), OQ-RND-10 (image assets), OQ-LAY-08 (intrinsic
 | OQ-RND-02 / OQ-RND-03 / OQ-RND-08 / OQ-RND-09 | **Resolved** | Acceptance of ADR-0025/0027 |
 | Focus and keyboard model | **Complete** for MVP 4 | OQ-A11Y-03 (restoration) |
 | High contrast and scalable text design | **Complete** | 9E-impl theme tables and font scale |
-| 9E-impl a11y work | **Unblocked** (model is decidable; OQ-A11Y-01/02 decided as not MVP 4 per §3.5) | OQ-RND-05 (`TextField` `value`) |
+| 9E-impl a11y work | **Unblocked** (model is decidable; OQ-A11Y-01/02 decided as not MVP 4 per §3.5) | OQ-RND-05 resolved 2026-12-26 by ADR-0051 (`build_semantics_with_values`; default builds unchanged) |
 | Platform a11y mapping and device verification | **Not started** | 9G, and a Tier 2 runner |
 
 No implementation is part of this design. See `reports/PHASE_09_9E_DESIGN_REPORT.md`.
