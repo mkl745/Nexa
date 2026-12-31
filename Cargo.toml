@@ -35,6 +35,7 @@ members = [
     "runtime/nexa-platform",
     "runtime/nexa-ui",
     "runtime/nexa-ui-android",
+    "runtime/nexa-desktop",
     "runtime/nxr-web",
     "backend/nexa-server",
     "tools/nexa-bench",

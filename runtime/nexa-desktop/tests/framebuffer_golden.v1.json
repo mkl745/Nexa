@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "fixture": "13F-impl-1 bundled desktop verify scene: 'Nexa UI on Desktop' / light theme / 160 dpi (1px per dp) / 320x480 viewport; title + Button(focused, 'Open detail') + two labels + TextField placeholder slot",
+  "size_px": [320, 480],
+  "bytes": 614400,
+  "fnv1a64": "f7b5955a3a8c61bd",
+  "sha256": "7c910c5795735bd2c9c581e402fdd610ef9ce11a99e080a75dc7694a8c42bfc1",
+  "render": "cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer <path>",
+  "byte_order": "RGBA8 row-major top-down, tight stride (width * 4)",
+  "scope_note": "PD-47: this golden pins THIS build's renderer bytes only (integer LU painter, placeholder posture). It is not a pixel-parity instrument, not a cross-distro or cross-toolchain claim, not a text-rasterization claim (impl-1 renders no text), and never a11y or performance evidence. Regeneration is an explicit reviewed act (own commit; documented in the impl report).",
+  "placeholders": {
+    "note": "DrawText commands paint translucent magenta placeholder fills (RND-INV-11); the count and diagnostics are recorded in the impl-1 report, not asserted cross-host.",
+    "expected_diagnostics": ["desktop-placeholder-text", "desktop-placeholder-text", "desktop-placeholder-text", "desktop-placeholder-text", "desktop-native-leaf-placeholder"]
+  }
+}
