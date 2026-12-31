@@ -18,7 +18,12 @@ fn lu(raw: i32) -> Lu {
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
-    Rect { x: lu(x), y: lu(y), width: lu(w), height: lu(h) }
+    Rect {
+        x: lu(x),
+        y: lu(y),
+        width: lu(w),
+        height: lu(h),
+    }
 }
 
 fn viewport() -> DisplayListViewport {
@@ -35,7 +40,12 @@ fn node() -> NodeId {
 }
 
 fn list(commands: Vec<Command>) -> DisplayList {
-    DisplayList { list_version: 1, viewport: viewport(), commands, diagnostics: Vec::new() }
+    DisplayList {
+        list_version: 1,
+        viewport: viewport(),
+        commands,
+        diagnostics: Vec::new(),
+    }
 }
 
 fn paint(list: &DisplayList) -> Result<nexa_desktop::Framebuffer, PaintError> {
@@ -47,7 +57,9 @@ fn paint(list: &DisplayList) -> Result<nexa_desktop::Framebuffer, PaintError> {
 
 fn px(fb: &nexa_desktop::Framebuffer, x: usize, y: usize) -> [u8; 4] {
     let start = (y * fb.width() as usize + x) * 4;
-    fb.pixels()[start..start + 4].try_into().expect("4 bytes per px")
+    fb.pixels()[start..start + 4]
+        .try_into()
+        .expect("4 bytes per px")
 }
 
 #[test]
@@ -177,9 +189,7 @@ fn nested_opacity_scopes_multiply_floor() {
 
 #[test]
 fn pop_without_push_fails_visibly() {
-    let commands = vec![Command::PopClip {
-        node: node(),
-    }];
+    let commands = vec![Command::PopClip { node: node() }];
     let err = paint(&list(commands)).expect_err("must fail");
     assert_eq!(
         err,
