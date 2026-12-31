@@ -514,6 +514,23 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   `docs/spec/BACKENDS.md` updated: Backend-1 `experimental`; Backend-0
   remains the RC backend; no LLVM/performance-superiority claim without
   Stage-7 method.
+- **13G-design status (2026-12-31).** Design-first track complete and committed
+  (`reports/PHASE_13_13G_DESIGN_REPORT.md`); PD-5 revisit recorded as PD-48; ADRs
+  ADR-0064 (Cranelift-first; LLVM gated follow-up) / ADR-0065 (codeload-vendored
+  cranelift-0.138.0 + external closure; two deny.toml allow-list additions proposed,
+  `Apache-2.0 WITH LLVM-exception` + `Unlicense`) / ADR-0066 (new
+  `compiler/nexa-codegen-cranelift` sibling crate implementing the frozen
+  `nexa_codegen::CodegenBackend`; identical `nxr_*` C ABI; trap→abort-symbol overflow
+  parity) / ADR-0067 (CLIF `opt_level=none` first; MIR O0/O2 differential matrix; no
+  perf claim before Stage-7/13H) — all **Proposed only**, none accepted; backend choice
+  and dependency sign-offs are the outstanding owner decisions (report
+  G1–G12); **nothing implemented**; Backend-0 remains default/RC; local evidence:
+  scratch JIT smoke `PROBE_OK` (`isa=x64`, in-memory JIT of a constant-return fn under
+  Rust 1.97.0); LLVM locally impossible (no `llvm-config`, not root, apt lists empty,
+  `llvm-sys` canonical repo 404 — fork-only); one scope-path note recorded honestly:
+  exit-gate `docs/spec/BACKENDS.md` does not exist — proposed
+  `docs/compiler/BACKENDS.md` at impl-3 (G10). **13G is NOT started; Phase 13 is NOT
+  closed.** (Additive status pointer; no technical change to this section.)
 - **Non-goals.** No default-backend switch; no Cranelift claim of
   production readiness; no replacement of C11 emission.
 
