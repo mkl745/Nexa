@@ -401,6 +401,82 @@ jobs:
             exit "$rc"
           fi
 
+  # PD-47 (Phase 13, 13F-impl-1): Linux/X11 desktop smoke — CI-AUTHORITATIVE
+  # (Nexa CI only; Release Gates unchanged). Xvfb is preinstalled on
+  # ubuntu-latest (runner image lists: xvfb 2:21.1.12-1ubuntu1.8/.9 (24.04),
+  # xvfb 2:21.1.22-1ubuntu1.2 (ubuntu26); design report §4.3). Never
+  # continue-on-error (PD-38 pattern): a provisioning or assertion failure
+  # fails this job and leaves the 13F display gate UNMET — never silently
+  # green. The goldens pin THIS build's bytes only (PD-47 golden contract);
+  # they are not parity/text/a11y evidence of any kind.
+  desktop-x11:
+    name: "13F desktop (headless X11 smoke) — xvfb-run"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - name: Buffer gate — determinism + legacy-A equivalent tests (no X required)
+        # F-02/Hygiene-2 diagnostic pattern: failure tail becomes a check-run annotation.
+        run: |
+          set +e
+          cargo test --locked -p nexa-desktop 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/desktop_test.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          mkdir -p desktop-smoke-evidence && cp /tmp/desktop_test.log desktop-smoke-evidence/ || true
+          if [ "$rc" -ne 0 ]; then
+            msg=$(grep -E -B2 -A12 'panicked|^error|FAILED|failures' /tmp/desktop_test.log | head -160 | sed ':a;N;$!ba;s/\n/%0A/g')
+            [ -n "$msg" ] || msg=$(tail -n 40 /tmp/desktop_test.log | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=13F buffer gate failed::$msg"
+            exit "$rc"
+          fi
+          grep -E "test result" /tmp/desktop_test.log
+      - name: Buffer golden check (no X required)
+        run: |
+          set +e
+          cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer "$RUNNER_TEMP/nexa-frame.rgba" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$RUNNER_TEMP/desktop_dump.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          mkdir -p desktop-smoke-evidence && cp "$RUNNER_TEMP/desktop_dump.log" "$RUNNER_TEMP/nexa-frame.rgba" desktop-smoke-evidence/ || true
+          if [ "$rc" -ne 0 ]; then
+            msg=$(grep -E -B2 -A12 'panicked|^error' "$RUNNER_TEMP/desktop_dump.log" | head -160 | sed ':a;N;$!ba;s/\n/%0A/g')
+            [ -n "$msg" ] || msg=$(tail -n 40 "$RUNNER_TEMP/desktop_dump.log" | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=13F fixture dump failed::$msg"
+            exit "$rc"
+          fi
+          python3 tools/verify/framebuffer_check.py "$RUNNER_TEMP/nexa-frame.rgba"
+      - name: Window leg under headless Xvfb (CI-authoritative) + golden re-check
+        run: |
+          set +e
+          xvfb-run -a cargo run --locked -p nexa-desktop --bin nexa-desktop-verify 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$RUNNER_TEMP/desktop_x11.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            msg=$(grep -E -B2 -A12 'panicked|^error|NEXA_DESKTOP_FAIL' "$RUNNER_TEMP/desktop_x11.log" | head -160 | sed ':a;N;$!ba;s/\n/%0A/g')
+            [ -n "$msg" ] || msg=$(tail -n 40 "$RUNNER_TEMP/desktop_x11.log" | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=13F Xvfb window leg failed::$msg"
+            exit "$rc"
+          fi
+          grep -q "NEXA_DESKTOP_OK" "$RUNNER_TEMP/desktop_x11.log" || {
+            echo "::error title=13F marker missing::NEXA_DESKTOP_OK not printed; the window leg is not verified"
+            tail -n 20 "$RUNNER_TEMP/desktop_x11.log"
+            exit 1
+          }
+          cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer "$RUNNER_TEMP/nexa-frame.rgba"
+          python3 tools/verify/framebuffer_check.py "$RUNNER_TEMP/nexa-frame.rgba"
+          mkdir -p desktop-smoke-evidence
+          cp "$RUNNER_TEMP/nexa-frame.rgba" desktop-smoke-evidence/ || true
+          cp "$RUNNER_TEMP/desktop_x11.log" desktop-smoke-evidence/ || true
+          cp /tmp/desktop_test.log desktop-smoke-evidence/ || true
+      - name: Evidence upload (always — failure diagnosis)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-smoke-evidence
+          path: desktop-smoke-evidence/
+          if-no-files-found: warn
+
   # OQ-3 (Phase 09 gate): manual/opt-in until Phase 09 Android harness exists.
   android-exp-9a:
     name: OQ-3 Android NDK r30 Experiment 9A (Manual/Opt-in)
