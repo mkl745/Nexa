@@ -154,3 +154,15 @@ the rustybuzz bench corpus, font bytes not embedded):
 
 See `reports/PHASE_09_9E_FOLLOWUP_REPORT.md` §3 for the decision, the alternatives, and what
 this does and does not prove.
+
+## 13F-impl-2 addendum (2026-12-31, PD-46 amendment)
+
+This vendor's `bytemuck 1.23.2` was extended with its upstream `derive/` member
+(`bytemuck_derive 1.10.1`, copied verbatim from the same `v1.23.2` tarball — sha256
+`b7304333667ebc62dc294f33cc0c7b6fc48735adf1d43bcf7b512ae6442afefd`,
+`vendor/text-shaper/bytemuck/derive/`). The 9E assembly had omitted the member because
+Axis-9E never enabled `bytemuck/derive`; 13F-impl-2 requires it (font-types enables
+`bytemuck` with `derive` + `min_const_generics`). No file of the existing bytemuck tree is
+altered; provenance and the full assembly rules for this addition are in
+`vendor/DESKTOP_TEXT.md`. `unsafe` accounting is unchanged: `vendor/` is not a scanned
+root of `tools/security/unsafe_inventory.py`; the cap stays 106 sites / 39 crates (Δ0).

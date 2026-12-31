@@ -1,6 +1,6 @@
 [package]
 name = "nexa-desktop"
-description = "Linux/X11 desktop renderer for Nexa UI (Phase 13F-impl-1): software integer CPU painter into an RGBA framebuffer, X11 presentation via vendored x11rb (XPutImage), deterministic FNV-1a golden evidence. Software-only; no GPU; no text rasterization (13F-impl-2, blocked on PD-46); no a11y projection (documented non-claim)."
+description = "Linux/X11 desktop renderer for Nexa UI (Phase 13F): software integer CPU painter into an RGBA framebuffer, X11 presentation via vendored x11rb (XPutImage), deterministic FNV-1a golden evidence, and the ADR-0063 text slice (bundled OFL faces, engine-shaped runs rasterized via vendored swash; Latin/Greek/Cyrillic LTR subset; fail-closed placeholder otherwise; sha256 startup face gate). Software-only; no GPU; no a11y projection (documented non-claim)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,3 +24,4 @@ path = "src/bin/nexa-desktop-verify.rs"
 [dependencies]
 nexa-ui = { workspace = true }
 x11rb = { workspace = true }
+swash = { workspace = true }

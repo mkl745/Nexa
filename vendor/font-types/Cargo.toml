@@ -1,0 +1,24 @@
+[package]
+name = "font-types"
+version = "0.12.7"
+description = "Scalar types used in fonts."
+readme = "README.md"
+categories = ["text-processing"]
+
+rust-version = "1.85"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/googlefonts/fontations"
+
+[package.metadata.docs.rs]
+# To build locally:
+# RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --all-features
+all-features = true
+
+[features]
+std = []
+bytemuck = ["dep:bytemuck"]
+
+[dependencies]
+# note: bytemuck version must be available in all deployment environments
+bytemuck = { path = "../text-shaper/bytemuck", version = "1.23.2", features = ["derive", "min_const_generics"], optional = true }

@@ -1,0 +1,49 @@
+[package]
+name = "read-fonts"
+version = "0.47.0"
+description = "Reading OpenType font files."
+readme = "README.md"
+categories = ["text-processing", "parsing", "graphics"]
+
+rust-version = "1.85"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/googlefonts/fontations"
+
+[package.metadata.docs.rs]
+# To build locally:
+# RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --features agl,libm,serde,std,type1
+features = ["agl", "libm", "serde", "std", "type1"]
+
+[features]
+std = ["font-types/std", "dep:foldhash"]
+codegen_test = []
+scaler_test = []
+# experimental support for incremental font transfer (https://www.w3.org/TR/IFT/)
+# code behind this feature does not honor semver and may break at any time.
+ift = []
+# Does nothing. The cubic outlines it once enabled are now always read.
+spec_next = []
+# Enables support for a new font API, as proposed at
+# https://github.com/googlefonts/oxidize/pull/77
+experimental_font_api = []
+# Does nothing. Traversal was removed in #2087, but consumers still ask for
+# this feature -- fontconfig's fc-fontations does, without using any of it --
+# and cargo fails to resolve a feature that does not exist. Keeping it empty
+# lets them upgrade before they edit their manifests.
+experimental_traverse = []
+default = ["std"]
+libm = ["dep:core_maths"]
+# Support for mapping glyph names <-> unicode via the Adobe glyph list
+agl = []
+# Support for Adobe Type 1 fonts, including glyph-name Unicode mapping.
+type1 = ["agl"]
+
+[dependencies]
+foldhash = { path = "../foldhash", version = "0.2.0", default-features = false, optional = true }
+smallvec = { path = "../text-shaper/smallvec", version = "1.13.2", default-features = false, features = ["const_generics", "union"] }
+font-types = { path = "../font-types", version = "0.12.7", features = ["bytemuck"] }
+yoke = { path = "../yoke", version = "0.8.4", features = ["derive"] }
+core_maths = { path = "../text-shaper/core_maths", version = "0.1.1", optional = true }
+bytemuck = { path = "../text-shaper/bytemuck", version = "1.23.2" }
+once_cell = { path = "../once_cell", version = "1.21.4", default-features = false, features = ["alloc", "race"] }
