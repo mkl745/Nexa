@@ -3,10 +3,12 @@
 //!
 //! Composition: title text, interactive button ("Open detail"), two body
 //! labels, host-owned TextField slot. Density is fixed at 160 dpi (1 px per
-//! dp) so the golden is stable; viewport 320×480 dp. `DrawText` commands are
-//! painted as labelled placeholders (PD-45 item 6) — the fixture exercises
-//! the full pipeline (layout → scene → display list → paint) with zero text
-//! rasterization.
+//! dp) so the golden is stable; viewport 320×480 dp. `DrawText` commands
+//! rasterize real glyph coverage (13F-impl-2, ADR-0063) — `Item 2 שלום`
+//! fails the closed Latin/Greek/Cyrillic subset and paints the visible
+//! labelled placeholder with the `desktop-unsupported-script` diagnostic
+//! (RND-INV-11), which the fixture exercises on purpose. The host-owned
+//! TextField slot paints its placeholder; no input path exists.
 
 use std::collections::BTreeMap;
 
@@ -115,6 +117,8 @@ pub fn build_fixture() -> Result<(DisplayListArtifacts, Framebuffer, PaintStats)
 
     let pipeline = TextPipeline::bundled(FontScale::One)
         .map_err(|error| format!("bundled text pipeline: {error}"))?;
+    crate::text::assert_faces_match_committed_record(pipeline.stack())
+        .map_err(|error| format!("startup face gate: {error}"))?;
     let metrics_id = pipeline.metrics_id().clone();
     let viewport = Viewport {
         width: Lu::from_dp(320.0).map_err(|error| format!("viewport width: {error:?}"))?,
@@ -169,8 +173,14 @@ pub fn build_fixture() -> Result<(DisplayListArtifacts, Framebuffer, PaintStats)
     );
 
     let theme = Theme::light();
-    let mut painter = Painter::new(&theme, FIXTURE_DENSITY, fixture_width, fixture_height)
-        .map_err(|error| format!("painter init: {error}"))?;
+    let mut painter = Painter::new(
+        &theme,
+        FIXTURE_DENSITY,
+        fixture_width,
+        fixture_height,
+        pipeline.stack(),
+    )
+    .map_err(|error| format!("painter init: {error}"))?;
     painter
         .paint(&display_list)
         .map_err(|error| error.to_string())?;

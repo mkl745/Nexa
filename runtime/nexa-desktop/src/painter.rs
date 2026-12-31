@@ -14,10 +14,16 @@
 //!   engine's hit-test, never here.
 //! * `PushOpacity`/`PopOpacity` — permille stack; effective opacity is the
 //!   floor-composed product `floor(parent * child / 1000)`.
-//! * Anything without pixels yet (`DrawText`, `TextPlaceholder`,
+//! * `DrawText` rasterizes engine-shaped runs with the vendored `swash`
+//!   coverage rasterizer from the same bundled faces the engine measured
+//!   with (ADR-0063, 13F-impl-2): integer pen positions, `.hint(false)`,
+//!   subset admission (Latin/Greek/Cyrillic, LTR) — failing nodes paint a
+//!   visible labelled placeholder + the `desktop-unsupported-script`
+//!   diagnostic; the frame proceeds. Structural failures refuse the frame.
+//! * Anything without pixels yet (`TextPlaceholder`,
 //!   `DrawImagePlaceholder`, `PresentNativeLeaf`) paints a **labelled,
 //!   distinct placeholder** plus a diagnostics counter — never silence
-//!   (RND-INV-11). Text rasterization is 13F-impl-2 (blocked, PD-46).
+//!   (RND-INV-11).
 //!
 //! Scope discipline: every push must be popped by the matching pop command
 //! carrying the same node id, innermost first. Any imbalance — or a pop with
@@ -30,6 +36,9 @@ use nexa_ui::graphics::{Rgba8, Theme};
 use nexa_ui::layout::{Lu, NodeId, Rect};
 use nexa_ui::render::display_list::{Command, DisplayList};
 use nexa_ui::render::renderer::{DensityRatio, frame_to_px, lu_to_px};
+use nexa_ui::text::FontStack;
+
+use crate::text::{self, AdmitFailure};
 
 /// One row-major RGBA8 framebuffer (tight stride, `width * height * 4` bytes).
 #[derive(Clone, PartialEq, Eq)]
@@ -107,6 +116,26 @@ pub enum PaintError {
         /// The offending token, stringified.
         token: String,
     },
+    /// A `DrawText` command's shaped runs name a metrics table different
+    /// from the display list's viewport metrics (ADR-0063 — frame refused).
+    MetricsIdMismatch {
+        /// Metrics identity carried by the viewport.
+        expected: String,
+        /// Metrics identity carried by the shaped text.
+        actual: String,
+    },
+    /// A `DrawText` command's runs were structurally inconsistent with the
+    /// engine contract (span/cluster/face violations; fail-closed).
+    MalformedText {
+        /// What failed.
+        reason: &'static str,
+    },
+    /// A `DrawText` run referenced a face index outside the bundled stack
+    /// (fail-closed).
+    UnknownFace {
+        /// The offending index.
+        index: u16,
+    },
 }
 
 impl fmt::Display for PaintError {
@@ -123,6 +152,21 @@ impl fmt::Display for PaintError {
             }
             Self::UnknownPaintToken { token } => {
                 write!(f, "paint token has no value in the active theme: {token}")
+            }
+            Self::MetricsIdMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "DrawText metrics identity {actual} does not match the display list viewport metrics {expected}"
+                )
+            }
+            Self::MalformedText { reason } => {
+                write!(f, "DrawText runs are structurally inconsistent: {reason}")
+            }
+            Self::UnknownFace { index } => {
+                write!(
+                    f,
+                    "DrawText run references bundled face index {index}, outside the stack"
+                )
             }
         }
     }
@@ -171,10 +215,11 @@ pub struct PaintStats {
 }
 
 /// One-shot painter over a single immutable display list.
-#[derive(Debug)]
 pub struct Painter<'a> {
     theme: &'a Theme,
     density: DensityRatio,
+    stack: &'a FontStack,
+    scale: swash::scale::ScaleContext,
     fb: Framebuffer,
     translate_x: i32,
     translate_y: i32,
@@ -182,6 +227,23 @@ pub struct Painter<'a> {
     clip_stack: Vec<Rect64>,
     scope_stack: Vec<OpenScope>,
     stats: PaintStats,
+}
+
+impl fmt::Debug for Painter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Painter")
+            .field("theme_id", &self.theme.id().0)
+            .field("density", &self.density)
+            .field("fb_width", &self.fb.width())
+            .field("fb_height", &self.fb.height())
+            .field("translate_x", &self.translate_x)
+            .field("translate_y", &self.translate_y)
+            .field("opacity_stack", &self.opacity_stack.len())
+            .field("clip_stack", &self.clip_stack.len())
+            .field("scope_stack", &self.scope_stack.len())
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +323,7 @@ impl<'a> Painter<'a> {
         density: DensityRatio,
         viewport_width: Lu,
         viewport_height: Lu,
+        stack: &'a FontStack,
     ) -> Result<Self, PaintError> {
         let vw = lu_to_px(viewport_width, density);
         let vh = lu_to_px(viewport_height, density);
@@ -281,6 +344,8 @@ impl<'a> Painter<'a> {
         let mut painter = Self {
             theme,
             density,
+            stack,
+            scale: swash::scale::ScaleContext::new(),
             fb,
             translate_x: 0,
             translate_y: 0,
@@ -373,9 +438,15 @@ impl<'a> Painter<'a> {
                     let thickness = u32::try_from(thickness_px).unwrap_or(1).max(1);
                     self.stroke_rect_px(device, thickness, color, opacity);
                 }
-                Command::DrawText { node: _, frame, .. } => {
-                    let device = self.device_rect(*frame);
-                    self.placeholder(device, "desktop-placeholder-text");
+                Command::DrawText {
+                    node: _,
+                    frame,
+                    text,
+                    paint,
+                    shaped,
+                    ..
+                } => {
+                    self.draw_text(*frame, text, paint, shaped, &list.viewport.metrics_id)?;
                 }
                 Command::TextPlaceholder { node: _, rect, .. } => {
                     let device = self.device_rect(*rect);
@@ -483,18 +554,38 @@ impl<'a> Painter<'a> {
 
     fn blend_pixel(&mut self, x: i64, y: i64, src: Rgba8, opacity_permille: u32) {
         let clip = self.effective_clip();
+        self.composite_clipped(clip, x, y, src, src.a, opacity_permille);
+    }
+
+    /// Composite `src` over the framebuffer at `(x, y)` with the per-pixel
+    /// source-alpha scaled by `opacity_permille` (integer source-over). The
+    /// clip check and the bounds check both live here. `src_alpha` carries
+    /// the per-pixel coverage for text masks.
+    fn composite_clipped(
+        &mut self,
+        clip: Rect64,
+        x: i64,
+        y: i64,
+        src: Rgba8,
+        src_alpha: u8,
+        opacity_permille: u32,
+    ) {
         if clip.is_empty() || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 {
             return;
         }
         if x < 0 || y < 0 || x >= i64::from(self.fb.width) || y >= i64::from(self.fb.height) {
             return;
         }
-        let sa = (u64::from(src.a) * u64::from(opacity_permille)) / 1000;
+        let sa = (u64::from(src_alpha) * u64::from(opacity_permille)) / 1000;
+        self.composite_pixel(x, y, src.r, src.g, src.b, sa);
+    }
+
+    fn composite_pixel(&mut self, x: i64, y: i64, r: u8, g: u8, b: u8, sa: u64) {
         let idx = (y as usize * self.fb.width as usize + x as usize) * 4;
         if sa >= 255 {
-            self.fb.pixels[idx] = src.r;
-            self.fb.pixels[idx + 1] = src.g;
-            self.fb.pixels[idx + 2] = src.b;
+            self.fb.pixels[idx] = r;
+            self.fb.pixels[idx + 1] = g;
+            self.fb.pixels[idx + 2] = b;
             self.fb.pixels[idx + 3] = 255;
             return;
         }
@@ -506,9 +597,9 @@ impl<'a> Painter<'a> {
         let mut out = [0u8; 4];
         for (channel, out_channel) in out.iter_mut().enumerate().take(3) {
             let s = u64::from(match channel {
-                0 => src.r,
-                1 => src.g,
-                _ => src.b,
+                0 => r,
+                1 => g,
+                _ => b,
             });
             let d = u64::from(dst[channel]);
             *out_channel = ((s * sa + d * inv + 127) / 255) as u8;
@@ -565,6 +656,128 @@ impl<'a> Painter<'a> {
         for edge in [top, bottom, left, right] {
             self.fill_rect_px(edge, color, opacity_permille);
         }
+    }
+
+    /// Draws one `DrawText` command: ADR-0063 subset admission, then swash
+    /// coverage blits of the engine-shaped glyphs at engine-computed integer
+    /// positions. Policy failure ⇒ labelled placeholder + diagnostic (frame
+    /// proceeds); structural failure ⇒ [`PaintError`] (frame refused).
+    /// Empty canonical shapes draw nothing.
+    fn draw_text(
+        &mut self,
+        frame: Rect,
+        text: &str,
+        paint: &nexa_ui::graphics::TokenId,
+        shaped: &nexa_ui::text::ShapedText,
+        viewport_metrics: &str,
+    ) -> Result<(), PaintError> {
+        if shaped.metrics_id.0 != viewport_metrics {
+            return Err(PaintError::MetricsIdMismatch {
+                expected: viewport_metrics.to_owned(),
+                actual: shaped.metrics_id.0.clone(),
+            });
+        }
+        if shaped.lines.len() != shaped.line_count as usize {
+            return Err(PaintError::MalformedText {
+                reason: "line count does not match lines payload",
+            });
+        }
+        let device = self.device_rect(frame);
+        if shaped.lines.is_empty() && shaped.line_count == 0 {
+            // Canonical empty-string shape: nothing to draw, never a placeholder.
+            return Ok(());
+        }
+        if let Err(failure) = text::admit_draw_text(text, shaped) {
+            return match failure {
+                AdmitFailure::Unsupported => {
+                    self.placeholder(device, text::UNSUPPORTED_SCRIPT);
+                    Ok(())
+                }
+                AdmitFailure::Structural(reason) => Err(PaintError::MalformedText { reason }),
+            };
+        }
+        let color = self.paint_color(paint)?;
+        let size_px = lu_to_px(shaped.size_lu, self.density);
+        if size_px <= 0 {
+            return Ok(());
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let size_px = size_px as f32;
+        let opacity = self.effective_opacity();
+        let clip = self.effective_clip();
+        for line in &shaped.lines {
+            let baseline_px = device.y0 + lu_to_px(line.baseline_y, self.density);
+            for run in &line.runs {
+                let face = self
+                    .stack
+                    .faces()
+                    .get(run.face as usize)
+                    .ok_or(PaintError::UnknownFace { index: run.face })?;
+                let Some(font) = swash::FontRef::from_index(face.bytes, 0) else {
+                    return Err(PaintError::MalformedText {
+                        reason: "face bytes rejected by swash",
+                    });
+                };
+                for glyph in &run.glyphs {
+                    // Engine-computed integer positions; never re-derived.
+                    let pen_x = device.x0 + lu_to_px(glyph.x, self.density);
+                    let pen_y = baseline_px + lu_to_px(glyph.y, self.density);
+                    // Scaler borrows the context; image is owned, so the
+                    // borrow ends before compositing starts.
+                    let image = {
+                        let mut scaler = self.scale.builder(font).size(size_px).hint(false).build();
+                        swash::scale::Render::new(&[swash::scale::Source::Outline])
+                            .format(swash::zeno::Format::Alpha)
+                            .render(&mut scaler, glyph.id)
+                            .ok_or(PaintError::MalformedText {
+                                reason: "glyph rasterization failed",
+                            })?
+                    };
+                    if image.content != swash::scale::image::Content::Mask {
+                        return Err(PaintError::MalformedText {
+                            reason: "expected an 8-bit alpha mask from the outline source",
+                        });
+                    }
+                    let dst_x = pen_x + i64::from(image.placement.left);
+                    let dst_y = pen_y - i64::from(image.placement.top);
+                    let width = i64::from(image.placement.width);
+                    let height = i64::from(image.placement.height);
+                    if image.data.len() != (width * height) as usize {
+                        return Err(PaintError::MalformedText {
+                            reason: "mask payload size does not match placement",
+                        });
+                    }
+                    for row in 0..height {
+                        for col in 0..width {
+                            let coverage = image.data[(row * width + col) as usize];
+                            if coverage == 0 {
+                                continue;
+                            }
+                            let x = dst_x + col;
+                            let y = dst_y + row;
+                            let sa = (u64::from(coverage) * u64::from(opacity)) / 1000;
+                            if clip.is_empty()
+                                || x < clip.x0
+                                || x >= clip.x1
+                                || y < clip.y0
+                                || y >= clip.y1
+                            {
+                                continue;
+                            }
+                            if x < 0
+                                || y < 0
+                                || x >= i64::from(self.fb.width)
+                                || y >= i64::from(self.fb.height)
+                            {
+                                continue;
+                            }
+                            self.composite_pixel(x, y, color.r, color.g, color.b, sa);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn placeholder(&mut self, rect: Rect64, diagnostic: &'static str) {

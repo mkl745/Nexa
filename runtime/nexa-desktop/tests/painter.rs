@@ -50,7 +50,8 @@ fn list(commands: Vec<Command>) -> DisplayList {
 
 fn paint(list: &DisplayList) -> Result<nexa_desktop::Framebuffer, PaintError> {
     let theme = Theme::light();
-    let mut painter = nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192))?;
+    let stack = nexa_ui::text::FontStack::bundled().expect("bundled faces parse");
+    let mut painter = nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), &stack)?;
     painter.paint(list)?;
     Ok(painter.finish()?.0)
 }
@@ -241,8 +242,9 @@ fn image_placeholder_is_labeled_never_silent() {
         paint: TokenId::new("outline"),
     }];
     let theme = Theme::light();
+    let stack = nexa_ui::text::FontStack::bundled().expect("bundled faces parse");
     let mut painter =
-        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192)).expect("init");
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), &stack).expect("init");
     painter.paint(&list(commands)).expect("paint succeeds");
     let (_fb, stats) = painter.finish().expect("balanced");
     assert_eq!(stats.placeholders, 1);
@@ -293,15 +295,15 @@ fn fixture_reports_placeholders_not_silent_text() {
     assert_eq!(
         report.stats.diagnostics,
         vec![
-            "desktop-placeholder-text",
-            "desktop-placeholder-text",
-            "desktop-placeholder-text",
-            "desktop-placeholder-text",
+            // `Item 2 שלום` mixes Hebrew into an otherwise-
+            // Latin fixture; the closed ADR-0063 subset fails it closed —
+            // labelled placeholder + counted diagnostic, frame proceeds.
+            "desktop-unsupported-script",
             "desktop-native-leaf-placeholder",
         ],
-        "impl-1 paints text as labelled placeholders (RND-INV-11); impl-2 owns real rasterization"
+        "impl-2 admits Latin/Greek/Cyrillic LTR only; out-of-subset text is a labelled placeholder (RND-INV-11)"
     );
-    assert_eq!(report.stats.placeholders, 5);
+    assert_eq!(report.stats.placeholders, 2);
     assert_eq!(report.focus_indicator_commands, 1);
 }
 
@@ -324,4 +326,173 @@ fn placeholder_is_visibly_distinct_from_surface() {
         [0xff, 0x7f, 0xff, 0xff],
         "interior keeps the translucent placeholder field"
     );
+}
+
+// --- 13F-impl-2 (ADR-0063): face gate, subset admission, real text ink ---
+
+fn pipeline() -> nexa_ui::text::TextPipeline {
+    nexa_ui::text::TextPipeline::bundled(nexa_ui::text::FontScale::One)
+        .expect("bundled text pipeline")
+}
+
+fn shaped_for(pipeline: &nexa_ui::text::TextPipeline, text: &str) -> nexa_ui::text::ShapedText {
+    use nexa_ui::layout::{TextDirection, TextMetrics as _, TextRequest, TextRole};
+    pipeline
+        .shape(TextRequest {
+            utf8: text,
+            role: TextRole::Body,
+            direction: TextDirection::Ltr,
+            max_width: None,
+            metrics: pipeline.metrics_id(),
+        })
+        .expect("shape succeeds")
+}
+
+fn draw_text_list(pipeline: &nexa_ui::text::TextPipeline, text: &str) -> DisplayList {
+    let shaped = shaped_for(pipeline, text);
+    let mut text_list = list(vec![Command::DrawText {
+        node: node(),
+        frame: rect(0, 0, 4096, 4096),
+        text: text.to_owned(),
+        dir: Direction::Ltr,
+        paint: TokenId::new("on_surface"),
+        shaped,
+    }]);
+    // A draw_text command is only admissible against the metrics identity
+    // its runs were shaped with (ADR-0063 — viewport metrics equality).
+    {
+        use nexa_ui::layout::TextMetrics as _;
+        text_list.viewport.metrics_id = pipeline.metrics_id().0.clone();
+    }
+    text_list
+}
+
+fn paint_with_pipeline(
+    pipeline: &nexa_ui::text::TextPipeline,
+    list: &DisplayList,
+) -> Result<nexa_desktop::Framebuffer, PaintError> {
+    let theme = Theme::light();
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), pipeline.stack())?;
+    painter.paint(list)?;
+    Ok(painter.finish()?.0)
+}
+
+fn near_black_pixels(fb: &nexa_desktop::Framebuffer) -> usize {
+    fb.pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 90 && px[1] < 90 && px[2] < 90)
+        .count()
+}
+
+#[test]
+fn face_gate_accepts_the_committed_record() {
+    let pipeline = pipeline();
+    nexa_desktop::assert_faces_match_committed_record(pipeline.stack())
+        .expect("committed faces match the pinned record");
+}
+
+#[test]
+fn face_gate_refuses_a_drifted_face() {
+    use nexa_desktop::FaceGateError;
+    let pipeline = pipeline();
+    let stack = pipeline.stack();
+    let mut expected: [&str; 10] = nexa_desktop::EXPECTED_FACE_SHA256;
+    expected[0] = "00".repeat(32).leak();
+    let error = nexa_desktop::text::verify_face_digests(stack.faces(), &expected)
+        .expect_err("tampered digest must be refused");
+    let FaceGateError::Drift { index, slot, .. } = error else {
+        panic!("expected drift error, got {error:?}");
+    };
+    assert_eq!(index, 0);
+    assert_eq!(slot, nexa_ui::text::FontSlot::SansLatin);
+}
+
+#[test]
+fn latin_draw_text_paints_visible_ink() {
+    let pipeline = pipeline();
+    let text_list = draw_text_list(&pipeline, "Item 1");
+    let fb = paint_with_pipeline(&pipeline, &text_list).expect("latin subset paints");
+    assert!(
+        near_black_pixels(&fb) > 50,
+        "Latin text must leave visible ink, found {} dark pixels",
+        near_black_pixels(&fb)
+    );
+}
+
+#[test]
+fn out_of_subset_text_paints_labelled_placeholder() {
+    let pipeline = pipeline();
+    // Hebrew is outside the closed Latin/Greek/Cyrillic subset (ADR-0063 §3):
+    // visible labelled placeholder + `desktop-unsupported-script`, frame proceeds.
+    let text_list = draw_text_list(&pipeline, "Item 2 שלום");
+    let theme = Theme::light();
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), pipeline.stack())
+            .expect("init");
+    painter.paint(&text_list).expect("frame proceeds");
+    let (fb, stats) = painter.finish().expect("balanced");
+    assert_eq!(
+        stats.diagnostics,
+        vec!["desktop-unsupported-script".to_owned()]
+    );
+    assert_eq!(stats.placeholders, 1);
+    assert_eq!(
+        px(&fb, 2, 2),
+        [0xff, 0x7f, 0xff, 0xff],
+        "placeholder field stays visible (RND-INV-11)"
+    );
+}
+
+#[test]
+fn mixed_metrics_refuse_the_frame() {
+    let pipeline = pipeline();
+    let text_list = draw_text_list(&pipeline, "Item 1");
+    let mut wrong = text_list;
+    wrong.viewport.metrics_id = "bogus/metrics".to_owned();
+    let theme = Theme::light();
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), pipeline.stack())
+            .expect("init");
+    let error = painter
+        .paint(&wrong)
+        .expect_err("metrics mismatch refuses the frame");
+    assert!(matches!(error, PaintError::MetricsIdMismatch { .. }));
+}
+
+#[test]
+fn face_index_outside_stack_refuses_the_frame() {
+    let pipeline = pipeline();
+    let mut text_list = draw_text_list(&pipeline, "Item 1");
+    if let Command::DrawText { shaped, .. } = &mut text_list.commands[0] {
+        for line in &mut shaped.lines {
+            for run in &mut line.runs {
+                run.face = 250;
+            }
+        }
+    }
+    let theme = Theme::light();
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), pipeline.stack())
+            .expect("init");
+    let error = painter
+        .paint(&text_list)
+        .expect_err("face index refuses the frame");
+    assert!(matches!(error, PaintError::UnknownFace { index: 250 }));
+}
+
+#[test]
+fn canonical_empty_shape_draws_nothing() {
+    let pipeline = pipeline();
+    let text_list = draw_text_list(&pipeline, "");
+    let theme = Theme::light();
+    let mut painter =
+        nexa_desktop::Painter::new(&theme, DENSITY, lu(8192), lu(8192), pipeline.stack())
+            .expect("init");
+    painter.paint(&text_list).expect("empty shape paints");
+    let (_fb, stats) = painter.finish().expect("balanced");
+    assert_eq!(stats.diagnostics, Vec::<String>::new());
+    assert_eq!(stats.placeholders, 0);
 }
