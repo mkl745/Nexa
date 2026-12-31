@@ -42,7 +42,19 @@ members = [
 ]
 # Not members: the OQ-TXT-02 measurement harness and the vendored text-shaper closure it
 # links. The shaper joins [workspace.dependencies] in 9E-impl; see vendor/text-shaper/README.md.
-exclude = ["tools/oq-txt-02", "vendor/text-shaper"]
+exclude = [
+    "tools/oq-txt-02",
+    "vendor/text-shaper",
+    # 13F-impl-1 (PD-46): vendored X11/display stack + in-tree gethostname shim.
+    # Provenance and patches: vendor/DESKTOP_X11.md. Not workspace members.
+    "vendor/x11rb",
+    "vendor/x11rb-protocol",
+    "vendor/rustix",
+    "vendor/linux-raw-sys",
+    "vendor/libc",
+    "vendor/errno",
+    "vendor/gethostname",
+]
 
 [workspace.package]
 edition = "2024"
@@ -95,6 +107,15 @@ unicode-normalization = { path = "vendor/unicode-normalization" }
 # Phase 09 9E-impl: the ADR-0028 shaper closure plus the UAX #9/#14 implementations
 # of GRAPHICS_TYPOGRAPHY.md §5.2/§7.1, consumed by nexa-ui's text pipeline only.
 # Provenance and patches: vendor/text-shaper/README.md.
+# 13F-impl-1 (PD-46): vendored X11/display stack, path deps only (no crates.io).
+# Provenance, pins, patches: vendor/DESKTOP_X11.md.
+x11rb = { path = "vendor/x11rb", default-features = false, features = ["shm"] }
+x11rb-protocol = { path = "vendor/x11rb-protocol", default-features = false, features = ["std"] }
+rustix = { path = "vendor/rustix", default-features = false, features = ["std", "event", "fs", "net", "system"] }
+linux-raw-sys = { path = "vendor/linux-raw-sys", default-features = false, features = ["general", "errno", "ioctl", "no_std", "elf"] }
+libc = { path = "vendor/libc", default-features = false }
+errno = { path = "vendor/errno", default-features = false }
+gethostname = { path = "vendor/gethostname" }
 rustybuzz = { path = "vendor/text-shaper/rustybuzz" }
 unicode-bidi = { path = "vendor/text-shaper/unicode-bidi" }
 unicode-linebreak = { path = "vendor/text-shaper/unicode-linebreak" }
