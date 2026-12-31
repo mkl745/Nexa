@@ -179,6 +179,10 @@ Steps in this session: (1) baseline re-verification (§3); (2) feasibility check
 
 13F design and its display-less feasibility check are complete as commissioned. **Nothing is implemented; no ADR is accepted; impl-1 is not started.** The display evidence gap is stated plainly (§4.6): the window-present leg is CI-pending or BLOCKED-resource, and no claim in this document outruns that. The next action is the owner's F1–F14 response (or "13F rejected/deferred"); until then this track is closed at design stage.
 
-## Addendum (post-commit): CI observed at the report head
+## Addendum (post-commit): CI observed at the report head `e29e992`
 
-_Pending — appended after the design commit's CI completes; nothing will be claimed beyond what it observes._
+At the design commit `e29e992`, the triggered runs completed; every job is observed, nothing extrapolated:
+
+**Push:** Nexa CI `52892310110` — **success** (all ten jobs: Interop example; MSRV floor (1.97.0); 13D web pixel smoke (CI-authoritative); Docs, Links & Phase 1-2 Spikes; Feature-enabled 13B (tls, ws, reactor); 13D web nxr-web wasm32 release build; 13D web recording-shim; 13D wasm32 toolchain probe; OQ-1 Rust Toolchain Provisioning Gate (1.100.1); OQ-3 **skipped by design**). Nexa Release Gates `52892310119` — **success** (Reproducibility; Supply chain (cargo audit + cargo deny); Workflow supply-chain hygiene; **Sanitizers — success**; SBOM + checksum manifest). **PR #49:** Nexa CI `52892316848` — **success**; Nexa Release Gates `52892316865` — **success**; Android 9G Integration `52892316849` — **success** (all six legs incl. API 35).
+
+Docs-only head: `git diff --stat d2526ee..e29e992` = design doc, three ADRs, ADR README, plan status pointer, this report — zero code, `Cargo.lock` unchanged, so impl-5-head job evidence (feature suites, fixture byte-stability, pixel smoke green at `d2526ee`) is inherited by byte-identity and is not re-measured here. **13F remains not started; Phase 13 not closed; ADR-0061/0062/0063 remain Proposed; the F1–F14 owner decisions are the outstanding gate before any 13F-impl commission.** Nothing in this addendum claims anything beyond the five named runs.
