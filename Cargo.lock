@@ -216,6 +216,7 @@ name = "nexa-desktop"
 version = "0.1.0"
 dependencies = [
  "nexa-ui 0.1.0",
+ "rustix 1.0.8",
  "swash 0.2.11",
  "x11rb 0.14.0",
 ]

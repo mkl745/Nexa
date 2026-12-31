@@ -463,6 +463,14 @@ jobs:
             tail -n 20 "$RUNNER_TEMP/desktop_x11.log"
             exit 1
           }
+          # 13F-impl-3 (ADR-0061 amendment §4): the scripted scenario
+          # (Tab/h/i/Tab/Return) must have activated the button via the
+          # engine — the marker carries clicks=<n> and it must be 1.
+          grep -q "clicks=1" "$RUNNER_TEMP/desktop_x11.log" || {
+            echo "::error title=13F scripted scenario incomplete::clicks=1 not in marker; the scripted input scenario did not dispatch the button on_click"
+            tail -n 20 "$RUNNER_TEMP/desktop_x11.log"
+            exit 1
+          }
           cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer "$RUNNER_TEMP/nexa-frame.rgba"
           python3 tools/verify/framebuffer_check.py "$RUNNER_TEMP/nexa-frame.rgba"
           mkdir -p desktop-smoke-evidence

@@ -25,3 +25,7 @@ path = "src/bin/nexa-desktop-verify.rs"
 nexa-ui = { workspace = true }
 x11rb = { workspace = true }
 swash = { workspace = true }
+# 13F-impl-3 (ADR-0061 amendment): event-loop `poll(2)` via the vendored
+# rustix already in the impl-1 dependency set (vendor/DESKTOP_X11.md). Used
+# only for `rustix::event::poll` on the X11 connection fd; no other API.
+rustix = { workspace = true }
