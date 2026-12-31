@@ -10,7 +10,7 @@
   "sha256": "89d5281cff1c130c643383bc07483d156e726a26ce5c817942751f22d84fe03a",
   "render": "cargo run --locked -p nexa-desktop --bin nexa-desktop-verify -- --dump-framebuffer <path>",
   "byte_order": "RGBA8 row-major top-down, tight stride (width * 4)",
-  "scope_note": "PD-47: this golden pins THIS build's renderer bytes only (integer LU painter, swash 0.2.11 outline coverage with .hint(false), ADR-0063 closed Latin/Greek/Cyrillic LTR subset). It is not a pixel-parity instrument, not a cross-distro or cross-toolchain claim, not a text-rasterization parity claim (ADR-0063 non-claim), and never a11y or performance evidence. REGENERATED at 13F-impl-2 (2026-12-31): the frame now carries real text ink (adv 395 near-black px at this pin); review the diff with the impl-2 report before trusting it. Regeneration is an explicit reviewed act (own commit; documented in the impl report).",
+  "scope_note": "PD-47: this golden pins THIS build's renderer bytes only (integer LU painter, swash 0.2.11 outline coverage with .hint(false), ADR-0063 closed Latin/Greek/Cyrillic LTR subset). It is not a pixel-parity instrument, not a cross-distro or cross-toolchain claim, not a text-rasterization parity claim (ADR-0063 non-claim), and never a11y or performance evidence. REGENERATED at 13F-impl-2 (2026-12-31): the frame now carries real text ink (~395 near-black px at this pin); review the diff with the impl-2 report before trusting it. Regeneration is an explicit reviewed act (own commit; documented in the impl report).",
   "placeholders": {
     "note": "Out-of-subset text and the native leaf paint translucent magenta placeholder fills (RND-INV-11); counts/diagnostics recorded in the impl-2 report, not asserted cross-host.",
     "expected_diagnostics": [
