@@ -457,6 +457,19 @@ external resource (§9.1) exists; it is `BLOCKED-resource` by default.
   OSes explicitly `planned`).
 - **Non-goals.** No Wayland/X11 parity claim; no packaging (deb/rpm/AppImage
   out of scope); no GPU claim (software framebuffer only).
+- **13F-design status (2026-12-31).** Design + display-less feasibility
+  check complete and committed (`reports/PHASE_13_13F_DESIGN_REPORT.md`);
+  ADR-0061 (X11-first display) / ADR-0062 (software backend) / ADR-0063
+  (text pipeline) drafted as **Proposed only** — no acceptance, no code,
+  no impl commissioned. Local sandbox cannot run Xvfb/weston (not root;
+  debian repos unreachable; no display libs/headers); the display leg is
+  CI-authoritative in effect (GitHub `ubuntu-latest` ships Xvfb — image
+  lists, linked in the report §4); if that leg cannot provision in CI it
+  is `BLOCKED-resource`, never silently green. Two new crates.io deps are
+  **proposed for owner sign-off (PD-7): `x11rb 0.14.0`, `swash 0.2.11`** —
+  nothing added to `Cargo.lock`; zero-dep fallbacks documented in the
+  ADRs. 13F remains **not started**; macOS/Windows stay `planned`-only.
+  (Additive status pointer; no technical change to this section.)
 
 ### 13G — LLVM or Cranelift backend (Priority 3; PD-5 revisit)
 
